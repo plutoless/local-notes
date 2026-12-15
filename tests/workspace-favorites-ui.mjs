@@ -102,8 +102,8 @@ async function openPicker() {
 async function choose(title) {
   await openPicker();
   await page.waitForFunction(title => {
-    const headings = document.querySelectorAll('#items .card h3');
-    return headings.length === 1 && headings[0].textContent === title
+    const matches = [...document.querySelectorAll('#items .card h3')].filter(heading => heading.textContent === title);
+    return matches.length === 1
       && !document.querySelector('#library-progress').textContent;
   }, title);
 }
@@ -248,7 +248,6 @@ try {
   await moveNote(page, renamed);
   await page.waitForFunction(path => document.querySelector('#file-path').textContent === path, renamed, {timeout: 5000});
   await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
-  assert.match(await page.locator('#notice').innerText(), /收藏/);
   assert.equal(await readFile(join(b.root, renamed), 'utf8'), '# ' + titleB);
   const {actions: [linked]} = await actions.query({entityId: record.entityId});
   assert.equal(linked.sources[0].path, renamed);
@@ -259,7 +258,17 @@ try {
   assert.match(await page.locator('#notice').textContent(), /收藏未能保存到本机/);
   await unchangedLegacy();
   assert.deepEqual(errors, []);
-  console.log('PASS a failed Favorites write after rename reports the error, opens the committed path and preserves linked-action repair');
+  await closeNoteInfo(page);
+  await page.locator('#back').click();
+  const otherPending = 'Unstarred while a transfer awaits collection write';
+  await writeFile(join(b.root, 'other.md'), '# ' + otherPending);
+  await page.locator('#library-refresh').click();
+  await page.getByRole('heading', {name: otherPending, exact: true}).click();
+  await moveNote(page, 'moved-other.md');
+  await page.waitForFunction(() => document.querySelector('#file-path').textContent === 'moved-other.md');
+  await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
+  assert.equal(await readFile(join(b.root, 'moved-other.md'), 'utf8'), '# ' + otherPending);
+  console.log('PASS a pending collection write preserves the favorite, repairs linked actions and allows another unstarred move');
 
   await page.reload();
   await star(titleB, renamed, {expectedStarred: true});
@@ -282,7 +291,15 @@ try {
   await page.getByRole('heading', {name: titleB, exact: true}).click();
   await limitStorage();
   const sameLengthPath = 'updated.md';
+  repairGate = replyGate();
   await moveNote(page, sameLengthPath);
+  await repairGate.untilStarted();
+  // Inspect the actual durable collection while the acknowledged move is waiting for link repair.
+  const workspaceB = (await b.adapter('workspace')).workspaceId;
+  const persisted = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), 'favorites:' + workspaceB);
+  assert.deepEqual(persisted, [sameLengthPath]);
+  repairGate.release();
+  repairGate = null;
   await page.waitForFunction(path => document.querySelector('#file-path').textContent === path, sameLengthPath, {timeout: 5000});
   await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
   await page.locator('#back').click();
@@ -352,7 +369,14 @@ try {
   await star(titleB, renamed, {expectedStarred: true});
   await star(otherTitle, occupied, {expectedStarred: false});
   await favorites([[renamed, titleB]]);
-  console.log('PASS a conflicting or interrupted move leaves both original and unrelated destination stars intact after restart');
+  await page.getByRole('heading', {name: titleB, exact: true}).click();
+  const deliberate = 'deliberate.md';
+  await moveNote(page, deliberate);
+  await page.waitForFunction(path => document.querySelector('#file-path').textContent === path, deliberate);
+  await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
+  await page.locator('#back').click();
+  await favorites([[deliberate, titleB]]);
+  console.log('PASS a conflict and interruption leave the destination unstarred; a later acknowledged rename transfers the original star');
 
   await library(otherTitle);
   await page.getByRole('heading', {name: otherTitle, exact: true}).click();
@@ -362,7 +386,7 @@ try {
   await context.close();
   await start();
   await star(otherTitle, longer, {expectedStarred: false});
-  await favorites([[renamed, titleB]]);
+  await favorites([[deliberate, titleB]]);
   await unchangedLegacy();
   assert.deepEqual(errors, []);
   console.log('PASS an unstarred note can move to a longer path at quota and reopens unstarred');

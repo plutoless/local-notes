@@ -1,66 +1,64 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {NoteMoveJournal, WorkspaceFavorites} from '../web/library.js';
+import {WorkspaceFavorites} from '../web/library.js';
 
-test('moving a favorite preserves other stars and never promotes an unstarred note', () => {
+function deviceStorage() {
   const values = new Map();
-  const storage = {
+  return {
+    limit: Infinity,
+    rejectCollections: false,
     getItem(key) { assert.notEqual(key, 'stars'); return values.get(key) ?? null; },
-    setItem(key, value) { assert.notEqual(key, 'stars'); values.set(key, value); }
+    removeItem(key) { assert.notEqual(key, 'stars'); values.delete(key); },
+    setItem(key, value) {
+      assert.notEqual(key, 'stars');
+      if (this.rejectCollections && key.startsWith('favorites:')) throw Error('Collection temporarily unwritable');
+      const after = new Map(values).set(key, value);
+      const size = [...after].reduce((total, [name, data]) => total + name.length + data.length, 0);
+      if (size > this.limit) throw Error('Full');
+      values.set(key, value);
+    },
+    get size() { return [...values].reduce((total, [key, value]) => total + key.length + value.length, 0); }
   };
-  const a = new WorkspaceFavorites(storage, 'workspace-a');
-  const b = new WorkspaceFavorites(storage, 'workspace-b');
+}
+
+test('a successful move keeps other stars and ignores unstarred sources', () => {
+  const storage = deviceStorage();
+  const a = new WorkspaceFavorites(storage, 'A'), b = new WorkspaceFavorites(storage, 'B');
   a.toggle('shared.md');
   b.toggle('shared.md');
   b.toggle('keep.md');
-  b.moved('unstarred.md', 'new.md');
-  b.moved('shared.md', 'moved.md');
+  assert.equal(b.prepareMove('unstarred.md', 'new.md'), null);
+  b.prepareMove('shared.md', 'moved.md').commit();
   assert.deepEqual(a.paths(), new Set(['shared.md']));
-  assert.deepEqual(new WorkspaceFavorites(storage, 'workspace-b').paths(), new Set(['keep.md', 'moved.md']));
+  assert.deepEqual(new WorkspaceFavorites(storage, 'B').paths(), new Set(['keep.md', 'moved.md']));
 });
 
-test('a saved link-only repair stays independent of Favorites after upgrading', () => {
-  const values = new Map([['pending-note-move:A', '{"from":"a.md","to":"b.md"}']]);
-  const storage = {
-    getItem: key => values.get(key) ?? null,
-    setItem: (key, value) => values.set(key, value),
-    removeItem: key => values.delete(key)
-  };
-  const journal = new NoteMoveJournal(storage);
-  const older = journal.pending('A');
-  assert.deepEqual(older.tasks, ['links']);
-  journal.start('B', 'a.md', 'b.md');
-  journal.finish('B', journal.pending('B'), 'links');
-  const reopened = new NoteMoveJournal(storage);
-  assert.deepEqual(reopened.pending('B').tasks, ['favorite']);
-  reopened.finish('B', reopened.pending('B'), 'favorite');
-  assert.equal(reopened.pending('B'), null);
-  assert.deepEqual(reopened.pending('A'), older);
-});
-
-test('a longer favorite can move when only its collection replacement fits', () => {
-  const values = new Map();
-  let limit = Infinity;
-  const storage = {
-    getItem: key => values.get(key) ?? null,
-    setItem(key, value) {
-      const next = new Map(values).set(key, value);
-      const size = [...next].reduce((total, [key, value]) => total + key.length + value.length, 0);
-      if (size > limit) throw Error('Full');
-      values.set(key, value);
-    },
-    removeItem: key => values.delete(key)
-  };
-  const journal = new NoteMoveJournal(storage);
+test('an acknowledged transfer is durable immediately when only its collection replacement fits', () => {
+  const storage = deviceStorage();
   const favorites = new WorkspaceFavorites(storage, 'A');
   favorites.toggle('a.md');
-  limit = [...values].reduce((total, [key, value]) => total + key.length + value.length, 2);
-  const cancel = journal.prepareFavorite('A', 'a.md', 'abc.md', favorites);
-  assert.deepEqual(favorites.paths(), new Set(['a.md']));
-  cancel();
+  storage.limit = storage.size + 2;
+  const interrupted = favorites.prepareMove('a.md', 'abc.md');
   assert.deepEqual(new WorkspaceFavorites(storage, 'A').paths(), new Set(['a.md']));
-  journal.prepareFavorite('A', 'a.md', 'abc.md', favorites);
-  journal.start('A', 'a.md', 'abc.md');
-  favorites.moved('a.md', 'abc.md');
+  interrupted.cancel();
+  favorites.prepareMove('a.md', 'abc.md').commit();
   assert.deepEqual(new WorkspaceFavorites(storage, 'A').paths(), new Set(['abc.md']));
+});
+
+test('pending collection writes preserve successive confirmed moves and allow unrelated unstarred moves', () => {
+  const storage = deviceStorage();
+  const favorites = new WorkspaceFavorites(storage, 'A');
+  favorites.toggle('one.md');
+  storage.rejectCollections = true;
+  favorites.prepareMove('one.md', 'two.md').commit();
+  assert.equal(favorites.prepareMove('other.md', 'new-other.md'), null);
+  const failed = favorites.prepareMove('two.md', 'occupied.md');
+  assert.deepEqual(new WorkspaceFavorites(storage, 'A').paths(), new Set(['two.md']));
+  failed.cancel();
+  favorites.prepareMove('two.md', 'three.md').commit();
+  const reopened = new WorkspaceFavorites(storage, 'A');
+  assert.deepEqual(reopened.paths(), new Set(['three.md']));
+  storage.rejectCollections = false;
+  reopened.toggle('three.md');
+  assert.deepEqual(new WorkspaceFavorites(storage, 'A').paths(), new Set());
 });

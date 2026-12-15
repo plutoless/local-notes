@@ -2,88 +2,74 @@ import {ActionRepository, validateAction} from './actions.js';
 import {allRecords, fingerprint} from './initiatives.js';
 import {titleOf, safePath} from './core.js';
 
-export class NoteMoveJournal {
-  constructor(storage) { this.storage = storage; this.session = new Map(); }
-
-  pending(workspaceId) {
-    const intent = this.session.get(workspaceId) ?? JSON.parse(this.storage.getItem('pending-note-move:' + workspaceId));
-    if (intent?.reserved) return null;
-    if (intent && !intent.tasks) intent.tasks = ['links']; // Existing link-only repair entries.
-    return intent;
-  }
-
-  prepareFavorite(workspaceId, from, to, favorites) {
-    const paths = favorites.paths();
-    if (!paths.delete(from)) return;
-    paths.add(to);
-    const key = 'pending-note-move:' + workspaceId;
-    const intent = this.#intent(from, to);
-    // A reservation can be replaced by the smaller committed intent. An interrupted
-    // host request leaves this entry inert, even if another note occupies the target.
-    const reservation = JSON.stringify({...intent, reserved: true});
-    try { this.storage.setItem(key, reservation); }
-    catch { return favorites.reserveCapacity(paths); }
-    return () => {
-      if (this.storage.getItem(key) === reservation) this.storage.removeItem(key);
-    };
-  }
-
-  #intent(from, to) { return {from, to, tasks: ['favorite', 'links']}; }
-
-  start(workspaceId, from, to) {
-    this.#store(workspaceId, this.#intent(from, to));
-  }
-
-  finish(workspaceId, move, task) {
-    const pending = this.pending(workspaceId);
-    if (!pending || pending.from !== move.from || pending.to !== move.to) return;
-    this.#store(workspaceId, {...pending, tasks: pending.tasks.filter(other => other !== task)});
-  }
-
-  sessionOnly(workspaceId) { return this.session.has(workspaceId); }
-
-  #store(workspaceId, intent) {
-    const key = 'pending-note-move:' + workspaceId;
-    if (!intent.tasks.length) this.storage.removeItem(key);
-    else {
-      try { this.storage.setItem(key, JSON.stringify(intent)); }
-      catch { this.session.set(workspaceId, intent); return; }
-    }
-    this.session.delete(workspaceId);
-  }
+function moveFavoritePath(paths, from, to) {
+  if (!paths.delete(from)) return false;
+  paths.add(to);
+  return true;
 }
 
 export class WorkspaceFavorites {
   constructor(storage, workspaceId) {
     this.storage = storage;
     this.key = 'favorites:' + workspaceId;
+    this.movesKey = 'favorite-moves:' + workspaceId;
   }
+
+  #moves() { return JSON.parse(this.storage.getItem(this.movesKey) || '[]'); }
 
   paths() {
-    return new Set(JSON.parse(this.storage.getItem(this.key) || '[]'));
-  }
-
-  reserveCapacity(paths) {
-    // Keep the original paths readable while reserving any extra serialized space.
-    const original = this.storage.getItem(this.key);
-    const reserved = original.padEnd(JSON.stringify([...paths]).length);
-    this.storage.setItem(this.key, reserved);
-    return () => {
-      if (reserved !== original && this.storage.getItem(this.key) === reserved) this.storage.setItem(this.key, original);
-    };
+    const paths = new Set(JSON.parse(this.storage.getItem(this.key) || '[]'));
+    for (const move of this.#moves()) {
+      if (!move.reserved) moveFavoritePath(paths, move.from, move.to);
+    }
+    return paths;
   }
 
   toggle(path) {
     const paths = this.paths();
     if (!paths.delete(path)) paths.add(path);
     this.storage.setItem(this.key, JSON.stringify([...paths]));
+    const reservations = this.#moves().filter(move => move.reserved);
+    if (reservations.length) this.storage.setItem(this.movesKey, JSON.stringify(reservations));
+    else this.storage.removeItem(this.movesKey);
   }
 
-  moved(from, to) {
+  prepareMove(from, to) {
     const paths = this.paths();
-    if (!paths.delete(from)) return;
-    paths.add(to);
-    this.storage.setItem(this.key, JSON.stringify([...paths]));
+    if (!moveFavoritePath(paths, from, to)) return null;
+    const earlier = this.#moves().filter(move => !move.reserved);
+    const move = {from, to};
+    const reservation = JSON.stringify([...earlier, {...move, reserved: true}]);
+    let cancel;
+    try {
+      // This slot stays inert unless the host acknowledges the filesystem move.
+      this.storage.setItem(this.movesKey, reservation);
+      cancel = () => {
+        if (this.storage.getItem(this.movesKey) !== reservation) return;
+        if (earlier.length) this.storage.setItem(this.movesKey, JSON.stringify(earlier));
+        else this.storage.removeItem(this.movesKey);
+      };
+    } catch {
+      // The collection itself can still fit a replacement when a new key cannot fit.
+      // JSON whitespace reserves any extra capacity while preserving the old paths.
+      const original = this.storage.getItem(this.key);
+      const padded = original.padEnd(JSON.stringify([...paths]).length);
+      this.storage.setItem(this.key, padded);
+      cancel = () => {
+        if (padded !== original && this.storage.getItem(this.key) === padded) this.storage.setItem(this.key, original);
+      };
+    }
+    return {cancel, commit: () => {
+      const current = this.paths();
+      moveFavoritePath(current, from, to);
+      try { this.storage.setItem(this.key, JSON.stringify([...current])); }
+      catch {
+        const committed = this.#moves().filter(entry => !entry.reserved);
+        this.storage.setItem(this.movesKey, JSON.stringify([...committed, move]));
+        return;
+      }
+      this.storage.removeItem(this.movesKey);
+    }};
   }
 }
 
