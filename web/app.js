@@ -888,7 +888,60 @@ libraryScreen.returnToNoteInfo = async (note, committed) => {
 
 
 
-async function chooseWorkspace(){try{if(!await flush())return;await organize.organization.cancel();$('#organize-tools').hidden=true;organize.organization.batches=null;organize.repository.ready=false;const r=await native('choose');if(r.cancelled)return;actionOrigin=null;$('#workspace-return-action').hidden=true;sourceOrigin=null;captureOrigin=null;reader.set({capture:false});workspaceGeneration++;libraryScreen.resetCollections();organize.resetSelection();wikiHistory=[];wikiIntent++;globalSearch.reset();for(const control of document.querySelectorAll('.search-return'))control.hidden=true;noteLoadRequest++;libraryScreen.library.generation++;libraryScreen.library.workspaceId=null;$('#library-tools').hidden=true;focus.active=false;clearTimeout(focus.backgroundTimer);initiatives.active=false;initiatives.repository.ready=false;initiatives.previous=null;hideInitiatives();current=null;currentWorkspace='';base='';rootKey='';legacyRoot='';notes=[];libraryScreen.release();focus.release();actions.release();initiatives.release();$('#items').replaceChildren();shellUpdate({root:'正在打开目录…'});$('#editor').hidden=true;$('#action-editor').hidden=true;$('#action-tools').hidden=true;$('#empty').hidden=false;$('.app').classList.remove('editing');await actions.openWorkspace();rootKey=actions.repository.workspaceId;await prepareInitiatives();await refresh();void globalSearch.prepareMeaning();}catch(e){notice(e.message);}};
+let choosingWorkspace = false;
+async function chooseWorkspace() {
+  if (choosingWorkspace) return;
+  choosingWorkspace = true;
+  try {
+    if (!await flush()) return;
+    const result = await native('choose');
+    if (result.cancelled || result.unchanged) return;
+
+    // The host has committed the switch and cancelled its transport.
+    organize.resetSelection();
+    organize.repository.ready = false;
+    $('#organize-tools').hidden = true;
+    actionOrigin = null;
+    $('#workspace-return-action').hidden = true;
+    sourceOrigin = null;
+    captureOrigin = null;
+    reader.set({capture: false});
+    workspaceGeneration++;
+    libraryScreen.resetCollections();
+    wikiHistory = [];
+    wikiIntent++;
+    globalSearch.reset();
+    for (const control of document.querySelectorAll('.search-return')) control.hidden = true;
+    noteLoadRequest++;
+    libraryScreen.library.generation++;
+    libraryScreen.library.workspaceId = null;
+    $('#library-tools').hidden = true;
+    focus.active = false;
+    clearTimeout(focus.backgroundTimer);
+    initiatives.active = false;
+    initiatives.repository.ready = false;
+    initiatives.previous = null;
+    hideInitiatives();
+    current = null;
+    currentWorkspace = base = rootKey = legacyRoot = '';
+    notes = [];
+    libraryScreen.release();
+    focus.release();
+    actions.release();
+    initiatives.release();
+    $('#items').replaceChildren();
+    shellUpdate({root: '正在打开目录…'});
+    $('#editor').hidden = $('#action-editor').hidden = $('#action-tools').hidden = true;
+    $('#empty').hidden = false;
+    $('.app').classList.remove('editing');
+    await actions.openWorkspace();
+    rootKey = actions.repository.workspaceId;
+    await prepareInitiatives();
+    await refresh();
+    void globalSearch.prepareMeaning();
+  } catch (error) { notice(error.message); }
+  finally { choosingWorkspace = false; }
+}
 infoUI.on('star',()=>{stars.has(current)?stars.delete(current):stars.add(current);localStorage.setItem('stars',JSON.stringify([...stars]));updateStar();render();});
 reader.on('back', async () => {
   if (wikiHistory.length) { await returnWiki(); return; }

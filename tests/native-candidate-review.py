@@ -47,7 +47,7 @@ def launch():
     wait("!!document.querySelector('#items > button')")
     return process
 
-def build():
+def build(source_transform=None, bundle_id="dev.localnotes.validation.issue7"):
     APP.parent.mkdir(parents=True,exist_ok=True)
     if APP.exists():shutil.rmtree(APP)
     shutil.copytree(REPO/'dist/LocalNotes.app',APP)
@@ -73,9 +73,11 @@ let reviewProbe = ReviewProbe()
                 self?.web.evaluateJavaScript(wrapped, completionHandler: nil)
             }
         }''')
+    if source_transform:
+        source = source_transform(source)
     generated=OUT/'main.swift';generated.write_text(source)
     subprocess.run(['swiftc','-module-cache-path','build/swift-cache',str(generated),'mac/AIService.swift','mac/ActionStorage.swift','mac/ActionIndex.swift','mac/ReferenceIndex.swift','mac/ReferenceScan.swift','-lsqlite3','-framework','Cocoa','-framework','WebKit','-o',str(APP/'Contents/MacOS/LocalNotes')],cwd=REPO,check=True)
-    subprocess.run(['/usr/libexec/PlistBuddy','-c','Set :CFBundleIdentifier dev.localnotes.validation.issue7',str(APP/'Contents/Info.plist')],check=True)
+    subprocess.run(['/usr/libexec/PlistBuddy','-c',f'Set :CFBundleIdentifier {bundle_id}',str(APP/'Contents/Info.plist')],check=True)
     subprocess.run(['codesign','--force','--deep','--sign','-',str(APP)],check=True)
 
 if __name__ == '__main__':

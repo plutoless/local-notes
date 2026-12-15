@@ -184,7 +184,7 @@ export class OrganizeScreen {
   }
   resetSelection(fromShow = false) {
     if (!fromShow) this.showRequest = (this.showRequest || 0) + 1;
-    this.session = (this.session || 0) + 1; this.previewing = false; this.canceling = null; this.inventoryRequest++; this.organization.generation++; this.selected.clear(); this.selectionOffset = 0;
+    this.session = (this.session || 0) + 1; this.previewing = false; this.canceling = null; this.inventoryRequest++; this.organization.invalidateRun(); this.selected.clear(); this.selectionOffset = 0;
     this.state.search = ''; this.state.directory = '*'; this.state.notes = []; this.state.inventoryLoading = true; this.state.token = ''; this.selectionHasMore = false; this.selectionPrevious = false; this.drafts.clear(); this.draftRevisions.clear(); this.recoveredDrafts.clear(); this.candidateContext.clear(); this.offset = 0; this.candidateRecords = null; this.activeCandidate = null; this.candidateError = null; this.reviewSectionError = ''; this.candidateLoadFailed = false; this.renderCandidates(); this.invalidate();
   }
   async attempt(operation, owns, {candidateId, reviewSection} = {}) {

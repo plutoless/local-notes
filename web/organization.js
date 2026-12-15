@@ -77,7 +77,15 @@ export class Organization {
     return `服务地址：${address}\n模型：${model}\nstream: false\n\n系统消息：\n${SYSTEM_PROMPT}\n\n用户消息（每个片段一次请求）：\n`
       + pending.map(batch => fragmentMessage(batch).content).join('\n\n');
   }
-  cancel() { const active = this.running; this.generation++; this.running = false; return active ? this.adapter('aiCancel') : Promise.resolve(); }
+  invalidateRun() {
+    this.generation++;
+    this.running = false;
+  }
+  cancel() {
+    const active = this.running;
+    this.invalidateRun();
+    return active ? this.adapter('aiCancel', {workspaceId: this.repository.workspaceId}) : Promise.resolve();
+  }
   async run(progress = () => {}) {
     if (this.running) throw Error('Analysis already running');
     if (!this.batches?.length) throw Error('Preview nonempty notes before sending');
@@ -86,7 +94,7 @@ export class Organization {
       while (this.covered < this.batches.length) {
         const batch = this.batches[this.covered];
         progress(`Analyzing fragment ${this.covered + 1}/${this.batches.length}; completed ${this.covered}`);
-        const response = await this.adapter('aiAnalyze', {messages: [{role: 'system', content: SYSTEM_PROMPT}, fragmentMessage(batch)]});
+        const response = await this.adapter('aiAnalyze', {workspaceId, messages: [{role: 'system', content: SYSTEM_PROMPT}, fragmentMessage(batch)]});
         if (generation !== this.generation || workspaceId !== this.repository.workspaceId) throw Error('Canceled');
         const candidates = validateResponse(response.text, batch);
         for (const candidate of candidates) {
