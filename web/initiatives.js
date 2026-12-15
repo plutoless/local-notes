@@ -50,9 +50,27 @@ export async function sourceState(source, read, list) {
     if (fingerprint(text) === source.fingerprint) return {state: 'available', path: source.path};
     return {state: 'changed', path: source.path};
   } catch {
-    const matches = (await list()).filter(note => (note.fingerprint || (note.text && fingerprint(note.text))) === source.fingerprint && (!note.text || note.text.includes(source.quote)));
-    if (matches.length === 1) return {state: 'moved', path: matches[0].path};
-    return {state: matches.length ? 'ambiguous' : 'unavailable', path: null};
+    // Fall back to the inventory when the original cannot be read.
+  }
+
+  const unavailable = {state: 'unavailable', path: null};
+  try {
+    const inventory = await list();
+    const notes = Array.isArray(inventory) ? inventory : inventory.notes;
+    const matches = notes.filter(note => {
+      const indexedFingerprint = note.fingerprint || (note.text && fingerprint(note.text));
+      return indexedFingerprint === source.fingerprint && (!note.text || note.text.includes(source.quote));
+    });
+    if (matches.length > 1) return {state: 'ambiguous', path: null};
+    // A partial scan may have missed the original or another matching copy.
+    if (inventory.complete === false || !matches.length || notes.some(note => note.path === source.path)) return unavailable;
+
+    const {path} = matches[0];
+    const {text} = await read(path);
+    if (fingerprint(text) === source.fingerprint && text.includes(source.quote)) return {state: 'moved', path};
+    return unavailable;
+  } catch {
+    return unavailable;
   }
 }
 // Moving in the app updates every confirmed reference, preserving action and initiative IDs.

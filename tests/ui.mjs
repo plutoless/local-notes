@@ -140,7 +140,7 @@ try {
   await rename(sourcePath, join(fixture.root, 'unavailable.fixture'));
   await closeSavedAction(page);
   await actionRow(page, 'Follow up with the reviewer').click(); await page.locator('#action-drawer').waitFor({state:'visible'});
-  await page.getByText('来源不可用，请重新关联', {exact:true}).waitFor();
+  await page.getByText('来源暂不可用，请重新打开后重试', {exact:true}).waitFor();
   await rename(join(fixture.root, 'unavailable.fixture'), sourcePath);
   await closeSavedAction(page);
   await actionRow(page, 'Follow up with the reviewer').click(); await page.locator('#action-drawer').waitFor({state:'visible'});

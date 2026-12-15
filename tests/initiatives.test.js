@@ -54,8 +54,48 @@ test('source state preserves changed, missing and ambiguous references; only uni
   assert.equal((await sourceState(source, async () => ({text}), async () => [])).state, 'available');
   assert.equal((await sourceState(source, async () => ({text: 'Changed'}), async () => [])).state, 'changed');
   assert.equal((await sourceState(source, missing, async () => [])).state, 'unavailable');
-  assert.equal((await sourceState(source, missing, async () => [{path: 'new.md', text}])).path, 'new.md');
+  assert.equal((await sourceState(source, path => path === 'new.md' ? {text} : missing(), async () => [{path: 'new.md', text}])).path, 'new.md');
   assert.equal((await sourceState(source, missing, async () => [{path: 'a.md', text}, {path: 'b.md', text}])).state, 'ambiguous');
+});
+test('an unreadable indexed source stays at its original path when reads resume', async () => {
+  const text = '# Original', source = {path: 'original.md', quote: 'Original', fingerprint: fingerprint(text)};
+  const notes = [{path: source.path, fingerprint: source.fingerprint}];
+  const inventory = async () => notes;
+  const unavailable = async () => { throw Error('Read temporarily unavailable'); };
+  assert.deepEqual(await sourceState(source, unavailable, inventory), {state: 'unavailable', path: null});
+  // A copy is still not a move if the original has a different cached fingerprint.
+  notes[0].fingerprint = fingerprint('Older contents');
+  notes.push({path: 'copy.md', fingerprint: source.fingerprint});
+  const readCopy = path => path === 'copy.md' ? {text} : unavailable();
+  assert.deepEqual(await sourceState(source, readCopy, inventory), {state: 'unavailable', path: null});
+  assert.deepEqual(await sourceState(source, async () => ({text}), inventory), {state: 'available', path: 'original.md'});
+});
+test('a matching inventory fingerprint cannot repair a source with stale or unreadable destination content', async () => {
+  const text = 'Original evidence', source = {path: 'old.md', quote: 'evidence', fingerprint: fingerprint(text)};
+  const inventory = async () => [{path: 'new.md', fingerprint: source.fingerprint}];
+  const files = new Map();
+  const read = async path => {
+    if (!files.has(path)) throw Error('Unreadable note');
+    return {text: files.get(path)};
+  };
+  assert.deepEqual(await sourceState(source, read, inventory), {state: 'unavailable', path: null});
+  files.set('new.md', 'Different evidence');
+  assert.deepEqual(await sourceState(source, read, inventory), {state: 'unavailable', path: null});
+  files.set('new.md', text);
+  assert.deepEqual(await sourceState({...source, quote: 'missing quote'}, read, inventory), {state: 'unavailable', path: null});
+  assert.deepEqual(await sourceState(source, read, inventory), {state: 'moved', path: 'new.md'});
+});
+test('an incomplete inventory preserves known ambiguity and cannot establish a unique move', async () => {
+  const text = 'Saved evidence', source = {path: 'old.md', quote: 'evidence', fingerprint: fingerprint(text)};
+  const read = async path => {
+    if (path === source.path) throw Error('Unreadable original');
+    return {text};
+  };
+  const notes = [{path: 'copy.md', fingerprint: source.fingerprint}];
+  const inventory = async () => ({notes, complete: false});
+  assert.deepEqual(await sourceState(source, read, inventory), {state: 'unavailable', path: null});
+  notes.push({path: 'another.md', fingerprint: source.fingerprint});
+  assert.deepEqual(await sourceState(source, read, inventory), {state: 'ambiguous', path: null});
 });
 test('initiative revision survives interrupted current write and index removal', async () => {
   const fixture = await storageFixture();
