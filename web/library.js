@@ -7,13 +7,31 @@ export class NoteMoveJournal {
 
   pending(workspaceId) {
     const intent = this.session.get(workspaceId) ?? JSON.parse(this.storage.getItem('pending-note-move:' + workspaceId));
+    if (intent?.reserved) return null;
     if (intent && !intent.tasks) intent.tasks = ['links']; // Existing link-only repair entries.
     return intent;
   }
 
+  prepareFavorite(workspaceId, from, to, favorites) {
+    const paths = favorites.paths();
+    if (!paths.delete(from)) return;
+    paths.add(to);
+    const key = 'pending-note-move:' + workspaceId;
+    const intent = this.#intent(from, to);
+    // A reservation can be replaced by the smaller committed intent. An interrupted
+    // host request leaves this entry inert, even if another note occupies the target.
+    const reservation = JSON.stringify({...intent, reserved: true});
+    try { this.storage.setItem(key, reservation); }
+    catch { return favorites.reserveCapacity(paths); }
+    return () => {
+      if (this.storage.getItem(key) === reservation) this.storage.removeItem(key);
+    };
+  }
+
+  #intent(from, to) { return {from, to, tasks: ['favorite', 'links']}; }
+
   start(workspaceId, from, to) {
-    const intent = {from, to, tasks: ['favorite', 'links']};
-    this.#store(workspaceId, intent);
+    this.#store(workspaceId, this.#intent(from, to));
   }
 
   finish(workspaceId, move, task) {
@@ -43,6 +61,16 @@ export class WorkspaceFavorites {
 
   paths() {
     return new Set(JSON.parse(this.storage.getItem(this.key) || '[]'));
+  }
+
+  reserveCapacity(paths) {
+    // Keep the original paths readable while reserving any extra serialized space.
+    const original = this.storage.getItem(this.key);
+    const reserved = original.padEnd(JSON.stringify([...paths]).length);
+    this.storage.setItem(this.key, reserved);
+    return () => {
+      if (reserved !== original && this.storage.getItem(this.key) === reserved) this.storage.setItem(this.key, original);
+    };
   }
 
   toggle(path) {
@@ -100,10 +128,19 @@ export class Library {
   constructor(adapter, changed = () => {}) { this.adapter = adapter; this.changed = changed; this.generation = 0; this.topics = new TopicRepository(adapter); this.running = null; this.revision = 0; }
   request(cmd, args = {}) { return this.adapter(cmd, {workspaceId: this.workspaceId, ...args}); }
   async open() {
-    const workspace = await this.adapter('workspace');
-    if (this.workspaceId === workspace.workspaceId && this.topics.ready) return;
-    this.generation++; this.workspaceId = workspace.workspaceId; this.running = null;
-    const recovery = await this.topics.open(); this.warnings = recovery.warnings; this.records = await allRecords(this.topics);
+    const requestedGeneration = this.generation;
+    const {workspaceId} = await this.adapter('workspace');
+    if (requestedGeneration !== this.generation && workspaceId !== this.workspaceId) return;
+    if (this.workspaceId === workspaceId && this.topics.ready && this.topics.workspaceId === workspaceId) return;
+    const generation = ++this.generation;
+    this.workspaceId = workspaceId;
+    this.running = null;
+    const recovery = await this.topics.open();
+    if (generation !== this.generation) return;
+    const records = await allRecords(this.topics);
+    if (generation !== this.generation) return;
+    this.warnings = recovery.warnings;
+    this.records = records;
   }
   async inventory() {
     const notes = [];

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtemp, readFile, rename, rm, writeFile} from 'node:fs/promises';
+import {access, mkdir, mkdtemp, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -12,11 +12,13 @@ const a = await storageFixture(), b = await storageFixture();
 const original = 'reference.md', renamed = 'renamed.md';
 const titleA = 'A sample favorite', titleB = 'B independent note';
 const legacy = '[ "reference.md" ]';
+const evidence = process.env.FAVORITES_EVIDENCE_DIR;
+if (evidence) await mkdir(evidence, {recursive: true});
 const profile = await mkdtemp(join(tmpdir(), 'localnotes-favorites-'));
 const manifest = JSON.parse(await readFile('build/web/asset-manifest.json', 'utf8'));
 let active = a, context, page;
 const errors = [];
-let pickerGate, moveGate, repairGate, holdRepair = false;
+let pickerGate, moveGate, repairGate, interruptedMove, holdRepair = false;
 
 // Delay only the host reply. The filesystem move itself has already committed.
 function replyGate() {
@@ -58,8 +60,12 @@ async function start(seedLegacy = false) {
         const source = join(fixture.root, request.path);
         const text = await readFile(source, 'utf8');
         if (request.cmd === 'read') return {text};
-        assert.equal(text, request.expected);
-        await rename(source, join(fixture.root, request.target));
+        if (interruptedMove) { await interruptedMove.wait(); throw Error('Move interrupted'); }
+        if (text !== request.expected) throw Error('CONFLICT');
+        const target = join(fixture.root, request.target);
+        try { await access(target); throw Error('Destination exists'); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+        await rename(source, target);
         if (moveGate) await moveGate.wait();
         if (repairGate) holdRepair = true;
         return {};
@@ -130,6 +136,23 @@ async function star(title, path, {expectedStarred, toggle = false}) {
   await page.locator('#editor').waitFor({state: 'hidden'});
 }
 
+async function limitStorage() {
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    const bytes = () => Object.keys(localStorage).reduce((sum, key) => sum + key.length + localStorage.getItem(key).length, 0);
+    const limit = bytes();
+    Storage.prototype.setItem = function (key, value) {
+      const previous = this.getItem(key);
+      const growth = previous === null ? key.length + value.length : value.length - previous.length;
+      if (bytes() + growth > limit) {
+        if (key.startsWith('pending-note-move:')) window.deniedMoveJournal = true;
+        throw new DOMException('Full', 'QuotaExceededError');
+      }
+      return write.call(this, key, value);
+    };
+  });
+}
+
 async function unchangedLegacy() {
   assert.equal(await page.evaluate(() => localStorage.getItem('stars')), legacy);
 }
@@ -182,9 +205,11 @@ try {
   await start();
   await library(titleA);
   await favorites([[original, titleA]]);
+  if (evidence) await page.screenshot({path: join(evidence, 'restarted-A.png')});
   await star(titleA, original, {expectedStarred: true});
   await choose(titleB);
   await favorites([]);
+  if (evidence) await page.screenshot({path: join(evidence, 'restarted-B.png')});
   await star(titleB, renamed, {expectedStarred: false});
   await unchangedLegacy();
   console.log('PASS after browser process restart with the same profile: A is starred, B stays empty, legacy bytes are unchanged');
@@ -240,20 +265,22 @@ try {
   await star(titleB, renamed, {expectedStarred: true});
   await favorites([[renamed, titleB]]);
   await page.getByRole('heading', {name: titleB, exact: true}).click();
-  await page.evaluate(() => {
-    const write = Storage.prototype.setItem;
-    const bytes = () => Object.keys(localStorage).reduce((sum, key) => sum + key.length + localStorage.getItem(key).length, 0);
-    const limit = bytes();
-    Storage.prototype.setItem = function (key, value) {
-      const previous = this.getItem(key);
-      const growth = previous === null ? key.length + value.length : value.length - previous.length;
-      if (bytes() + growth > limit) {
-        if (key.startsWith('pending-note-move:')) window.deniedMoveJournal = true;
-        throw new DOMException('Full', 'QuotaExceededError');
-      }
-      return write.call(this, key, value);
-    };
-  });
+  await limitStorage();
+  const longer = 'longer-favorite-' + 'expanded-'.repeat(12) + '.md';
+  await moveNote(page, longer);
+  await page.waitForFunction(path => document.querySelector('#file-path').textContent === path
+    || document.querySelector('#note-location')?.getAttribute('aria-invalid') === 'true', longer);
+  assert.equal(await page.locator('#file-path').textContent(), renamed);
+  assert.match(await page.locator('#note-task-drawer').textContent(), /释放.*空间.*重试/);
+  assert.equal(await readFile(join(b.root, renamed), 'utf8'), '# ' + titleB);
+  await assert.rejects(access(join(b.root, longer)), {code: 'ENOENT'});
+  await context.close();
+  await start();
+  await star(titleB, renamed, {expectedStarred: true});
+  await favorites([[renamed, titleB]]);
+  console.log('PASS rejected longer starred rename leaves the original file and favorite intact after restart');
+  await page.getByRole('heading', {name: titleB, exact: true}).click();
+  await limitStorage();
   const sameLengthPath = 'updated.md';
   await moveNote(page, sameLengthPath);
   await page.waitForFunction(path => document.querySelector('#file-path').textContent === path, sameLengthPath, {timeout: 5000});
@@ -283,6 +310,13 @@ try {
   repairGate.release();
   await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
   assert.equal((await actionsA.query({entityId: aLink.entityId})).actions[0].sources[0].path, sameLengthPath);
+  await page.locator('#search').fill('A sample');
+  await page.locator('#library-refresh').click();
+  await page.waitForFunction(() => !document.querySelector('#library-refresh').disabled && !document.querySelector('#library-progress').textContent);
+  assert.equal(await page.locator('#items .card h3').textContent(), titleA);
+  await page.locator('#search').clear();
+  await favorites([[original, titleA]]);
+  await library(titleA);
   await choose(titleB);
   await favorites([[renamed, titleB]]);
   await page.getByRole('heading', {name: titleB, exact: true}).click();
@@ -293,10 +327,49 @@ try {
   assert.equal((await actions.query({entityId: record.entityId})).actions[0].sources[0].path, renamed);
   await unchangedLegacy();
   assert.deepEqual(errors, []);
-  console.log('PASS switching during link repair preserves A and leaves B’s repair retryable in B');
+  console.log('PASS switching during link repair keeps A usable and leaves B’s repair retryable in B');
+
+  const occupied = 'occupied.md', otherTitle = 'Different existing note';
+  await writeFile(join(b.root, occupied), '# ' + otherTitle);
+  await library(titleB);
+  await page.getByRole('heading', {name: titleB, exact: true}).click();
+  await moveNote(page, occupied);
+  await page.locator('#note-task-status[data-state="failed"]').waitFor();
+  assert.equal(await readFile(join(b.root, occupied), 'utf8'), '# ' + otherTitle);
+  await context.close();
+  await start();
+  await star(titleB, renamed, {expectedStarred: true});
+  await star(otherTitle, occupied, {expectedStarred: false});
+  await favorites([[renamed, titleB]]);
+  await page.getByRole('heading', {name: titleB, exact: true}).click();
+  interruptedMove = replyGate();
+  await moveNote(page, occupied);
+  await interruptedMove.untilStarted();
+  await context.close();
+  interruptedMove.release();
+  interruptedMove = null;
+  await start();
+  await star(titleB, renamed, {expectedStarred: true});
+  await star(otherTitle, occupied, {expectedStarred: false});
+  await favorites([[renamed, titleB]]);
+  console.log('PASS a conflicting or interrupted move leaves both original and unrelated destination stars intact after restart');
+
+  await library(otherTitle);
+  await page.getByRole('heading', {name: otherTitle, exact: true}).click();
+  await limitStorage();
+  await moveNote(page, longer);
+  await page.waitForFunction(path => document.querySelector('#file-path').textContent === path, longer);
+  await context.close();
+  await start();
+  await star(otherTitle, longer, {expectedStarred: false});
+  await favorites([[renamed, titleB]]);
+  await unchangedLegacy();
+  assert.deepEqual(errors, []);
+  console.log('PASS an unstarred note can move to a longer path at quota and reopens unstarred');
 } finally {
   pickerGate?.release();
   moveGate?.release();
+  interruptedMove?.release();
   repairGate?.release();
   await context?.close();
   await Promise.all([a.close(), b.close(), rm(profile, {recursive: true, force: true})]);

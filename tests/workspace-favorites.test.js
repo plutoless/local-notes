@@ -37,3 +37,30 @@ test('a saved link-only repair stays independent of Favorites after upgrading', 
   assert.equal(reopened.pending('B'), null);
   assert.deepEqual(reopened.pending('A'), older);
 });
+
+test('a longer favorite can move when only its collection replacement fits', () => {
+  const values = new Map();
+  let limit = Infinity;
+  const storage = {
+    getItem: key => values.get(key) ?? null,
+    setItem(key, value) {
+      const next = new Map(values).set(key, value);
+      const size = [...next].reduce((total, [key, value]) => total + key.length + value.length, 0);
+      if (size > limit) throw Error('Full');
+      values.set(key, value);
+    },
+    removeItem: key => values.delete(key)
+  };
+  const journal = new NoteMoveJournal(storage);
+  const favorites = new WorkspaceFavorites(storage, 'A');
+  favorites.toggle('a.md');
+  limit = [...values].reduce((total, [key, value]) => total + key.length + value.length, 2);
+  const cancel = journal.prepareFavorite('A', 'a.md', 'abc.md', favorites);
+  assert.deepEqual(favorites.paths(), new Set(['a.md']));
+  cancel();
+  assert.deepEqual(new WorkspaceFavorites(storage, 'A').paths(), new Set(['a.md']));
+  journal.prepareFavorite('A', 'a.md', 'abc.md', favorites);
+  journal.start('A', 'a.md', 'abc.md');
+  favorites.moved('a.md', 'abc.md');
+  assert.deepEqual(new WorkspaceFavorites(storage, 'A').paths(), new Set(['abc.md']));
+});

@@ -1038,7 +1038,17 @@ infoUI.on('rename', async () => {
       if (path === original) return;
       transferFavorite(workspaceId);
       await repairMovedLinks(workspaceId);
-      await note('move', {path: original, target: path, expected, workspaceId});
+      let release;
+      try { release = noteMoves.prepareFavorite(workspaceId, original, path, favoritesFor(workspaceId)); }
+      catch {
+        shortFields.set('note-location', {invalid:true, error:'本机没有足够空间保存收藏。笔记仍在原路径，请释放存储空间或缩短目标路径后重试。'});
+        return false;
+      }
+      try { await note('move', {path: original, target: path, expected, workspaceId}); }
+      catch (error) {
+        try { release?.(); } catch { /* A surviving reservation leaves Favorites untouched. */ }
+        throw error;
+      }
       noteMoves.start(workspaceId, original, path);
       if (ownsNote()) rememberReading();
       try { readingHistory.moved(workspaceId, original, path); }
@@ -1050,7 +1060,9 @@ infoUI.on('rename', async () => {
       }
       try { transferFavorite(workspaceId); }
       catch (error) { notice('笔记已移动，收藏将在本机存储可用时更新。', true, error.message); }
-      if (noteMoves.sessionOnly(workspaceId)) notice('笔记已移动。请在关闭应用前回到原目录，重试更新关联。', true);
+      if (noteMoves.sessionOnly(workspaceId) && noteMoves.pending(workspaceId)?.tasks.includes('links')) {
+        notice('笔记已移动。请在关闭应用前回到原目录，重试更新关联。', true);
+      }
       if (!ownsNote()) return;
       await load(path).then(refresh).catch(error => notice('笔记已移动，请重新打开：' + error.message));
     }});
