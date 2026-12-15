@@ -95,6 +95,19 @@ test('a readable copy cannot replace an unreadable original omitted from the ind
   const inventory = async () => [{path: 'copy.md', fingerprint: source.fingerprint}];
   assert.deepEqual(await sourceState(source, read, inventory), {state: 'unavailable', path: null});
 });
+test('a source restored during move lookup takes precedence over the matching copy', async () => {
+  const text = 'Saved evidence', source = {path: 'old.md', quote: 'evidence', fingerprint: fingerprint(text)};
+  let restored = false;
+  const inventory = async () => {
+    restored = true;
+    return [{path: 'copy.md', fingerprint: source.fingerprint}];
+  };
+  const read = async path => {
+    if (path === 'old.md' && !restored) throw Object.assign(Error('Missing note'), {code: 'ENOENT'});
+    return {text};
+  };
+  assert.deepEqual(await sourceState(source, read, inventory), {state: 'available', path: 'old.md'});
+});
 test('an incomplete inventory preserves known ambiguity and cannot establish a unique move', async () => {
   const text = 'Saved evidence', source = {path: 'old.md', quote: 'evidence', fingerprint: fingerprint(text)};
   const read = async path => {

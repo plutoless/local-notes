@@ -44,16 +44,21 @@ export function fingerprint(text) {
   for (const byte of new TextEncoder().encode(text)) hash = Math.imul(hash ^ byte, 16777619) >>> 0;
   return `fnv1a32:${hash.toString(16).padStart(8, '0')}`;
 }
-export async function sourceState(source, read, list) {
-  const unavailable = {state: 'unavailable', path: null};
+async function readOriginalSource(source, read) {
   try {
     const {text} = await read(source.path);
     if (fingerprint(text) === source.fingerprint) return {state: 'available', path: source.path};
     return {state: 'changed', path: source.path};
   } catch (error) {
-    if (error?.code !== 'ENOENT') return unavailable;
+    if (error?.code === 'ENOENT') return null;
+    return {state: 'unavailable', path: null};
   }
+}
+export async function sourceState(source, read, list) {
+  const original = await readOriginalSource(source, read);
+  if (original) return original;
 
+  const unavailable = {state: 'unavailable', path: null};
   try {
     const inventory = await list();
     const notes = Array.isArray(inventory) ? inventory : inventory.notes;
@@ -67,8 +72,9 @@ export async function sourceState(source, read, list) {
 
     const {path} = matches[0];
     const {text} = await read(path);
-    if (fingerprint(text) === source.fingerprint && text.includes(source.quote)) return {state: 'moved', path};
-    return unavailable;
+    if (fingerprint(text) !== source.fingerprint || !text.includes(source.quote)) return unavailable;
+    // The original can reappear while the inventory is being rebuilt.
+    return await readOriginalSource(source, read) ?? {state: 'moved', path};
   } catch {
     return unavailable;
   }
