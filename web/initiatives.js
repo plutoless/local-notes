@@ -57,11 +57,19 @@ export async function sourceState(source, read, list) {
   }
 }
 // Moving in the app updates every confirmed reference, preserving action and initiative IDs.
-export async function moveReferences(repositories, from, to) {
+export async function moveReferences(repositories, from, to, workspaceId = repositories[0]?.workspaceId) {
   for (const repository of repositories) {
-    await repository.serialize(() => repository.recover());
+    const checkWorkspace = () => {
+      if (repository.workspaceId !== workspaceId) throw Error('Workspace changed during link repair');
+    };
+    await repository.serialize(() => {
+      checkWorkspace();
+      return repository.recover();
+    });
+    checkWorkspace();
     for (const record of await allRecords(repository)) {
-    if (record.sources.some(source => source.path === from)) await repository.save({...record, sources: record.sources.map(source => source.path === from ? {...source, path: to} : source)}, record);
+      checkWorkspace();
+      if (record.sources.some(source => source.path === from)) await repository.save({...record, sources: record.sources.map(source => source.path === from ? {...source, path: to} : source)}, record);
     }
   }
 }

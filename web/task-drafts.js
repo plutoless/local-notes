@@ -1,3 +1,5 @@
+import {safePath} from './core.js';
+
 // Migrate the old single workspace draft without deleting any other task's draft.
 export function recoverTaskDraft(kind, workspaceId) {
   const prefix = `${kind}-draft:${workspaceId}`;
@@ -15,4 +17,17 @@ export function recoverTaskDraft(kind, workspaceId) {
     const value = read(key); if (value) return {key, value};
   }
   return null;
+}
+
+export function captureMarkdown(title, body) {
+  const heading = `# ${title.trim() || '无标题'}`;
+  return {heading, text: `${heading}\n\n${body}`};
+}
+export async function isSavedCapture(draft, readNote) {
+  const {'capture-path': path, 'capture-title': title, 'capture-body': body} = draft;
+  if (typeof path !== 'string' || !safePath(path) || typeof title !== 'string' || typeof body !== 'string') return false;
+  try {
+    const existing = await readNote(path);
+    return existing.text === captureMarkdown(title, body).text;
+  } catch { return false; }
 }
