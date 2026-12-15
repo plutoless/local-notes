@@ -85,12 +85,12 @@ public class MainActivity extends Activity {
     String id = DocumentsContract.getTreeDocumentId(next);
     String last = id.substring(Math.max(id.lastIndexOf('/'), id.lastIndexOf(':')) + 1);
     if (last.equalsIgnoreCase("credentials")) throw new IOException("不能将 Credentials 作为笔记目录");
-    getContentResolver().takePersistableUriPermission(next, data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
     String nextWorkspace = new ActionStorage(this, next).workspace();
     String previous = null;
     try { previous = new ActionStorage(this).workspace(); }
     catch (Exception unavailable) { /* The user can switch away from an unavailable root. */ }
     if (nextWorkspace.equals(previous)) { reply(req, obj("unchanged", true)); return; }
+    getContentResolver().takePersistableUriPermission(next, data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
     ai.cancel();
     tree = next;
     getPreferences(0).edit().putString("tree", next.toString()).apply();
