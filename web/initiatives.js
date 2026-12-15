@@ -62,25 +62,24 @@ export async function sourceState(source, read, list) {
   try {
     const inventory = await list();
     const notes = Array.isArray(inventory) ? inventory : inventory.notes;
-    const matches = notes.filter(note => {
-      const indexedFingerprint = note.fingerprint || (note.text && fingerprint(note.text));
-      return indexedFingerprint === source.fingerprint && (!note.text || note.text.includes(source.quote));
-    });
-    if (matches.length > 1) return {state: 'ambiguous', path: null};
-    // A partial scan may have missed the original or another matching copy.
-    if (inventory.complete === false || !matches.length || notes.some(note => note.path === source.path)) return unavailable;
-
-    const candidate = matches[0];
-    const matchesEvidence = text => fingerprint(text) === source.fingerprint && text.includes(source.quote);
-    // A copy can retain the size and modification time of a differently indexed note.
-    for (const note of notes) {
-      if (note.path === candidate.path || (note.size != null && candidate.size != null && note.size !== candidate.size)) continue;
-      if (matchesEvidence((await read(note.path)).text)) return {state: 'ambiguous', path: null};
+    const matchesEvidence = text => text.includes(source.quote) && fingerprint(text) === source.fingerprint;
+    let candidate = null, complete = inventory.complete !== false;
+    // Metadata and fingerprints may both be stale after an external replacement.
+    for (const {path} of notes) {
+      if (path === source.path) continue;
+      try {
+        if (!matchesEvidence((await read(path)).text)) continue;
+      } catch (error) {
+        if (error?.code !== 'ENOENT') complete = false;
+        continue;
+      }
+      if (candidate && candidate !== path) return {state: 'ambiguous', path: null};
+      candidate = path;
     }
-    const {path} = candidate;
-    if (!matchesEvidence((await read(path)).text)) return unavailable;
-    // The original can reappear while the inventory is being rebuilt.
-    return await readOriginalSource(source, read) ?? {state: 'moved', path};
+    if (!complete || !candidate) return unavailable;
+    // Either location can change during the scan. Verify both before offering repair.
+    if (!matchesEvidence((await read(candidate)).text)) return unavailable;
+    return await readOriginalSource(source, read) ?? {state: 'moved', path: candidate};
   } catch {
     return unavailable;
   }

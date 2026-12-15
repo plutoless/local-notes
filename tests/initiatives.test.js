@@ -55,7 +55,7 @@ test('source state preserves changed, missing and ambiguous references; only uni
   assert.equal((await sourceState(source, async () => ({text: 'Changed'}), async () => [])).state, 'changed');
   assert.equal((await sourceState(source, missing, async () => [])).state, 'unavailable');
   assert.equal((await sourceState(source, path => path === 'new.md' ? {text} : missing(), async () => [{path: 'new.md', text}])).path, 'new.md');
-  assert.equal((await sourceState(source, missing, async () => [{path: 'a.md', text}, {path: 'b.md', text}])).state, 'ambiguous');
+  assert.equal((await sourceState(source, path => path === 'old.md' ? missing() : {text}, async () => [{path: 'a.md', text}, {path: 'b.md', text}])).state, 'ambiguous');
 });
 test('an unreadable indexed source stays at its original path when reads resume', async () => {
   const text = '# Original', source = {path: 'original.md', quote: 'Original', fingerprint: fingerprint(text)};
@@ -119,6 +119,18 @@ test('a same-size copy with a stale fingerprint keeps a move ambiguous', async (
     {path: 'copy.md', size: 10, fingerprint: fingerprint('Other note')}
   ];
   assert.deepEqual(await sourceState(source, read, inventory), {state: 'ambiguous', path: null});
+});
+test('move recovery checks live contents when the index misses a replacement or a BOM-prefixed copy', async () => {
+  const text = 'Saved note', source = {path: 'old.md', quote: 'note', fingerprint: fingerprint(text)};
+  const notes = [{path: 'replacement.md', size: 10, fingerprint: fingerprint('Other note')}];
+  const read = async path => {
+    if (path === source.path) throw Object.assign(Error('Missing note'), {code: 'ENOENT'});
+    return {text};
+  };
+  assert.deepEqual(await sourceState(source, read, async () => notes), {state: 'moved', path: 'replacement.md'});
+  notes[0].fingerprint = source.fingerprint;
+  notes.push({path: 'bom.md', size: 13, fingerprint: fingerprint('Other note')});
+  assert.deepEqual(await sourceState(source, read, async () => notes), {state: 'ambiguous', path: null});
 });
 test('an incomplete inventory preserves known ambiguity and cannot establish a unique move', async () => {
   const text = 'Saved evidence', source = {path: 'old.md', quote: 'evidence', fingerprint: fingerprint(text)};
