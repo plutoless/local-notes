@@ -5,26 +5,47 @@ import {join} from 'node:path';
 import {ActionRepository} from '../web/actions.js';
 import {InitiativeRepository, allRecords, endInitiative, validateActionAssignment, fingerprint, sourceState, moveReferences} from '../web/initiatives.js';
 import {storageFixture} from './action-adapter.js';
-test('reopening a finished Action requires a currently eligible Initiative', async () => {
+test('reopening a finished Action checks its persisted Initiative when the write runs', async () => {
   const fixture = await storageFixture();
   try {
-    const initiatives = new InitiativeRepository(fixture.adapter);
-    await initiatives.open();
+    const actions = new ActionRepository(fixture.adapter), initiatives = new InitiativeRepository(fixture.adapter);
+    await actions.open(); await initiatives.open();
     const parent = (await initiatives.save({title: 'Original', status: 'active', goal: '', progress: ''})).record;
-    const external = new InitiativeRepository(fixture.adapter);
-    await external.open();
-    // Simulate an interrupted save after the Ended revision reaches disk.
-    fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('initiatives/'), 2);
-    await assert.rejects(external.save({...parent, status: 'ended'}, parent), /recovery pending/);
-    assert.equal((await initiatives.query({entityId: parent.entityId})).actions[0].status, 'active');
+    const finished = [];
     for (const status of ['completed', 'canceled']) {
-      const previous = {status, initiativeId: parent.entityId};
-      for (const next of ['todo', 'in-progress', 'waiting']) {
-        await assert.rejects(validateActionAssignment(initiatives, {...previous, status: next}, previous), /ended/i);
-      }
-      await validateActionAssignment(initiatives, {...previous, description: 'Corrected history'}, previous);
-      await validateActionAssignment(initiatives, {status: 'todo', initiativeId: null}, previous);
+      finished.push((await actions.save({description: 'Archived', status, initiativeId: parent.entityId})).record);
     }
+    const save = (previous, changes) => actions.save({...previous, ...changes}, previous, null, false,
+      (record, base) => validateActionAssignment(initiatives, record, base));
+
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    actions.serialize(() => gate);
+    const queued = save(finished[0], {status: 'todo'});
+    try {
+      // The Ended revision is durable while the Action is queued; its index still says Active.
+      fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('initiatives/'), 2);
+      await assert.rejects(initiatives.save({...parent, status: 'ended'}, parent), /recovery pending/);
+      assert.equal((await initiatives.query({entityId: parent.entityId})).actions[0].status, 'active');
+    } finally { release(); }
+    await assert.rejects(queued, /ended Initiative/);
+    for (const previous of finished) {
+      for (const status of ['todo', 'in-progress', 'waiting']) {
+        await assert.rejects(save(previous, {status}), /ended Initiative/);
+      }
+      assert.deepEqual(await actions.history(previous.entityId), [previous]);
+    }
+
+    const ended = (await initiatives.query({entityId: parent.entityId})).actions[0];
+    const corrected = (await save(finished[0], {description: 'Corrected history'})).record;
+    assert.equal(corrected.initiativeId, parent.entityId);
+    assert.equal(corrected.status, 'completed');
+    const independent = (await save(finished[1], {status: 'waiting', initiativeId: null})).record;
+    assert.equal(independent.initiativeId, null);
+    await initiatives.save({...ended, status: 'active'}, ended);
+    const reopened = (await save(corrected, {status: 'in-progress'})).record;
+    assert.equal(reopened.initiativeId, parent.entityId);
+    assert.equal(reopened.status, 'in-progress');
   } finally { await fixture.close(); }
 });
 test('initiative assignments, multiple links, explicit ending and index/restart recovery', async () => {

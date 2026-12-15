@@ -17,6 +17,7 @@ export async function allRecords(repository, filter = {}) {
   }
 }
 export const unfinished = action => !['completed', 'canceled'].includes(action.status);
+export class EndedInitiativeError extends Error {}
 export async function validateActionAssignment(repository, fields, previous) {
   if (!fields.initiativeId) return;
   const reopening = previous && !unfinished(previous) && unfinished(fields);
@@ -26,7 +27,7 @@ export async function validateActionAssignment(repository, fields, previous) {
     await repository.serialize(() => repository.recover());
   }
   const [target] = (await repository.query({entityId: fields.initiativeId, limit: 1})).actions;
-  if (reopening && target?.status === 'ended') throw Error('Cannot reopen an Action in an ended Initiative');
+  if (reopening && target?.status === 'ended') throw new EndedInitiativeError('Cannot reopen an Action in an ended Initiative');
   if (!target || target.status === 'ended' || (reopening && target.syncState)) throw Error('请选择进行中或以后再做的事项。');
 }
 export async function endInitiative(repository, actions, initiative, decisions, fields = initiative, onActionCommitted = () => {},
