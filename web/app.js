@@ -18,6 +18,9 @@ const $=s=>document.querySelector(s);
 const noteConflict = $('#conflict');
 let rootKey='',legacyRoot='',currentWorkspace='',workspaceGeneration=0,pageGeneration=0,notes=[],current=null,base='',dirty=false,view='focus',timer,saving=null,noteConflictPending=null,blocked=false,readMode=false,noteGeneration=0,noteLoadRequest=0,noteBaseline='',savedText='';
 const favoritesFor = workspaceId => new WorkspaceFavorites(localStorage, workspaceId);
+const sessionMoveRepairs = new Map();
+const moveRepairKey = workspaceId => 'pending-note-move:' + workspaceId;
+const pendingMove = workspaceId => sessionMoveRepairs.get(workspaceId) ?? localStorage.getItem(moveRepairKey(workspaceId));
 const editor = $('#editor');
 const reader = readerView(editor);
 const readerComposing = escapeInComposition(editor);
@@ -1016,14 +1019,18 @@ infoUI.on('rename', async () => {
       if (path === original) return;
       await repairMovedLinks();
       await note('move', {path: original, target: path, expected, workspaceId});
-      localStorage.setItem('pending-note-move:' + workspaceId, JSON.stringify({from: original, to: path}));
+      const intent = JSON.stringify({from: original, to: path});
+      try { localStorage.setItem(moveRepairKey(workspaceId), intent); }
+      catch { sessionMoveRepairs.set(workspaceId, intent); }
       if (ownsNote()) rememberReading();
-      readingHistory.moved(workspaceId, original, path);
+      try { readingHistory.moved(workspaceId, original, path); }
+      catch (error) { notice('笔记已移动，阅读位置未能更新。', true, error.message); }
       if (ownsNote()) {
         readingOwner=null;
         // The move is committed; link repair is separately retryable from note information.
         try { await repairMovedLinks(); } catch (error) { notice('笔记已移动，关联尚未更新，请点击「重试更新关联」。' + error.message); }
       }
+      if (sessionMoveRepairs.has(workspaceId)) notice('笔记已移动。请在关闭应用前回到原目录，重试更新关联。', true);
       try { favoritesFor(workspaceId).moved(original, path); }
       catch (error) { notice('笔记已移动，收藏未能更新。', true, error.message); }
       if (!ownsNote()) return;
@@ -1093,7 +1100,7 @@ refresh().then(() => globalSearch.prepareMeaning()).catch(e=>notice(e.message));
 
 let noteInitiativePending = null, initiativeClassification = null;
 async function noteInitiatives(path, focusId = null, stillCurrent = () => true) {
-  infoUI.set({repair:Boolean(localStorage.getItem('pending-note-move:'+rootKey))});
+  infoUI.set({repair:Boolean(pendingMove(rootKey))});
   const workspaceId = rootKey;
   await prepareInitiatives();
   await initiatives.repository.serialize(() => initiatives.repository.recover());
@@ -1144,13 +1151,16 @@ async function noteInitiatives(path, focusId = null, stillCurrent = () => true) 
 }
 
 async function repairMovedLinks() {
-  const intent = JSON.parse(localStorage.getItem('pending-note-move:'+rootKey) || 'null');
+  const workspaceId = rootKey;
+  const intent = JSON.parse(pendingMove(workspaceId) || 'null');
   if (!intent) return;
   await prepareInitiatives();
   await libraryScreen.library.open();
   if (!organize.repository.ready || organize.repository.workspaceId !== rootKey) await organize.repository.open();
   await moveReferences([actions.repository, initiatives.repository, libraryScreen.library.topics, organize.repository], intent.from, intent.to);
-  localStorage.removeItem('pending-note-move:'+rootKey); infoUI.set({repair:false});
+  sessionMoveRepairs.delete(workspaceId);
+  localStorage.removeItem(moveRepairKey(workspaceId));
+  if (rootKey === workspaceId) infoUI.set({repair:false});
 }
 infoUI.on('repair', async () => { try { if (await flush()) { await repairMovedLinks(); await noteInitiatives(current); notice('已更新移动后的关联。', true); } } catch (error) { notice('关联尚未更新：'+error.message); } });
 

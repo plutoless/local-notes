@@ -106,17 +106,17 @@ async function favorites(expected) {
   if (!expected.length) await page.getByText('还没有收藏的笔记。打开笔记，在「笔记信息与整理」中收藏。', {exact: true}).waitFor();
 }
 
-async function star(title, path, before, toggle = false) {
+async function star(title, path, {expectedStarred, toggle = false}) {
   await library(title);
   await page.getByRole('heading', {name: title, exact: true}).click();
   await showReaderDetails(page);
   assert.equal(await page.locator('#file-path').textContent(), path);
   await page.locator('#note-info-open').click();
   const button = page.locator('#star');
-  assert.equal(await button.getAttribute('aria-pressed'), String(before));
+  assert.equal(await button.getAttribute('aria-pressed'), String(expectedStarred));
   if (toggle) {
     await button.click();
-    assert.equal(await button.getAttribute('aria-pressed'), String(!before));
+    assert.equal(await button.getAttribute('aria-pressed'), String(!expectedStarred));
   }
   await closeNoteInfo(page);
   await page.locator('#back').click();
@@ -134,20 +134,20 @@ try {
   await start(true);
   await library(titleA);
   await favorites([]);
-  await star(titleA, original, false);
+  await star(titleA, original, {expectedStarred: false});
   await choose(titleB);
   await favorites([]);
-  await star(titleB, original, false);
+  await star(titleB, original, {expectedStarred: false});
   await unchangedLegacy();
   console.log('PASS both workspaces start empty and unstarred with the legacy entry intact');
 
   await choose(titleA);
-  await star(titleA, original, false, true);
+  await star(titleA, original, {expectedStarred: false, toggle: true});
   await favorites([[original, titleA]]);
   await openPicker();
   await page.getByText('还没有收藏的笔记。打开笔记，在「笔记信息与整理」中收藏。', {exact: true}).waitFor();
   await favorites([]);
-  await star(titleB, original, false, true);
+  await star(titleB, original, {expectedStarred: false, toggle: true});
   await favorites([[original, titleB]]);
   await library(titleB);
   await choose(titleA);
@@ -162,11 +162,11 @@ try {
   await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
   await page.locator('#back').click();
   await favorites([[renamed, titleB]]);
-  await star(titleB, renamed, true, true);
+  await star(titleB, renamed, {expectedStarred: true, toggle: true});
   await favorites([]);
   await library(titleB);
   await choose(titleA);
-  await star(titleA, original, true);
+  await star(titleA, original, {expectedStarred: true});
   await favorites([[original, titleA]]);
   await unchangedLegacy();
   console.log('PASS B follows its in-app rename and unstars independently; A keeps its original favorite');
@@ -175,14 +175,14 @@ try {
   await start();
   await library(titleA);
   await favorites([[original, titleA]]);
-  await star(titleA, original, true);
+  await star(titleA, original, {expectedStarred: true});
   await choose(titleB);
   await favorites([]);
-  await star(titleB, renamed, false);
+  await star(titleB, renamed, {expectedStarred: false});
   await unchangedLegacy();
   console.log('PASS after browser process restart with the same profile: A is starred, B stays empty, legacy bytes are unchanged');
 
-  await star(titleB, renamed, false, true);
+  await star(titleB, renamed, {expectedStarred: false, toggle: true});
   pickerGate = replyGate();
   await openPicker();
   await pickerGate.untilStarted();
@@ -198,7 +198,7 @@ try {
   await library(titleA);
   await choose(titleB);
   await favorites([[original, titleB]]);
-  await star(titleB, original, true);
+  await star(titleB, original, {expectedStarred: true});
   await unchangedLegacy();
   console.log('PASS move reply delivered after switching B to A updates the B favorite at its new path');
 
@@ -228,6 +228,35 @@ try {
   await unchangedLegacy();
   assert.deepEqual(errors, []);
   console.log('PASS a failed Favorites write after rename reports the error, opens the committed path and preserves linked-action repair');
+
+  await page.reload();
+  await star(titleB, renamed, {expectedStarred: false, toggle: true});
+  await page.getByRole('heading', {name: titleB, exact: true}).click();
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    const bytes = () => Object.keys(localStorage).reduce((sum, key) => sum + key.length + localStorage.getItem(key).length, 0);
+    const limit = bytes();
+    Storage.prototype.setItem = function (key, value) {
+      const previous = this.getItem(key);
+      const growth = previous === null ? key.length + value.length : value.length - previous.length;
+      if (bytes() + growth > limit) {
+        if (key.startsWith('pending-note-move:')) window.deniedMoveJournal = true;
+        throw new DOMException('Full', 'QuotaExceededError');
+      }
+      return write.call(this, key, value);
+    };
+  });
+  const sameLengthPath = 'updated.md';
+  await moveNote(page, sameLengthPath);
+  await page.waitForFunction(path => document.querySelector('#file-path').textContent === path, sameLengthPath, {timeout: 5000});
+  await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
+  await page.locator('#back').click();
+  await favorites([[sameLengthPath, titleB]]);
+  assert.equal(await page.evaluate(() => window.deniedMoveJournal), true);
+  assert.equal((await actions.query({entityId: record.entityId})).actions[0].sources[0].path, sameLengthPath);
+  await unchangedLegacy();
+  assert.deepEqual(errors, []);
+  console.log('PASS at the origin quota a same-length favorite transfer and linked-action repair survive a rejected journal write');
 } finally {
   pickerGate?.release();
   moveGate?.release();
