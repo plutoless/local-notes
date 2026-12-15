@@ -507,6 +507,8 @@ export class InitiativeScreen {
       let committed = null;
       try {
         const fields = this.fields();
+        await repository.restoreCreationSources(this.creationAttempt, fields.sources);
+        if (!owns()) return false;
         for (const source of fields.sources) if (!source.fingerprint) {
           const {text} = await native('read', {path: source.path, workspaceId: this.repository.workspaceId});
           if (!source.quote || !text.includes(source.quote)) throw Error(`Quote not found in ${source.path}`);

@@ -14,12 +14,17 @@ let workspace = fixture;
 const browser = await chromium.launch({executablePath: process.env.CHROME_PATH});
 try {
   const page = await browser.newPage();
-  let failure, submitted, historyUnavailable = false;
+  let failure, submitted, unavailableSource = false, historyUnavailable = false;
+  await page.clock.install();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.exposeFunction('bridge', async request => {
     try {
       if (request.cmd === 'actionFiles' && historyUnavailable) throw Error('History unavailable');
+      if (request.cmd === 'read' && request.path === 'reference.md') {
+        if (unavailableSource) throw Error('Source unavailable');
+        return {text: await readFile(join(workspace.root, request.path), 'utf8')};
+      }
       const revision = request.cmd === 'actionWrite' && request.path.startsWith('revisions/');
       if (revision && failure) submitted = JSON.parse(request.text);
       if (revision && failure === 'before') {
@@ -30,7 +35,7 @@ try {
       if (revision && (failure === 'after' || failure === 'uncertain')) {
         historyUnavailable = failure === 'uncertain';
         failure = null;
-        throw Error('Lost acknowledgement');
+        return null; // The adapter committed. The bridge never calls nativeReply.
       }
       return result;
     } catch (error) { return {error: error.message}; }
@@ -38,7 +43,9 @@ try {
   await page.addInitScript(() => {
     window.NotesNative = {request: async message => {
       const request = JSON.parse(message);
-      window.nativeReply(request.id, await window.bridge(request));
+      const result = await window.bridge(request);
+      if (result === null) window.withheldReply = request.id;
+      else window.nativeReply(request.id, result);
     }};
   });
   await page.route('https://notes.test/**', async route => {
@@ -64,16 +71,25 @@ try {
     }
     const input = control(field);
     async function records(label) {
-      const repository = new Repository(workspace.adapter);
-      await repository.open();
-      return (await repository.query({search: label})).actions;
+      const {workspaceId} = await workspace.adapter('workspace');
+      return (await workspace.adapter('actionQuery', {workspaceId, entityType: kind, search: label})).actions;
     }
     async function verify(label, count, expectedId) {
+      // Inspect the live index and files before opening a repository, which can repair both.
       const saved = await records(label);
+      for (const record of saved) {
+        for (const path of [kind + 's/' + record.entityId, 'revisions/' + record.entityId + '/' + record.revision]) {
+          const data = await readFile(join(workspace.root, 'LocalNotesData', path + '.json'), 'utf8');
+          assert.deepEqual(JSON.parse(data), record);
+        }
+      }
       assert.deepEqual(saved.map(record => record[field]), Array(count).fill(label));
       const ids = saved.map(record => record.entityId).sort();
       assert.equal(new Set(ids).size, count);
       if (expectedId) assert.deepEqual(ids, [expectedId]);
+      const reopened = new Repository(workspace.adapter);
+      await reopened.open();
+      assert.deepEqual((await reopened.query({search: label})).actions, saved);
       await openList();
       const rows = page.locator('#items [' + id + ']').filter({hasText: label});
       await rows.first().waitFor();
@@ -84,21 +100,39 @@ try {
     async function failSave(stage) {
       failure = stage;
       await control('save').click();
+      if (stage !== 'before') {
+        await page.waitForFunction(() => window.withheldReply !== undefined);
+        await page.clock.fastForward(16_000);
+      }
       await page.locator('#' + kind + '-save-state[data-state=failed]').waitFor();
       assert.equal(failure, null);
       return submitted;
     }
-    for (const scenario of ['immediate retry', 'reopened draft', 'pre-write failure', 'edited retry', 'unavailable history']) {
+    for (const scenario of ['immediate retry', 'reopened draft', 'pre-write failure']) {
       const label = kind + ' ' + scenario;
       await openList();
       await control('new').click();
       await input.fill(label);
-      const failureStage = {'pre-write failure': 'before', 'unavailable history': 'uncertain'};
-      const attempted = await failSave(failureStage[scenario] || 'after');
+      if (scenario === 'immediate retry') {
+        const details = control(kind === 'action' ? 'source-options' : 'link-details');
+        await details.locator('summary').first().click();
+        await control(kind === 'action' ? 'add-source' : 'add-link').click();
+        const row = page.locator(kind === 'action' ? '#action-sources' : '.initiative-source');
+        await row.locator('input').fill('reference.md');
+        await row.locator('textarea').fill('Run the sample command');
+      }
+      const stages = {'immediate retry': 'after', 'reopened draft': 'uncertain', 'pre-write failure': 'before'};
+      const attempted = await failSave(stages[scenario]);
       assert.equal(await input.inputValue(), label);
       if (scenario === 'pre-write failure') assert.deepEqual(await records(label), []);
       if (scenario === 'reopened draft') {
-        // Restart against an independent Workspace before returning to the originating draft.
+        await control('save').click();
+        await control('save-state').getByText('History unavailable', {exact: false}).waitFor({state: 'attached'});
+        await control(kind === 'action' ? 'back' : 'discard').click();
+        await page.getByRole('button', {name: '放弃更改并离开'}).click();
+        await control('drawer').waitFor({state: 'hidden'});
+        historyUnavailable = false;
+        // Restart against an independent Workspace before returning to the original draft.
         workspace = otherWorkspace;
         await openList();
         await control('new').click();
@@ -112,32 +146,22 @@ try {
         await control('recover').click();
         assert.equal(await input.inputValue(), label);
       }
-      if (historyUnavailable) {
-        await control('save').click();
-        await control('save-state').getByText('History unavailable', {exact: false}).waitFor({state: 'attached'});
-        await control(kind === 'action' ? 'back' : 'discard').click();
-        await page.getByRole('button', {name: '放弃更改并离开'}).click();
-        await control('drawer').waitFor({state: 'hidden'});
-        historyUnavailable = false;
-        await control('recover').click();
-        await input.waitFor();
-        assert.equal(await input.inputValue(), label);
+
+      unavailableSource = scenario === 'immediate retry';
+      await save();
+      if (unavailableSource) await page.evaluate(() => window.nativeReply(window.withheldReply, {}));
+      unavailableSource = false;
+      const [record] = await verify(label, 1, attempted.entityId);
+      assert.equal(record.revision, attempted.revision);
+      assert.deepEqual(record.sources, attempted.sources);
+
+      if (scenario === 'pre-write failure') {
+        await control('new').click();
+        await input.fill(label);
+        await save();
+        await verify(label, 2);
       }
-      const finalLabel = scenario === 'edited retry' ? label + ' revised' : label;
-      if (scenario === 'edited retry') await input.fill(finalLabel);
-      await save();
-      const [record] = await verify(finalLabel, 1, attempted.entityId);
-      if (scenario === 'edited retry') assert.deepEqual(record.parents, [attempted.revision]);
-      else assert.equal(record.revision, attempted.revision);
     }
-    const label = kind + ' matching content';
-    for (let draft = 0; draft < 2; draft++) {
-      await control('new').click();
-      await input.fill(label);
-      await save();
-      await openList();
-    }
-    await verify(label, 2);
   }
   assert.deepEqual(errors, []);
 } finally {

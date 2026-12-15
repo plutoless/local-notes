@@ -355,15 +355,13 @@ export class ActionScreen {
         const fields = this.fields();
         if (!owns()) throw Error('笔记目录或页面已切换，请重新打开行动。');
         // A committed revision must be recovered even if its source later changes.
-        let attemptedCommit = false;
-        if (proposal && this.creationAttempt && !this.retry) {
-          attemptedCommit = await repository.creationCommitted(this.creationAttempt);
-          if (!owns()) throw Error('笔记目录或页面已切换，请重新打开行动。');
-        }
+        const attemptedCommit = await repository.restoreCreationSources(this.creationAttempt, fields.sources);
+        if (!owns()) return false;
         if (proposal && !this.retry && !attemptedCommit) await proposal.validate(fields);
         if (!owns()) throw Error('笔记目录或页面已切换，请重新打开行动。');
         if (!fields.description.trim()) { $('#action-description').setAttribute('aria-invalid', 'true'); throw Error('请填写行动描述。'); }
-        if (fields.initiativeId && fields.initiativeId !== this.previous?.initiativeId) {
+        if (fields.initiativeId && fields.initiativeId !== this.previous?.initiativeId &&
+            !(attemptedCommit && fields.initiativeId === this.creationAttempt.initiativeId)) {
           const target = (await allRecords(this.initiatives.repository)).find(i => i.entityId === fields.initiativeId && i.status !== 'ended');
           if (!target) throw Error('请选择进行中或以后再做的事项。');
         }

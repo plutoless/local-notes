@@ -145,3 +145,21 @@ test('an edited creation retry survives another lost reply without forking histo
       new Set([original.revision, attempt.revision]));
   } finally { await fixture.close(); }
 });
+
+test('an unchanged creation receipt can recover after another writer advances the record', async () => {
+  const fixture = await storageFixture();
+  try {
+    const repository = new ActionRepository(fixture.adapter);
+    await repository.open();
+    const fields = {description: 'Original'};
+    let attempt;
+    await repository.saveCreation(fields, null, record => { attempt = record; });
+    const other = new ActionRepository(fixture.adapter);
+    await other.open();
+    const {record: latest} = await other.save({description: 'Updated elsewhere'}, attempt);
+    const receipt = await repository.saveCreation(fields, attempt, () => assert.fail('Unexpected new write'));
+    assert.deepEqual(receipt.record, latest);
+    await assert.rejects(repository.saveCreation({description: 'Stale edit'}, attempt, () => assert.fail()), /changed/);
+    assert.deepEqual((await repository.query()).actions, [latest]);
+  } finally { await fixture.close(); }
+});

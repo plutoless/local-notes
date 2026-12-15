@@ -36,7 +36,7 @@ export class ActionRepository {
     this.queue = result.catch(() => {});
     return result;
   }
-  request(cmd, args = {}) { return this.adapter(cmd, {workspaceId: this.workspaceId, entityType: this.entityType, ...args}); }
+  request(cmd, args = {}, timeoutMs) { return this.adapter(cmd, {workspaceId: this.workspaceId, entityType: this.entityType, ...args}, timeoutMs); }
   open(options) { return this.serialize(() => this.#openWorkspace(options)); }
   async #openWorkspace({cached = false, progress = () => {}} = {}) {
     this.ready = false; this.indexedSnapshot = null;
@@ -67,7 +67,7 @@ export class ActionRepository {
     this.ready = true;
     return {...workspace, ...recovery};
   }
-  async recover({readOnly = false, requireCompleteFor} = {}) {
+  async recover({readOnly = false, creationAttempt} = {}) {
     const workspace = this.workspaceId, generation = this.workspaceGeneration;
     const checkWorkspace = () => {
       if (generation !== this.workspaceGeneration) throw Error('Workspace changed during record recovery');
@@ -128,7 +128,7 @@ export class ActionRepository {
     }
     const records = [];
     const incomplete = id => [...damaged].some(path => this.#affectsRecord(path, id));
-    if (requireCompleteFor && incomplete(requireCompleteFor)) throw Error('Revision history unavailable; retry after storage recovers');
+    if (creationAttempt && incomplete(creationAttempt.entityId)) throw Error('Revision history unavailable; retry after storage recovers');
     for (const [id, history] of revisions) {
       const state = revisionState(history);
       if (incomplete(id)) state.incomplete = true;
@@ -175,6 +175,11 @@ export class ActionRepository {
     }
     this.heads = new Map(records.map(record => [record.entityId, record.revision]));
     this.progress?.(`${this.collection} index ready`);
+    if (creationAttempt) {
+      const id = creationAttempt.entityId;
+      return {warnings, current: records.find(record => record.entityId === id),
+        committed: revisions.get(id)?.has(creationAttempt.revision) || false};
+    }
     return {warnings};
   }
   async query(options = {}) {
@@ -225,6 +230,17 @@ export class ActionRepository {
     return false;
   }
 
+  async restoreCreationSources(attempt, sources) {
+    if (!attempt || !await this.creationCommitted(attempt)) return false;
+    for (const source of sources) {
+      if (source.fingerprint) continue;
+      const original = attempt.sources.find(item => item.path === source.path &&
+        item.quote === source.quote && item.role === source.role);
+      if (original) source.fingerprint = original.fingerprint;
+    }
+    return true;
+  }
+
   async history(entityId) {
     const {files} = await this.request('actionFiles');
     return Object.entries(files).filter(([path]) => path.startsWith(`revisions/${entityId}/`)).flatMap(([, text]) => {
@@ -272,34 +288,40 @@ export class ActionRepository {
 
   // The private draft owns the revision until the form receives its successful receipt.
   saveCreation(fields, attempt, remember) {
-    if (!attempt) {
-      const record = this.prepare(fields);
-      remember(record);
-      return this.save(fields, null, record);
-    }
+    const workspace = this.workspaceId;
+    // Only draft-backed revisions have a durable identity for retrying a missing callback.
+    const acknowledgementTimeout = 15_000;
     return this.serialize(async () => {
-      if (!this.ready || attempt.workspaceId !== this.workspaceId) throw Error('Workspace changed; reopen the draft');
-      this.validate(attempt);
-      await this.recover({requireCompleteFor: attempt.entityId});
-      const head = this.heads.get(attempt.entityId);
-      const committed = head === attempt.revision;
-      if (this.conflicts.has(attempt.entityId) || (!committed && head !== attempt.parents[0])) {
-        throw Error('Record changed; reopen it before editing');
+      if (!this.ready || workspace !== this.workspaceId || (attempt && attempt.workspaceId !== workspace)) {
+        throw Error('Workspace changed; reopen the draft');
+      }
+      if (!attempt) {
+        if (this.needsRefresh) await this.recover();
+        this.needsRefresh = false;
+        const record = this.prepare(fields);
+        remember(record);
+        return this.#writeRecord(record, acknowledgementTimeout);
       }
 
+      this.validate(attempt);
+      const {current, committed} = await this.recover({creationAttempt: attempt});
       const edited = this.prepare(fields, attempt, committed ? [attempt.revision] : attempt.parents);
       const changed = Object.keys(fields).some(key => JSON.stringify(edited[key]) !== JSON.stringify(attempt[key]));
-      if (!changed && committed) return {record: attempt, recovered: true};
-      if (!changed) return this.#writeRecord(attempt);
+      if (this.conflicts.has(attempt.entityId) || current?.deleted) throw Error('Record changed; reopen it before editing');
+      if (!changed && committed) return {record: current, recovered: true};
+      const parent = committed ? attempt.revision : attempt.parents[0];
+      if (current?.revision !== parent) throw Error('Record changed; reopen it before editing');
+
+      if (!changed) return this.#writeRecord(attempt, acknowledgementTimeout);
       remember(edited);
-      return this.#writeRecord(edited);
+      return this.#writeRecord(edited, acknowledgementTimeout);
     });
   }
 
-  async #writeRecord(record) {
+  async #writeRecord(record, acknowledgementTimeout) {
     let revisionSaved = false;
     try {
-      await this.request('actionWrite', {path: `revisions/${record.entityId}/${record.revision}.json`, text: JSON.stringify(record)});
+      await this.request('actionWrite', {path: `revisions/${record.entityId}/${record.revision}.json`, text: JSON.stringify(record)}, acknowledgementTimeout);
       revisionSaved = true;
       this.heads.set(record.entityId, record.revision);
       await this.request('actionWrite', {path: `${this.collection}/${record.entityId}.json`, text: JSON.stringify(record)});
