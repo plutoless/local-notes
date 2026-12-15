@@ -13,7 +13,7 @@ await mkdir('build', {recursive: true});
 try {
   const page = await browser.newPage({viewport: {width: 1180, height: 800}});
   const bridgeCalls = [];
-  let writeGate = null, queryGate = null, failNoteSave = false;
+  let writeGate = null, queryGate = null, failNoteSave = false, sourceUnreadable = false;
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   const sourcePath = join(fixture.root, 'reference.md');
   const original = await readFile(sourcePath, 'utf8');
@@ -36,12 +36,14 @@ try {
           for (const name of await readdir(activeFixture.root)) if (name.endsWith('.md')) notes.push({path: name, size: (await stat(join(activeFixture.root, name))).size, modified: (await stat(join(activeFixture.root, name))).mtimeMs / 1000});
           return {notes, root: activeFixture.root};
         }
-        case 'read': return {text: await readFile(path, 'utf8')};
+        case 'read':
+          if (sourceUnreadable && path === sourcePath) throw Error('Source temporarily unreadable');
+          return {text: await readFile(path, 'utf8')};
         case 'save': if (failNoteSave) throw Error('Injected note save failure'); if (await readFile(path, 'utf8') !== request.expected) throw Error('CONFLICT'); await writeFile(path, request.text); return {};
         case 'create': await mkdir(join(path, '..'), {recursive: true}); await writeFile(path, request.text, {flag: 'wx'}); return {};
         default: throw Error('Unhandled bridge command');
       }
-    } catch (error) { return {error: error.message}; }
+    } catch (error) { return {error: error.message, code: error.code}; }
   });
   await page.addInitScript(() => { window.NotesNative = {request: async message => { const request = JSON.parse(message); window.nativeReply(request.id, await window.bridge(request)); if (request.cmd === 'actionQuery' && request.search === 'Only in workspace B') window.__heldQueryDelivered = true; }}; });
   await page.route('https://notes.test/**', async route => {
@@ -226,6 +228,27 @@ try {
   await page.getByRole('heading', {name: 'Working log', exact: true}).waitFor().catch(async error=>{console.log(await page.evaluate(()=>({classes:document.querySelector('.app').className,drawer:document.querySelector('#initiative-drawer').open,toolsHidden:document.querySelector('#library-tools').hidden,search:document.querySelector('#search').value,items:document.querySelector('#items').innerText,save:document.querySelector('#initiative-save-state').textContent})));throw error;});
   await page.locator('#library-back').click();
   await page.waitForFunction(() => document.querySelector('#library-location').textContent === '/');
+  const inventory = await fixture.adapter('referenceInventory', {workspaceId, offset: 0});
+  assert.ok(inventory.notes.some(note => note.path === 'reference.md'));
+  const linkedRecord = async () => (await fixture.adapter('actionQuery', {workspaceId, entityType: 'initiative'}))
+    .actions.find(record => record.entityId === initiativeId);
+  const saved = await linkedRecord();
+  sourceUnreadable = true;
+  await page.locator('nav [data-view="initiatives"]').click();
+  await page.locator('#items [data-initiative-id]').filter({hasText: 'Release planning'}).click();
+  await metadata();
+  const originalSource = page.locator('.initiative-source[aria-label="来源关联：reference.md"]');
+  await originalSource.locator('.source-state').filter({hasText: '来源暂不可用'}).waitFor();
+  assert.equal(await originalSource.locator('input').inputValue(), 'reference.md');
+  assert.equal(await page.locator('#initiative-save-state').getAttribute('data-state'), 'saved');
+  await page.keyboard.press('Escape');
+  await page.locator('#initiative-drawer[open]').waitFor({state: 'hidden'});
+  sourceUnreadable = false;
+  await metadata();
+  await originalSource.locator('.source-state').filter({hasText: '来源可用'}).waitFor({state: 'attached'});
+  await page.keyboard.press('Escape');
+  await page.locator('#initiative-drawer[open]').waitFor({state: 'hidden'});
+  assert.deepEqual(await linkedRecord(), saved);
   // Explicit initiative lookup must recover an external move before visiting the library.
   await rename(sourcePath, join(fixture.root, 'moved-reference.md'));
   await rm(join(fixture.privateRoot, 'Workspaces', workspaceId, 'references.sqlite'));

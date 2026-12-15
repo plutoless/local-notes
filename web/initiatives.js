@@ -45,15 +45,44 @@ export function fingerprint(text) {
   for (const byte of new TextEncoder().encode(text)) hash = Math.imul(hash ^ byte, 16777619) >>> 0;
   return `fnv1a32:${hash.toString(16).padStart(8, '0')}`;
 }
-export async function sourceState(source, read, list) {
+async function readOriginalSource(source, read) {
   try {
     const {text} = await read(source.path);
     if (fingerprint(text) === source.fingerprint) return {state: 'available', path: source.path};
     return {state: 'changed', path: source.path};
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    return {state: 'unavailable', path: null};
+  }
+}
+export async function sourceState(source, read, list) {
+  const original = await readOriginalSource(source, read);
+  if (original) return original;
+
+  const unavailable = {state: 'unavailable', path: null};
+  try {
+    const inventory = await list();
+    const notes = Array.isArray(inventory) ? inventory : inventory.notes;
+    const matchesEvidence = text => text.includes(source.quote) && fingerprint(text) === source.fingerprint;
+    let candidate = null, complete = inventory.complete !== false;
+    // Metadata and fingerprints may both be stale after an external replacement.
+    for (const {path} of notes) {
+      if (path === source.path) continue;
+      try {
+        if (!matchesEvidence((await read(path)).text)) continue;
+      } catch (error) {
+        if (error?.code !== 'ENOENT') complete = false;
+        continue;
+      }
+      if (candidate && candidate !== path) return {state: 'ambiguous', path: null};
+      candidate = path;
+    }
+    if (!complete || !candidate) return unavailable;
+    // Either location can change during the scan. Verify both before offering repair.
+    if (!matchesEvidence((await read(candidate)).text)) return unavailable;
+    return await readOriginalSource(source, read) ?? {state: 'moved', path: candidate};
   } catch {
-    const matches = (await list()).filter(note => (note.fingerprint || (note.text && fingerprint(note.text))) === source.fingerprint && (!note.text || note.text.includes(source.quote)));
-    if (matches.length === 1) return {state: 'moved', path: matches[0].path};
-    return {state: matches.length ? 'ambiguous' : 'unavailable', path: null};
+    return unavailable;
   }
 }
 // Moving in the app updates every confirmed reference, preserving action and initiative IDs.

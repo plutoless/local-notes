@@ -5,7 +5,7 @@ window.nativeReply = (id, result) => {
   if (!request) return;
   pending.delete(id);
   clearTimeout(request.timer);
-  result.error ? request.reject(Error(result.error)) : request.resolve(result);
+  result.error ? request.reject(Object.assign(Error(result.error), {code: result.code})) : request.resolve(result);
 };
 export function native(cmd, args = {}, timeoutMs) {
   return new Promise((resolve, reject) => {

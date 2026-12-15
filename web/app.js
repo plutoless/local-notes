@@ -55,11 +55,8 @@ const search = $('#search');
 const libraryScreen = new LibraryScreen(openNote, notice, () => ['notes', 'favorites'].includes(view), workspaceId => view === 'favorites' ? [...favoritesFor(workspaceId).paths()] : undefined);
 const actions = new ActionScreen(notice);
 actions.owner = () => `${workspaceGeneration}:${pageGeneration}:${view}`;
-const initiatives = new InitiativeScreen(actions, notice, path => openLinkedNote(path), openCapture, async () => {
-  // Explicit missing-source recovery may build the reference index without visiting Notes.
-  await libraryScreen.library.open(); await libraryScreen.library.sync();
-  return libraryScreen.library.inventory();
-}, () => flush());
+const initiatives = new InitiativeScreen(actions, notice, path => openLinkedNote(path), openCapture,
+  () => libraryScreen.library.sourceInventory(), () => flush());
 reader.initiative(
   opener => initiatives.edit(initiatives.previous, true, null, opener).catch(error => notice(error.message)),
   opener => initiatives.createAction(opener).catch(error => notice(error.message))
