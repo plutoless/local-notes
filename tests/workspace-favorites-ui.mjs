@@ -144,10 +144,7 @@ async function limitStorage() {
     Storage.prototype.setItem = function (key, value) {
       const previous = this.getItem(key);
       const growth = previous === null ? key.length + value.length : value.length - previous.length;
-      if (bytes() + growth > limit) {
-        if (key.startsWith('favorite-moves:')) window.deniedFavoriteReservation = true;
-        throw new DOMException('Full', 'QuotaExceededError');
-      }
+      if (bytes() + growth > limit) throw new DOMException('Full', 'QuotaExceededError');
       return write.call(this, key, value);
     };
   });
@@ -254,8 +251,9 @@ try {
   await showReaderDetails(page);
   await page.locator('#note-info-open').click();
   await page.locator('#star').click();
+  assert.equal(await page.locator('#star').getAttribute('aria-pressed'), 'false');
+  await page.locator('#star').click();
   assert.equal(await page.locator('#star').getAttribute('aria-pressed'), 'true');
-  assert.match(await page.locator('#notice').textContent(), /收藏未能保存到本机/);
   await unchangedLegacy();
   assert.deepEqual(errors, []);
   await closeNoteInfo(page);
@@ -296,7 +294,10 @@ try {
   await repairGate.untilStarted();
   // Inspect the actual durable collection while the acknowledged move is waiting for link repair.
   const workspaceB = (await b.adapter('workspace')).workspaceId;
-  const persisted = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), 'favorites:' + workspaceB);
+  const persisted = await page.evaluate(async workspaceId => {
+    const {WorkspaceFavorites} = await import('/library.js');
+    return [...new WorkspaceFavorites(localStorage, workspaceId).paths()];
+  }, workspaceB);
   assert.deepEqual(persisted, [sameLengthPath]);
   repairGate.release();
   repairGate = null;
@@ -304,7 +305,6 @@ try {
   await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
   await page.locator('#back').click();
   await favorites([[sameLengthPath, titleB]]);
-  assert.equal(await page.evaluate(() => window.deniedFavoriteReservation), true);
   assert.equal((await actions.query({entityId: record.entityId})).actions[0].sources[0].path, sameLengthPath);
   await unchangedLegacy();
   assert.deepEqual(errors, []);
@@ -347,6 +347,11 @@ try {
   console.log('PASS switching during link repair keeps A usable and leaves B’s repair retryable in B');
 
   const occupied = 'occupied.md', otherTitle = 'Different existing note';
+  async function verifyOriginalStar() {
+    await star(titleB, renamed, {expectedStarred: true});
+    await star(otherTitle, occupied, {expectedStarred: false});
+    await favorites([[renamed, titleB]]);
+  }
   await writeFile(join(b.root, occupied), '# ' + otherTitle);
   await library(titleB);
   await page.getByRole('heading', {name: titleB, exact: true}).click();
@@ -355,9 +360,7 @@ try {
   assert.equal(await readFile(join(b.root, occupied), 'utf8'), '# ' + otherTitle);
   await context.close();
   await start();
-  await star(titleB, renamed, {expectedStarred: true});
-  await star(otherTitle, occupied, {expectedStarred: false});
-  await favorites([[renamed, titleB]]);
+  await verifyOriginalStar();
   await page.getByRole('heading', {name: titleB, exact: true}).click();
   interruptedMove = replyGate();
   await moveNote(page, occupied);
@@ -366,9 +369,7 @@ try {
   interruptedMove.release();
   interruptedMove = null;
   await start();
-  await star(titleB, renamed, {expectedStarred: true});
-  await star(otherTitle, occupied, {expectedStarred: false});
-  await favorites([[renamed, titleB]]);
+  await verifyOriginalStar();
   await page.getByRole('heading', {name: titleB, exact: true}).click();
   const deliberate = 'deliberate.md';
   await moveNote(page, deliberate);

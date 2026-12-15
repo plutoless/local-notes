@@ -11,70 +11,75 @@ function moveFavoritePath(paths, from, to) {
 export class WorkspaceFavorites {
   constructor(storage, workspaceId) {
     this.storage = storage;
-    this.key = 'favorites:' + workspaceId;
-    this.movesKey = 'favorite-moves:' + workspaceId;
+    this.collectionKey = 'favorites:' + workspaceId;
+    this.transferKey = 'favorite-moves:' + workspaceId;
   }
 
-  #moves() { return JSON.parse(this.storage.getItem(this.movesKey) || '[]'); }
-
-  #storeMoves(moves) {
-    if (moves.length) this.storage.setItem(this.movesKey, JSON.stringify(moves));
-    else this.storage.removeItem(this.movesKey);
+  #read(key) {
+    const value = JSON.parse(this.storage.getItem(key));
+    if (Array.isArray(value)) return {key, revision: 0, paths: value};
+    if (value?.entries) return {key, revision: value.revision, paths: value.entries};
   }
 
-  paths() {
-    const paths = new Set(JSON.parse(this.storage.getItem(this.key) || '[]'));
-    for (const move of this.#moves()) {
-      if (!move.reserved) moveFavoritePath(paths, move.from, move.to);
-    }
-    return paths;
+  #current() {
+    const collection = this.#read(this.collectionKey), transfer = this.#read(this.transferKey);
+    if (transfer && (!collection || transfer.revision > collection.revision)) return transfer;
+    return collection || {key: this.collectionKey, revision: 0, paths: []};
   }
+
+  #otherKey(key) { return key === this.collectionKey ? this.transferKey : this.collectionKey; }
+
+  #encode(revision, paths) {
+    return JSON.stringify(revision ? {revision, entries: [...paths]} : [...paths]);
+  }
+
+  paths() { return new Set(this.#current().paths); }
 
   toggle(path) {
-    const paths = this.paths();
+    const current = this.#current();
+    const paths = new Set(current.paths);
     if (!paths.delete(path)) paths.add(path);
-    this.storage.setItem(this.key, JSON.stringify([...paths]));
-    this.#storeMoves(this.#moves().filter(move => move.reserved));
+    this.storage.setItem(current.key, this.#encode(current.revision, paths));
   }
 
   prepareMove(from, to) {
-    const paths = this.paths();
-    if (!moveFavoritePath(paths, from, to)) return null;
-    const previous = this.#moves();
-    const earlier = previous.filter(move => !move.reserved);
-    // The rename form serializes submissions. Only committed entries from an earlier
-    // request can affect this one; release an interrupted request’s unused space.
-    if (earlier.length !== previous.length) this.#storeMoves(earlier);
-    const move = {from, to};
-    const reservation = JSON.stringify([...earlier, {...move, reserved: true}]);
+    const current = this.#current(), projected = new Set(current.paths);
+    if (!moveFavoritePath(projected, from, to)) return null;
+    const otherKey = this.#otherKey(current.key);
+    // Submissions are serialized. Reclaim an abandoned reservation or older snapshot.
+    this.storage.removeItem(otherKey);
+    const original = this.#encode(current.revision, current.paths);
+    const replacement = this.#encode(current.revision, projected);
     let cancel;
     try {
-      // This slot stays inert unless the host acknowledges the filesystem move.
-      this.storage.setItem(this.movesKey, reservation);
+      // JSON whitespace reserves capacity without changing the currently visible paths.
+      const padded = original.padEnd(replacement.length);
+      this.storage.setItem(current.key, padded);
       cancel = () => {
-        if (this.storage.getItem(this.movesKey) !== reservation) return;
-        this.#storeMoves(earlier);
+        if (padded !== original && this.storage.getItem(current.key) === padded) this.storage.setItem(current.key, original);
       };
     } catch {
-      // The collection itself can still fit a replacement when a new key cannot fit.
-      // JSON whitespace reserves any extra capacity while preserving the old paths.
-      const original = this.storage.getItem(this.key);
-      const padded = original.padEnd(JSON.stringify([...paths]).length);
-      this.storage.setItem(this.key, padded);
+      // Only entries are visible. The inert pending snapshot has the same serialized
+      // size as its acknowledged form, including the target's Unicode characters.
+      const reservation = JSON.stringify({revision: current.revision + 1, pending: [...projected]});
+      this.storage.setItem(otherKey, reservation);
       cancel = () => {
-        if (padded !== original && this.storage.getItem(this.key) === padded) this.storage.setItem(this.key, original);
+        if (this.storage.getItem(otherKey) === reservation) this.storage.removeItem(otherKey);
       };
     }
+
     return {cancel, commit: () => {
-      const current = this.paths();
-      moveFavoritePath(current, from, to);
-      try { this.storage.setItem(this.key, JSON.stringify([...current])); }
-      catch {
-        const committed = this.#moves().filter(entry => !entry.reserved);
-        this.#storeMoves([...committed, move]);
+      const latest = this.#current(), paths = new Set(latest.paths);
+      moveFavoritePath(paths, from, to);
+      try {
+        this.storage.setItem(latest.key, this.#encode(latest.revision, paths));
+      } catch {
+        // Make the reserved snapshot authoritative before releasing the old copy.
+        this.storage.setItem(this.#otherKey(latest.key), this.#encode(latest.revision + 1, paths));
+        this.storage.removeItem(latest.key);
         return;
       }
-      this.storage.removeItem(this.movesKey);
+      this.storage.removeItem(this.#otherKey(latest.key));
     }};
   }
 }

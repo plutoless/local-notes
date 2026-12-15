@@ -55,6 +55,7 @@ test('pending collection writes preserve successive confirmed moves and allow un
   const failed = favorites.prepareMove('two.md', 'occupied.md');
   assert.deepEqual(new WorkspaceFavorites(storage, 'A').paths(), new Set(['two.md']));
   failed.cancel();
+  storage.limit = storage.size + 2;
   favorites.prepareMove('two.md', 'three.md').commit();
   const reopened = new WorkspaceFavorites(storage, 'A');
   assert.deepEqual(reopened.paths(), new Set(['three.md']));
@@ -67,10 +68,24 @@ test('a new move can reuse space from an abandoned reservation', () => {
   const storage = deviceStorage();
   const favorites = new WorkspaceFavorites(storage, 'A');
   favorites.toggle('a.md');
+  storage.rejectCollections = true;
   favorites.prepareMove('a.md', 'b.md');
+  storage.rejectCollections = false;
   storage.limit = storage.size;
   const reopened = new WorkspaceFavorites(storage, 'A');
   assert.deepEqual(reopened.paths(), new Set(['a.md']));
   reopened.prepareMove('a.md', 'bb.md').commit();
   assert.deepEqual(new WorkspaceFavorites(storage, 'A').paths(), new Set(['bb.md']));
+});
+
+test('a second same-length rename still fits after a longer acknowledged transfer at quota', () => {
+  const storage = deviceStorage();
+  const favorites = new WorkspaceFavorites(storage, 'ws');
+  const first = 'b'.repeat(60) + '.md', second = 'c'.repeat(60) + '.md';
+  favorites.toggle('a.md');
+  storage.limit = 141;
+  favorites.prepareMove('a.md', first).commit();
+  assert.deepEqual(new WorkspaceFavorites(storage, 'ws').paths(), new Set([first]));
+  favorites.prepareMove(first, second).commit();
+  assert.deepEqual(new WorkspaceFavorites(storage, 'ws').paths(), new Set([second]));
 });
