@@ -67,7 +67,7 @@ export class ActionRepository {
     this.ready = true;
     return {...workspace, ...recovery};
   }
-  async recover({readOnly = false} = {}) {
+  async recover({readOnly = false, requireCompleteFor} = {}) {
     const workspace = this.workspaceId, generation = this.workspaceGeneration;
     const checkWorkspace = () => {
       if (generation !== this.workspaceGeneration) throw Error('Workspace changed during record recovery');
@@ -127,9 +127,11 @@ export class ActionRepository {
       } catch (error) { checkWorkspace(); damaged.add(path); warnings.push(`${path}: ${error.message}`); }
     }
     const records = [];
+    const incomplete = id => [...damaged].some(path => this.#affectsRecord(path, id));
+    if (requireCompleteFor && incomplete(requireCompleteFor)) throw Error('Revision history unavailable; retry after storage recovers');
     for (const [id, history] of revisions) {
       const state = revisionState(history);
-      if ([...damaged].some(path => path.startsWith(`revisions/${id}/`) || path.startsWith(`${this.collection}/${id}`) || (path.endsWith('/') && (`${this.collection}/${id}.json`.startsWith(path) || `revisions/${id}/`.startsWith(path))))) state.incomplete = true;
+      if (incomplete(id)) state.incomplete = true;
       if (state.incomplete || state.cyclic || state.tips.length !== 1) {
         warnings.push(`${id}: ${state.incomplete ? 'Incomplete revision history' : 'Divergent or cyclic revisions retained; synchronization resolution is required'}`);
         this.conflicts.set(id, {...state, versions: [...history.values()]});
@@ -201,6 +203,28 @@ export class ActionRepository {
       return page;
     }
   }
+  #affectsRecord(path, id) {
+    const revisions = `revisions/${id}/`, current = `${this.collection}/${id}`;
+    return path.startsWith(revisions) || path.startsWith(current) ||
+      (path.endsWith('/') && (revisions.startsWith(path) || current.startsWith(path)));
+  }
+
+  async creationCommitted(attempt) {
+    if (attempt.workspaceId !== this.workspaceId) throw Error('Workspace changed; reopen the draft');
+    const {files, warnings = []} = await this.request('actionFiles', {workspaceId: attempt.workspaceId});
+    const path = `revisions/${attempt.entityId}/${attempt.revision}.json`;
+    if (Object.hasOwn(files, path)) {
+      const record = this.validate(JSON.parse(files[path]));
+      if (record.workspaceId !== attempt.workspaceId || record.entityId !== attempt.entityId ||
+          record.revision !== attempt.revision) throw Error('Unexpected record identity');
+      return true;
+    }
+    if (warnings.some(warning => this.#affectsRecord(warning.path, attempt.entityId))) {
+      throw Error('Revision history unavailable; retry after storage recovers');
+    }
+    return false;
+  }
+
   async history(entityId) {
     const {files} = await this.request('actionFiles');
     return Object.entries(files).filter(([path]) => path.startsWith(`revisions/${entityId}/`)).flatMap(([, text]) => {
@@ -242,27 +266,57 @@ export class ActionRepository {
       const record = retry || this.prepare(fields, previous, this.resolving);
       delete record.syncState; this.resolving = null;
       this.validate(record);
-      let revisionSaved = false;
-      try {
-        await this.request('actionWrite', {path: `revisions/${record.entityId}/${record.revision}.json`, text: JSON.stringify(record)});
-        revisionSaved = true;
-        this.heads.set(record.entityId, record.revision);
-        await this.request('actionWrite', {path: `${this.collection}/${record.entityId}.json`, text: JSON.stringify(record)});
-        if (record.deleted) await this.recover();
-        else {
-          await this.request('actionIndex', {record});
-          if (this.indexedSnapshot) { const rows = JSON.parse(this.indexedSnapshot).filter(row => row.entityId !== record.entityId); rows.push(record); rows.sort((a,b) => a.entityId.localeCompare(b.entityId)); this.indexedSnapshot = JSON.stringify(rows); }
-        }
-        return {record, recovered: false};
-      } catch (cause) {
-        // A verified immutable revision is a recoverable commit. Recovery must finish before success.
-        if (revisionSaved) {
-          try { const recovery = await this.recover(); return {record, recovered: true, ...recovery}; }
-          catch (recoveryError) { cause = Error(`${cause.message}; recovery pending: ${recoveryError.message}`); }
-        }
-        const error = Error(`${revisionSaved ? 'Revision saved; recovery pending' : 'Not saved'}: ${cause.message}`);
-        error.record = record; error.revisionSaved = revisionSaved; throw error;
-      }
+      return this.#writeRecord(record);
     });
+  }
+
+  // The private draft owns the revision until the form receives its successful receipt.
+  saveCreation(fields, attempt, remember) {
+    if (!attempt) {
+      const record = this.prepare(fields);
+      remember(record);
+      return this.save(fields, null, record);
+    }
+    return this.serialize(async () => {
+      if (!this.ready || attempt.workspaceId !== this.workspaceId) throw Error('Workspace changed; reopen the draft');
+      this.validate(attempt);
+      await this.recover({requireCompleteFor: attempt.entityId});
+      const head = this.heads.get(attempt.entityId);
+      const committed = head === attempt.revision;
+      if (this.conflicts.has(attempt.entityId) || (!committed && head !== attempt.parents[0])) {
+        throw Error('Record changed; reopen it before editing');
+      }
+
+      const edited = this.prepare(fields, attempt, committed ? [attempt.revision] : attempt.parents);
+      const changed = Object.keys(fields).some(key => JSON.stringify(edited[key]) !== JSON.stringify(attempt[key]));
+      if (!changed && committed) return {record: attempt, recovered: true};
+      if (!changed) return this.#writeRecord(attempt);
+      remember(edited);
+      return this.#writeRecord(edited);
+    });
+  }
+
+  async #writeRecord(record) {
+    let revisionSaved = false;
+    try {
+      await this.request('actionWrite', {path: `revisions/${record.entityId}/${record.revision}.json`, text: JSON.stringify(record)});
+      revisionSaved = true;
+      this.heads.set(record.entityId, record.revision);
+      await this.request('actionWrite', {path: `${this.collection}/${record.entityId}.json`, text: JSON.stringify(record)});
+      if (record.deleted) await this.recover();
+      else {
+        await this.request('actionIndex', {record});
+        if (this.indexedSnapshot) { const rows = JSON.parse(this.indexedSnapshot).filter(row => row.entityId !== record.entityId); rows.push(record); rows.sort((a,b) => a.entityId.localeCompare(b.entityId)); this.indexedSnapshot = JSON.stringify(rows); }
+      }
+      return {record, recovered: false};
+    } catch (cause) {
+      // A verified immutable revision is a recoverable commit. Recovery must finish before success.
+      if (revisionSaved) {
+        try { const recovery = await this.recover(); return {record, recovered: true, ...recovery}; }
+        catch (recoveryError) { cause = Error(`${cause.message}; recovery pending: ${recoveryError.message}`); }
+      }
+      const error = Error(`${revisionSaved ? 'Revision saved; recovery pending' : 'Not saved'}: ${cause.message}`);
+      error.record = record; error.revisionSaved = revisionSaved; throw error;
+    }
   }
 }

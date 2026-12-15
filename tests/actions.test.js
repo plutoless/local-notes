@@ -118,3 +118,30 @@ test('editing after a recoverable commit extends the committed revision without 
     assert.deepEqual((await restarted.query()).actions, [latest]); assert.equal((await restarted.history(latest.entityId)).length, 3);
   } finally { await fixture.close(); }
 });
+
+test('an edited creation retry survives another lost reply without forking history', async () => {
+  const fixture = await storageFixture();
+  try {
+    let lostReply = true;
+    const repository = new ActionRepository(async (cmd, args) => {
+      const result = await fixture.adapter(cmd, args);
+      if (lostReply && cmd === 'actionWrite' && args.path.startsWith('revisions/')) throw Error('Lost reply');
+      return result;
+    });
+    await repository.open();
+    let attempt;
+    const remember = record => { attempt = record; };
+    await assert.rejects(repository.saveCreation({description: 'First'}, null, remember), /Lost reply/);
+    const original = attempt;
+    await assert.rejects(repository.saveCreation({description: 'Edited'}, attempt, remember), /Lost reply/);
+    assert.deepEqual(attempt.parents, [original.revision]);
+    lostReply = false;
+    const reopened = new ActionRepository(fixture.adapter);
+    await reopened.open();
+    const {record} = await reopened.saveCreation({description: 'Edited'}, attempt, remember);
+    assert.equal(record.entityId, original.entityId);
+    assert.deepEqual((await reopened.query()).actions, [record]);
+    assert.deepEqual(new Set((await reopened.history(record.entityId)).map(value => value.revision)),
+      new Set([original.revision, attempt.revision]));
+  } finally { await fixture.close(); }
+});
