@@ -125,8 +125,9 @@ export class LibraryScreen {
       if (this.offset) { this.offset = 0; this.indexChanged = true; }
       this.browseRevision = this.library.revision;
     }
+    const paths = this.favoritePaths(this.library.workspaceId);
     let result;
-    try { result = libraryPage(await this.library.query({order: this.order, archives: this.archives, search: this.search, directory: this.directory, topic: this.topic, offset: this.offset, paths: this.favoritePaths()})); }
+    try { result = libraryPage(await this.library.query({order: this.order, archives: this.archives, search: this.search, directory: this.directory, topic: this.topic, offset: this.offset, paths})); }
     catch (error) {
       if (generation !== this.library.generation || sequence !== this.sequence || !this.isActive()) return;
       this.failed = true;
@@ -134,7 +135,7 @@ export class LibraryScreen {
       return;
     }
     if (generation !== this.library.generation || sequence !== this.sequence || !this.isActive()) return;
-    $('#view-title').textContent = this.favoritePaths() ? '收藏' : '笔记库'; $('#search').placeholder = '搜索标题与正文…'; $('#index-state').textContent = '';
+    $('#view-title').textContent = paths ? '收藏' : '笔记库'; $('#search').placeholder = '搜索标题与正文…'; $('#index-state').textContent = '';
     directoryLabel(this.library.root || '本地笔记');
     const coverage = this.library.running || this.failed || this.library.warnings?.length ? '索引未完成' : '已索引';
     this.count = `${coverage}：${result.total ?? this.offset + result.notes.length}${result.total === undefined && result.hasMore ? '+' : ''}；本页 ${result.notes.length ? this.offset + 1 : 0}–${this.offset + result.notes.length}`;
@@ -149,7 +150,7 @@ export class LibraryScreen {
     const prefix = this.directory === '*' || this.directory === '' ? '' : this.directory + '/';
     const directories = !this.search && this.offset === 0 && this.directory !== '*' ? [...new Set((this.library.directories || []).filter(path => (path + '/_').startsWith(prefix) && (path + '/_').slice(prefix.length).includes('/')).map(path => prefix + path.slice(prefix.length).split('/')[0]))].sort() : [];
     this.ui.rows({notes: result.notes.map(note => ({...note, archived: archivedPath(note.path)})), directories, root: !this.search && this.offset === 0 && this.directory === '*', selectedPath: this.selectedPath,
-      empty: !result.notes.length && !this.library.running ? (this.failed || this.library.warnings?.length ? '目录暂不可用，请检查目录后刷新。' : this.search ? '没有找到匹配的笔记。请换个关键词或清除搜索。' : this.archives !== 'include' ? '当前归档范围内没有符合条件的笔记。可切换「归档范围」或清除筛选。' : this.topic === 'uncategorized' ? '没有未分类的笔记。可切换到「全部主题」。' : this.topic ? '这个主题下还没有笔记。打开笔记后可在「笔记信息与整理」中关联主题。' : this.directory !== '*' ? '此目录下没有符合条件的笔记。可返回上一级目录或清除筛选。' : this.favoritePaths() ? '还没有收藏的笔记。打开笔记，在「笔记信息与整理」中收藏。' : '笔记库为空。使用「随手记」创建第一篇笔记，或选择已有笔记目录。') : '',
+      empty: !result.notes.length && !this.library.running ? (this.failed || this.library.warnings?.length ? '目录暂不可用，请检查目录后刷新。' : this.search ? '没有找到匹配的笔记。请换个关键词或清除搜索。' : this.archives !== 'include' ? '当前归档范围内没有符合条件的笔记。可切换「归档范围」或清除筛选。' : this.topic === 'uncategorized' ? '没有未分类的笔记。可切换到「全部主题」。' : this.topic ? '这个主题下还没有笔记。打开笔记后可在「笔记信息与整理」中关联主题。' : this.directory !== '*' ? '此目录下没有符合条件的笔记。可返回上一级目录或清除筛选。' : paths ? '还没有收藏的笔记。打开笔记，在「笔记信息与整理」中收藏。' : '笔记库为空。使用「随手记」创建第一篇笔记，或选择已有笔记目录。') : '',
       browse: directory => { this.directory = directory; this.offset = 0; return this.render(); },
       open: path => { this.browseScroll = $('.collection').scrollTop; this.browseListScroll = $('#items').scrollTop; return this.openNote(path); }
     });

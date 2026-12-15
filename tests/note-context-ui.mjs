@@ -1,3 +1,4 @@
+import {seedFavorites} from './favorites-fixture.js';
 import {showReaderDetails} from './form-journeys.js';
 // Real app + isolated production Swift record/index adapter. HTTP transport only.
 import assert from 'node:assert/strict';
@@ -24,7 +25,8 @@ try {
       if(request.cmd==='move'){const p=join(fixture.root,request.path);assert.equal(await readFile(p,'utf8'),request.expected);const target=join(fixture.root,request.target);await mkdir(dirname(target),{recursive:true});await rename(p,target);return {};}
       return await fixture.adapter(request.cmd,request);
     }catch(e){return {error:e.message};}});
-    await page.addInitScript(stars=>{if(!localStorage.getItem('stars'))localStorage.setItem('stars',JSON.stringify(stars));window.NotesNative={request:async message=>{const r=JSON.parse(message);window.nativeReply(r.id,await window.bridge(r));}};},paths);
+    await seedFavorites(page, initiatives.workspaceId, paths, {includeLegacy: variant === 'baseline' || Boolean(process.env.NOTE_CONTEXT_ASSETS_DIR)});
+    await page.addInitScript(()=>{window.NotesNative={request:async message=>{const r=JSON.parse(message);window.nativeReply(r.id,await window.bridge(r));}};});
     await page.route('https://notes.test/**',async route=>{const name=new URL(route.request().url()).pathname.slice(1)||'index.html';if(name.includes('..'))return route.abort();await route.fulfill({body:await readFile(join(resolve(assets),name)),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});});
     await page.goto('https://notes.test/');await page.getByRole('heading',{name:'优先处理',exact:true}).waitFor();
     await page.locator('[data-view=favorites]').click();await page.locator('#items [data-path]').first().waitFor();await page.waitForFunction(()=>!document.querySelector('#library-progress').textContent.includes('正在'));
