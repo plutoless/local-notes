@@ -27,7 +27,14 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
   }
 });
-function notice(msg, success = false){success ? feedback($('#notice'),msg) : errorFeedback($('#notice'), msg);$('#notice').hidden=false;const close=actionControl('关闭提示',()=>$('#notice').hidden=true);$('#notice').append(close.host);}
+function notice(message, userFacing = false, diagnostic = '') {
+  const target = $('#notice');
+  if (userFacing) feedback(target, message, diagnostic);
+  else errorFeedback(target, message);
+  target.hidden = false;
+  const close = actionControl('关闭提示', () => target.hidden = true);
+  target.append(close.host);
+}
 shellView($('#shell'), {navigate: next => navigate(next).catch(error => notice(error.message)), capture: () => openCapture(),
   search: () => globalSearch.open(), choose: () => chooseWorkspace(), icon});
 const releaseDirectoryLabel = bindDirectoryLabel(root => shellUpdate({root}));
@@ -946,7 +953,8 @@ async function chooseWorkspace() {
 }
 infoUI.on('star', () => {
   if (!infoSession || infoSession.workspace !== currentWorkspace || infoSession.path !== current) return;
-  favoritesFor(infoSession.workspace).toggle(infoSession.path);
+  try { favoritesFor(infoSession.workspace).toggle(infoSession.path); }
+  catch (error) { notice('收藏未能保存到本机。', true, error.message); return; }
   updateStar();
   render();
 });
@@ -1008,14 +1016,16 @@ infoUI.on('rename', async () => {
       if (path === original) return;
       await repairMovedLinks();
       await note('move', {path: original, target: path, expected, workspaceId});
-      favoritesFor(workspaceId).moved(original, path);
       localStorage.setItem('pending-note-move:' + workspaceId, JSON.stringify({from: original, to: path}));
       if (ownsNote()) rememberReading();
       readingHistory.moved(workspaceId, original, path);
-      if (!ownsNote()) return;
-      readingOwner=null;
-      // The move is committed; link repair is separately retryable from note information.
-      try { await repairMovedLinks(); } catch (error) { notice('笔记已移动，关联尚未更新，请点击「重试更新关联」。' + error.message); }
+      if (ownsNote()) {
+        readingOwner=null;
+        // The move is committed; link repair is separately retryable from note information.
+        try { await repairMovedLinks(); } catch (error) { notice('笔记已移动，关联尚未更新，请点击「重试更新关联」。' + error.message); }
+      }
+      try { favoritesFor(workspaceId).moved(original, path); }
+      catch (error) { notice('笔记已移动，收藏未能更新。', true, error.message); }
       if (!ownsNote()) return;
       await load(path).then(refresh).catch(error => notice('笔记已移动，请重新打开：' + error.message));
     }});

@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
+import {ActionRepository} from '../web/actions.js';
 import {storageFixture} from './action-adapter.js';
 import {closeNoteInfo, moveNote, showReaderDetails} from './form-journeys.js';
 
@@ -87,7 +88,11 @@ async function openPicker() {
 
 async function choose(title) {
   await openPicker();
-  await page.getByRole('heading', {name: title, exact: true}).waitFor();
+  await page.waitForFunction(title => {
+    const headings = document.querySelectorAll('#items .card h3');
+    return headings.length === 1 && headings[0].textContent === title
+      && !document.querySelector('#library-progress').textContent;
+  }, title);
 }
 
 async function favorites(expected) {
@@ -139,8 +144,8 @@ try {
   await choose(titleA);
   await star(titleA, original, false, true);
   await favorites([[original, titleA]]);
-  await library(titleA);
-  await choose(titleB);
+  await openPicker();
+  await page.getByText('还没有收藏的笔记。打开笔记，在「笔记信息与整理」中收藏。', {exact: true}).waitFor();
   await favorites([]);
   await star(titleB, original, false, true);
   await favorites([[original, titleB]]);
@@ -195,8 +200,34 @@ try {
   await favorites([[original, titleB]]);
   await star(titleB, original, true);
   await unchangedLegacy();
-  assert.deepEqual(errors, []);
   console.log('PASS move reply delivered after switching B to A updates the B favorite at its new path');
+
+  await page.getByRole('heading', {name: titleB, exact: true}).click();
+  const actions = new ActionRepository(b.adapter);
+  await actions.open();
+  const {record} = await actions.save({description: 'Linked action', sources: [{path: original, quote: titleB, fingerprint: 'fixture'}]});
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith('favorites:')) throw new DOMException('Full', 'QuotaExceededError');
+      return write.call(this, key, value);
+    };
+  });
+  await moveNote(page, renamed);
+  await page.waitForFunction(path => document.querySelector('#file-path').textContent === path, renamed, {timeout: 5000});
+  await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
+  assert.match(await page.locator('#notice').innerText(), /收藏/);
+  assert.equal(await readFile(join(b.root, renamed), 'utf8'), '# ' + titleB);
+  const {actions: [linked]} = await actions.query({entityId: record.entityId});
+  assert.equal(linked.sources[0].path, renamed);
+  await showReaderDetails(page);
+  await page.locator('#note-info-open').click();
+  await page.locator('#star').click();
+  assert.equal(await page.locator('#star').getAttribute('aria-pressed'), 'false');
+  assert.match(await page.locator('#notice').textContent(), /收藏未能保存到本机/);
+  await unchangedLegacy();
+  assert.deepEqual(errors, []);
+  console.log('PASS a failed Favorites write after rename reports the error, opens the committed path and preserves linked-action repair');
 } finally {
   pickerGate?.release();
   moveGate?.release();
