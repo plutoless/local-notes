@@ -16,7 +16,7 @@ const profile = await mkdtemp(join(tmpdir(), 'localnotes-favorites-'));
 const manifest = JSON.parse(await readFile('build/web/asset-manifest.json', 'utf8'));
 let active = a, context, page;
 const errors = [];
-let pickerGate, moveGate;
+let pickerGate, moveGate, repairGate, holdRepair = false;
 
 // Delay only the host reply. The filesystem move itself has already committed.
 function replyGate() {
@@ -47,6 +47,12 @@ async function start(seedLegacy = false) {
         return {};
       }
       const fixture = active;
+      if (request.cmd === 'workspace' && holdRepair) {
+        holdRepair = false;
+        const reply = await fixture.adapter('workspace');
+        await repairGate.wait();
+        return reply;
+      }
       if (request.cmd === 'read' || request.cmd === 'move') {
         assert.equal(request.workspaceId, (await fixture.adapter('workspace')).workspaceId);
         const source = join(fixture.root, request.path);
@@ -55,6 +61,7 @@ async function start(seedLegacy = false) {
         assert.equal(text, request.expected);
         await rename(source, join(fixture.root, request.target));
         if (moveGate) await moveGate.wait();
+        if (repairGate) holdRepair = true;
         return {};
       }
       return await fixture.adapter(request.cmd, request);
@@ -223,14 +230,15 @@ try {
   await showReaderDetails(page);
   await page.locator('#note-info-open').click();
   await page.locator('#star').click();
-  assert.equal(await page.locator('#star').getAttribute('aria-pressed'), 'false');
+  assert.equal(await page.locator('#star').getAttribute('aria-pressed'), 'true');
   assert.match(await page.locator('#notice').textContent(), /收藏未能保存到本机/);
   await unchangedLegacy();
   assert.deepEqual(errors, []);
   console.log('PASS a failed Favorites write after rename reports the error, opens the committed path and preserves linked-action repair');
 
   await page.reload();
-  await star(titleB, renamed, {expectedStarred: false, toggle: true});
+  await star(titleB, renamed, {expectedStarred: true});
+  await favorites([[renamed, titleB]]);
   await page.getByRole('heading', {name: titleB, exact: true}).click();
   await page.evaluate(() => {
     const write = Storage.prototype.setItem;
@@ -256,10 +264,40 @@ try {
   assert.equal((await actions.query({entityId: record.entityId})).actions[0].sources[0].path, sameLengthPath);
   await unchangedLegacy();
   assert.deepEqual(errors, []);
-  console.log('PASS at the origin quota a same-length favorite transfer and linked-action repair survive a rejected journal write');
+  console.log('PASS after writable restart the original star recovers; a full origin permits same-length transfer and linked-action repair');
+
+  await page.reload();
+  await library(titleB);
+  const actionsA = new ActionRepository(a.adapter);
+  await actionsA.open();
+  const {record: aLink} = await actionsA.save({description: 'A pointer', sources: [{path: sameLengthPath, quote: titleA, fingerprint: 'a'}]});
+  pickerGate = replyGate();
+  await openPicker();
+  await pickerGate.untilStarted();
+  await page.getByRole('heading', {name: titleB, exact: true}).click();
+  repairGate = replyGate();
+  await moveNote(page, renamed);
+  await repairGate.untilStarted();
+  pickerGate.release();
+  await page.getByRole('heading', {name: titleA, exact: true}).waitFor();
+  repairGate.release();
+  await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
+  assert.equal((await actionsA.query({entityId: aLink.entityId})).actions[0].sources[0].path, sameLengthPath);
+  await choose(titleB);
+  await favorites([[renamed, titleB]]);
+  await page.getByRole('heading', {name: titleB, exact: true}).click();
+  await showReaderDetails(page);
+  await page.locator('#note-info-open').click();
+  await page.locator('#repair-links').click();
+  await page.waitForFunction(() => document.querySelector('#repair-links').hidden);
+  assert.equal((await actions.query({entityId: record.entityId})).actions[0].sources[0].path, renamed);
+  await unchangedLegacy();
+  assert.deepEqual(errors, []);
+  console.log('PASS switching during link repair preserves A and leaves B’s repair retryable in B');
 } finally {
   pickerGate?.release();
   moveGate?.release();
+  repairGate?.release();
   await context?.close();
   await Promise.all([a.close(), b.close(), rm(profile, {recursive: true, force: true})]);
 }

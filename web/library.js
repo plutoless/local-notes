@@ -2,6 +2,39 @@ import {ActionRepository, validateAction} from './actions.js';
 import {allRecords, fingerprint} from './initiatives.js';
 import {titleOf, safePath} from './core.js';
 
+export class NoteMoveJournal {
+  constructor(storage) { this.storage = storage; this.session = new Map(); }
+
+  pending(workspaceId) {
+    const intent = this.session.get(workspaceId) ?? JSON.parse(this.storage.getItem('pending-note-move:' + workspaceId));
+    if (intent && !intent.tasks) intent.tasks = ['links']; // Existing link-only repair entries.
+    return intent;
+  }
+
+  start(workspaceId, from, to) {
+    const intent = {from, to, tasks: ['favorite', 'links']};
+    this.#store(workspaceId, intent);
+  }
+
+  finish(workspaceId, move, task) {
+    const pending = this.pending(workspaceId);
+    if (!pending || pending.from !== move.from || pending.to !== move.to) return;
+    this.#store(workspaceId, {...pending, tasks: pending.tasks.filter(other => other !== task)});
+  }
+
+  sessionOnly(workspaceId) { return this.session.has(workspaceId); }
+
+  #store(workspaceId, intent) {
+    const key = 'pending-note-move:' + workspaceId;
+    if (!intent.tasks.length) this.storage.removeItem(key);
+    else {
+      try { this.storage.setItem(key, JSON.stringify(intent)); }
+      catch { this.session.set(workspaceId, intent); return; }
+    }
+    this.session.delete(workspaceId);
+  }
+}
+
 export class WorkspaceFavorites {
   constructor(storage, workspaceId) {
     this.storage = storage;
