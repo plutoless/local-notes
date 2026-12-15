@@ -169,6 +169,15 @@ try {
       await save();
       if (unavailableSource) await page.evaluate(() => window.nativeReply(window.withheldReply, {}));
       unavailableSource = false;
+      if (kind === 'action' && scenario === 'reopened draft') {
+        await input.fill('Discard this later edit');
+        await control('back').click();
+        await page.getByRole('button', {name: '放弃更改并离开'}).click();
+        await openList();
+        await page.locator('#items [data-entity-id="' + attempted.entityId + '"]').click();
+        assert.equal(await input.inputValue(), label);
+        await control('back').click();
+      }
       const [record] = await verify(label, 1, attempted.entityId);
       if (endRecovered) {
         assert.deepEqual(record.parents, [attempted.revision]);

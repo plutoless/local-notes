@@ -231,7 +231,7 @@ export class InitiativeScreen {
     const recovered = recoverTaskDraft('initiative', this.repository.workspaceId);
     this.draftKey = recovered?.key; const draft = recovered?.value;
     this.creationAttempt = draft?.attempt || null;
-    this.creationUncertain = Boolean(this.creationAttempt);
+    this.creationUncertain = Boolean(this.creationAttempt && (draft.uncertain ?? !draft.retry));
     this.endingCommitted = new Set(draft?.committedActions);
     if (draft) { this.form(draft.previous || {}, draft.previous); const baseline = this.baseline; this.recoveredDraft = true; this.form(draft.fields, draft.previous); this.baseline = baseline; this.retry = draft.retry; this.pendingDecisions = draft.decisions || {}; this.dirty = Boolean(this.retry || this.creationAttempt) || JSON.stringify(this.fields()) !== this.baseline; await this.details(); this.state(this.recoveredMessage()); }
   }
@@ -279,7 +279,7 @@ export class InitiativeScreen {
       sources: [...document.querySelectorAll('.initiative-source')].map(row => ({path: row.querySelector('input').value.trim(), quote: row.querySelector('textarea').value, role: row.querySelector('select').value, fingerprint: row.dataset.fingerprint || ''}))};
   }
   changed() { this.recoveredDraft = false; const edited = JSON.stringify(this.fields()) !== this.baseline; this.dirty = Boolean(this.retry || this.creationAttempt) || edited; if (edited) this.retry = null; this.draft(); this.state(this.dirty ? '事项草稿尚未保存' : '已保存到本地'); }
-  draft() { if (!this.dirty) { localStorage.removeItem(this.key()); return; } localStorage.setItem(this.key(), JSON.stringify({fields: this.fields(), previous: this.previous, retry: this.retry, attempt: this.creationAttempt, decisions: this.decisions(), committedActions: [...this.endingCommitted]})); }
+  draft() { if (!this.dirty) { localStorage.removeItem(this.key()); return; } localStorage.setItem(this.key(), JSON.stringify({fields: this.fields(), previous: this.previous, retry: this.retry, attempt: this.creationAttempt, uncertain: this.creationUncertain, decisions: this.decisions(), committedActions: [...this.endingCommitted]})); }
   nameSource(row) {
     const identity = row.querySelector('input').value.trim() || `新关联 ${row.dataset.ordinal}`;
     row.setAttribute('role', 'group'); row.setAttribute('aria-label', `来源关联：${identity}`);
@@ -351,7 +351,7 @@ export class InitiativeScreen {
     this.draftKey = recovered?.key || `initiative-draft:${this.repository.workspaceId}:${record?.entityId || 'new'}`;
     const draft = JSON.parse(localStorage.getItem(this.key()) || 'null');
     this.creationAttempt = draft?.attempt || null;
-    this.creationUncertain = Boolean(this.creationAttempt);
+    this.creationUncertain = Boolean(this.creationAttempt && (draft.uncertain ?? !draft.retry));
     this.retry = null; this.endingCommitted = new Set(draft?.committedActions);
     this.form(record || {}, record); const baseline = this.baseline;
     if (draft) { this.form(draft.fields, draft.previous); this.baseline = baseline; this.retry = draft.retry; this.pendingDecisions = draft.decisions || {}; }
@@ -519,7 +519,7 @@ export class InitiativeScreen {
           if (!this.creationAttempt && (this.previous || this.retry)) return repository.save(values, this.previous, this.retry);
           return repository.saveCreation(values, this.creationAttempt, record => {
             if (!owns()) throw Error('笔记目录或页面已切换，请重新打开事项。');
-            this.creationAttempt = record;
+            this.creationAttempt = record; this.creationUncertain = true;
             this.dirty = true;
             this.draft();
           });
@@ -578,7 +578,7 @@ export class InitiativeScreen {
           this.creationUncertain = confirmed === null;
           if (confirmed) saved = this.creationAttempt;
         }
-        this.retry = saved; if (saved) { this.previous = saved; this.baseline = JSON.stringify(this.fields()); this.rememberCommit(saved); }
+        this.retry = saved; if (saved) { this.creationUncertain = false; this.previous = saved; this.baseline = JSON.stringify(this.fields()); this.rememberCommit(saved); }
         if (error.revisionSaved && error.record?.entityType === 'action') this.endingCommitted.add(error.record.entityId);
         this.dirty = Boolean(this.retry || this.creationAttempt) || JSON.stringify(this.fields()) !== this.baseline; this.draft();
         const endingRequired = /Choose how to handle|Actions changed|destination initiative/.test(error.message);
