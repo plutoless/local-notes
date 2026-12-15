@@ -208,10 +208,16 @@ try {
   assert.equal(await captureTitle.inputValue(), '');
   assert.equal(await captureBody.inputValue(), '');
   assert.doesNotMatch(await capture.locator('[role=status]').innerText(), /未保存草稿/);
+  await captureBody.fill('临时输入');
+  await captureBody.fill('');
   await page.keyboard.press('Escape');
   await capture.waitFor({state: 'hidden'});
   assert.deepEqual(await readCaptures(), files);
-  console.log('PASS exact residual opens a clean capture and closes despite persistent removal failure');
+  await reopen();
+  assert.equal(await captureBody.inputValue(), '');
+  await page.keyboard.press('Escape');
+  await capture.waitFor({state: 'hidden'});
+  console.log('PASS exact residual opens a clean capture; erased input stays erased after close and reload');
   await opener.click();
   await input.fill('补充记录');
   await search.getByRole('button', {name: '合成随手记', exact: true}).waitFor();
