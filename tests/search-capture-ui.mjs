@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdir, readFile, readdir, writeFile} from 'node:fs/promises';
+import {mkdir, readFile, readdir, unlink, writeFile} from 'node:fs/promises';
 import {dirname, join, resolve} from 'node:path';
 import {chromium} from 'playwright';
 import {safePath} from '../web/core.js';
@@ -10,7 +10,7 @@ const manifest = JSON.parse(await readFile(join(assets, 'asset-manifest.json'), 
 const fixture = await storageFixture();
 const workspace = await fixture.adapter('workspace');
 const source = '# 合成工作笔记\n\nQuartz 样机测量记录。\n';
-let rejectCreate = false;
+let unreadablePath;
 let holdSearch;
 let browser;
 try {
@@ -27,8 +27,8 @@ try {
         assert.equal(request.workspaceId, workspace.workspaceId);
         assert.ok(safePath(request.path));
         const path = join(fixture.root, request.path);
+        if (request.cmd === 'read' && request.path === unreadablePath) throw Error('Read unavailable');
         if (request.cmd === 'read') return {text: await readFile(path, 'utf8')};
-        if (rejectCreate) throw Error('Controlled create failure');
         await mkdir(dirname(path), {recursive: true});
         await writeFile(path, request.text, {flag: 'wx'});
         return {};
@@ -147,24 +147,90 @@ try {
     const footer = node.querySelector('footer').getBoundingClientRect();
     return node.clientWidth === node.scrollWidth && footer.bottom <= innerHeight && footer.height >= 44;
   }), true);
-  rejectCreate = true;
+  // A file at the parent directory makes the actual exclusive create fail.
+  const notesDirectory = join(fixture.root, 'Notes');
+  await writeFile(notesDirectory, 'Occupied by a file', {flag: 'wx'});
   await create.click();
   await capture.locator('[data-state=failed]').waitFor();
   assert.equal(await captureTitle.inputValue(), '合成随手记');
   assert.equal(await captureBody.inputValue(), 'Quartz 补充记录。');
+  assert.equal(await readFile(notesDirectory, 'utf8'), 'Occupied by a file');
+  await unlink(notesDirectory);
   assert.deepEqual(await readCaptures(), []);
-  rejectCreate = false;
+  await captureBody.fill('Quartz 补充记录（修订）。');
+  function failDraftRemoval(key) {
+    const remove = Storage.prototype.removeItem;
+    Storage.prototype.removeItem = function(candidate) {
+      if (this === localStorage && candidate === key) throw Error('Draft cleanup unavailable');
+      return remove.call(this, candidate);
+    };
+  }
+  const draftKey = `capture-draft:${workspace.workspaceId}`;
+  await page.evaluate(failDraftRemoval, draftKey);
+  await page.addInitScript(failDraftRemoval, draftKey);
   await create.click();
   await page.locator('#capture-return:visible').waitFor();
+  await page.locator('#notice[data-state=saved]').filter({hasText: '笔记已保存'}).filter({hasText: '草稿'}).waitFor();
   const files = await readCaptures();
   assert.equal(files.length, 1);
-  assert.equal(await readFile(join(fixture.root, 'Notes', files[0]), 'utf8'), '# 合成随手记\n\nQuartz 补充记录。');
+  const target = join(notesDirectory, files[0]);
+  const savedText = '# 合成随手记\n\nQuartz 补充记录（修订）。';
+  assert.equal(await readFile(target, 'utf8'), savedText);
   assert.equal(await readFile(join(fixture.root, 'quartz.md'), 'utf8'), source);
-  await page.reload();
-  await page.locator('.home-tools').waitFor();
+  console.log('PASS create failure keeps editable input, retry saves the edited Markdown once with a private draft warning');
+  const reopen = async () => {
+    await page.reload();
+    await page.locator('.home-tools').waitFor();
+    await newNote.click();
+    await captureTitle.waitFor();
+  };
+
+  // An unreadable target is still potentially unsaved, even if it actually matches.
+  unreadablePath = 'Notes/' + files[0];
+  await reopen();
+  assert.equal(await captureTitle.inputValue(), '合成随手记');
+  assert.equal(await captureBody.inputValue(), 'Quartz 补充记录（修订）。');
+  await captureBody.fill('保留与原文不同的草稿。');
+  unreadablePath = undefined;
+  await reopen();
+  assert.equal(await captureBody.inputValue(), '保留与原文不同的草稿。');
+  await create.click();
+  await capture.locator('[data-state=failed]').waitFor();
+  assert.equal(await captureBody.inputValue(), '保留与原文不同的草稿。');
+  assert.equal(await readFile(target, 'utf8'), savedText);
+  assert.deepEqual(await readCaptures(), files);
+
+  console.log('PASS unreadable and differing targets retain the draft and preserve the existing Note');
+
+  // Match the disk contents again. Persistent cleanup failure must allow a fresh capture.
+  await captureBody.fill('Quartz 补充记录（修订）。');
+  await reopen();
+  assert.equal(await captureTitle.inputValue(), '');
+  assert.equal(await captureBody.inputValue(), '');
+  assert.doesNotMatch(await capture.locator('[role=status]').innerText(), /未保存草稿/);
+  await page.keyboard.press('Escape');
+  await capture.waitFor({state: 'hidden'});
+  assert.deepEqual(await readCaptures(), files);
+  console.log('PASS exact residual opens a clean capture and closes despite persistent removal failure');
   await opener.click();
   await input.fill('补充记录');
   await search.getByRole('button', {name: '合成随手记', exact: true}).waitFor();
+  await page.keyboard.press('Escape');
+  await newNote.click();
+  await captureBody.fill('保存并离开的正文。');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', {name: '保存并离开', exact: true}).click();
+  await capture.waitFor({state: 'hidden'});
+  await page.locator('#notice[data-state=saved]').filter({hasText: '本机草稿未能清除'}).waitFor();
+  const afterLeave = await readCaptures();
+  assert.equal(afterLeave.length, 2);
+  const secondFile = afterLeave.find(name => name !== files[0]);
+  assert.equal(await readFile(join(notesDirectory, secondFile), 'utf8'), '# 无标题\n\n保存并离开的正文。');
+  assert.equal(await readFile(target, 'utf8'), savedText);
+  await reopen();
+  assert.equal(await captureBody.inputValue(), '');
+  assert.deepEqual(await readCaptures(), afterLeave);
+  console.log('PASS Save and Leave commits one additional body-only Note and reopens cleanly');
   assert.deepEqual(errors, []);
   console.log('PASS browser search and capture focus, selection, short layout, cancel, failed save, retry and indexed readback');
 } finally {

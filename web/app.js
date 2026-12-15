@@ -681,9 +681,21 @@ const {form:shortForm,status:shortStatus,submit:shortSubmit} = taskFormView(shor
 const shortFields = noteFieldsView(shortForm);
 function shortInput() { return JSON.stringify(Object.fromEntries(Object.entries(shortTask.values()).filter(([id]) => !shortForm.querySelector('#' + id)?.matches('input[type=hidden]')))); }
 function shortDirty() { return Boolean(shortTask && shortInput() !== shortTask.initial); }
+function readShortDraft(key) {
+  try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+}
+function sameCaptureDraft(draft, saved) {
+  return draft && draft['capture-path'] === saved['capture-path']
+    && draft['capture-title'] === saved['capture-title'] && draft['capture-body'] === saved['capture-body'];
+}
 function closeShortTask() {
   if (shortSaving) return false;
-  if (shortTask?.key) localStorage.removeItem(shortTask.key);
+  if (shortTask?.savedCapture) {
+    try {
+      const draft = JSON.parse(localStorage.getItem(shortTask.key));
+      if (sameCaptureDraft(draft, shortTask.savedCapture)) localStorage.removeItem(shortTask.key);
+    } catch { notice('笔记已保存，但本机草稿未能清除。', true); }
+  } else if (shortTask?.key) localStorage.removeItem(shortTask.key);
   shortTask = null; shortDrawer.hide();
   if (!document.activeElement?.getClientRects().length || document.activeElement === document.body) ($('#note-reference-open').getClientRects().length ? $('#note-reference-open') : $('#new')).focus({preventScroll: true});
   return true;
@@ -698,16 +710,19 @@ function shortTaskAdapter() {
     discard: () => !owns() || closeShortTask(), close: () => !owns() || closeShortTask()};
 }
 function leaveShortTask() { return shortTask ? requestTaskLeave(shortTaskAdapter()) : Promise.resolve(true); }
-function openShortTask({title, controls, key, values, save, opener, submit = '保存', quickCapture = false}) {
+function openShortTask({title, controls, key, values, save, opener, submit = '保存', quickCapture = false, savedCapture = null}) {
   if (shortTask || document.querySelector('dialog[open]')) return;
   shortTaskOpening++;
   shortDrawer.panel.classList.toggle('quick-capture-sheet', quickCapture);
   shortFields.show(controls);
   shortStatus.replaceChildren();
   shortStatus.removeAttribute('data-state');
-  shortTask = {key, values, save}; shortTask.initial = shortInput();
-  let draft; try { draft = JSON.parse(localStorage.getItem(key)); } catch { /* Ignore invalid private drafts. */ }
-  if (draft) {
+  shortTask = {key, values, save, quickCapture}; shortTask.initial = shortInput();
+  const draft = readShortDraft(key);
+  if (savedCapture && sameCaptureDraft(draft, savedCapture)) {
+    shortTask.savedCapture = savedCapture;
+    shortStatus.textContent = '上次的笔记已保存。';
+  } else if (draft) {
     for (const [id, value] of Object.entries(draft)) { const input = shortForm.querySelector('#' + id); if (input) shortFields.set(id,{value}); }
     shortStatus.textContent = '已恢复未保存草稿，请核对后保存。';
     if (draft.committed) {
@@ -725,6 +740,7 @@ function lockCapturedNote(task) {
 }
 shortForm.oninput = () => {
   if (!shortTask?.key) return;
+  shortTask.savedCapture = null;
   if (shortForm.querySelector('#capture-title[aria-invalid=true]') && $('#capture-body').value.trim()) {
     shortFields.set('capture-title',{invalid:false,error:undefined});
   }
@@ -747,7 +763,9 @@ function saveShortTask(openSaved) {
         return false;
       }
       if (task !== shortTask) return true;
-      task.initial = shortInput(); localStorage.removeItem(task.key);
+      task.initial = shortInput();
+      if (task.quickCapture) task.savedCapture = task.values();
+      else localStorage.removeItem(task.key);
       // Explicit submit may reveal its saved note. A leave intent must finish
       // the originally requested navigation/termination instead.
       if (openSaved) { shortSaving = false; closeShortTask(); reveal = afterSave; }
@@ -774,21 +792,40 @@ function saveShortTask(openSaved) {
   }) : write;
   return shortSaving;
 }
+function captureMarkdown(title, body) {
+  const heading = `# ${title.trim() || '无标题'}`;
+  return {heading, text: `${heading}\n\n${body}`};
+}
+async function isSavedCapture(draft, workspaceId) {
+  const {'capture-path': path, 'capture-title': title, 'capture-body': body} = draft;
+  if (typeof path !== 'string' || !safePath(path) || typeof title !== 'string' || typeof body !== 'string') return false;
+  try {
+    const existing = await note('read', {path, workspaceId});
+    return existing.text === captureMarkdown(title, body).text;
+  } catch { return false; }
+}
 async function openCapture(initiative = null, opener = $('#new')) {
   if (!await flush()) return;
   const workspaceId = rootKey;
+  const key = initiative ? `capture-draft:${workspaceId}:${initiative.entityId}` : `capture-draft:${workspaceId}`;
+  const draft = !initiative && readShortDraft(key);
+  let savedCapture = null;
+  if (draft) {
+    const workspace = workspaceGeneration, page = pageGeneration, opening = shortTaskOpening, request = noteLoadRequest;
+    if (await isSavedCapture(draft, workspaceId)) savedCapture = draft;
+    if (workspace !== workspaceGeneration || page !== pageGeneration || opening !== shortTaskOpening || request !== noteLoadRequest || workspaceId !== rootKey) return;
+  }
   const title = () => $('#capture-title'), body = () => $('#capture-body'), path = () => $('#capture-path');
   const repository = initiatives.repository;
   let linkedRevision = null;
-  openShortTask({title: initiative ? '新建工作笔记' : '随手记', opener, quickCapture: !initiative, key: initiative ? `capture-draft:${workspaceId}:${initiative.entityId}` : `capture-draft:${workspaceId}`, controls: [{id:'capture-path',hidden:true,value:`Notes/note-${Date.now()}.md`},{id:'capture-title',label:'标题',optional:true,help:'标题或正文至少填一项。',describedBy:'note-task-status'},{id:'capture-body',label:'正文',optional:true,multiline:true,describedBy:'note-task-status'}],
+  openShortTask({title: initiative ? '新建工作笔记' : '随手记', opener, quickCapture: !initiative, key, savedCapture, controls: [{id:'capture-path',hidden:true,value:`Notes/note-${Date.now()}.md`},{id:'capture-title',label:'标题',optional:true,help:'标题或正文至少填一项。',describedBy:'note-task-status'},{id:'capture-body',label:'正文',optional:true,multiline:true,describedBy:'note-task-status'}],
     values: () => ({'capture-title': title().value, 'capture-body': body().value, 'capture-path': path().value}), submit: '创建笔记', save: async () => {
       if (!title().value.trim() && !body().value.trim()) { shortFields.set('capture-title',{invalid:true,error:'请填写标题或正文。'}); return false; }
       if (workspaceId !== rootKey) throw Error('工作区已切换，请重新打开。');
       // Create only after explicit submission; failed writes retain all input.
       const target = path().value;
       if (!safePath(target)) throw Error('请使用有效的相对 Markdown 路径');
-      const heading = `# ${title().value.trim() || '无标题'}`;
-      const text = `${heading}\n\n${body().value}`;
+      const {heading, text} = captureMarkdown(title().value, body().value);
       try { await note('create', {path: target, text, workspaceId}); }
       catch (error) {
         let existing; try { existing = await note('read', {path: target, workspaceId}); } catch { throw error; }
