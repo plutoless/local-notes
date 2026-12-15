@@ -29,12 +29,12 @@ try {
       throw Error('Unhandled bridge command');
     } catch (error) { return {error: error.message}; }
   });
-  await page.addInitScript(() => {
-    if (localStorage.getItem('stars') === null) {
-      localStorage.setItem('stars', JSON.stringify(['Archive/000.md', 'Current/061.md']));
+  await page.addInitScript(key => {
+    if (localStorage.getItem(key) === null) {
+      localStorage.setItem(key, JSON.stringify(['Archive/000.md', 'Current/061.md']));
     }
     window.NotesNative = {request: async message => { const request = JSON.parse(message); window.nativeReply(request.id, await window.bridge(request)); }};
-  });
+  }, 'favorites:' + (await fixture.adapter('workspace')).workspaceId);
   const manifest = JSON.parse(await readFile(join(assets, 'asset-manifest.json'), 'utf8'));
   await page.route('https://notes.test/**', async route => {
     const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';

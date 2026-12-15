@@ -2,6 +2,30 @@ import {ActionRepository, validateAction} from './actions.js';
 import {allRecords, fingerprint} from './initiatives.js';
 import {titleOf, safePath} from './core.js';
 
+export class WorkspaceFavorites {
+  constructor(storage, workspaceId) {
+    this.storage = storage;
+    this.key = 'favorites:' + workspaceId;
+  }
+
+  paths() {
+    return new Set(JSON.parse(this.storage.getItem(this.key) || '[]'));
+  }
+
+  toggle(path) {
+    const paths = this.paths();
+    if (!paths.delete(path)) paths.add(path);
+    this.storage.setItem(this.key, JSON.stringify([...paths]));
+  }
+
+  moved(from, to) {
+    const paths = this.paths();
+    if (!paths.delete(from)) return;
+    paths.add(to);
+    this.storage.setItem(this.key, JSON.stringify([...paths]));
+  }
+}
+
 export class TopicRepository extends ActionRepository {
   constructor(adapter) {
     super(adapter, {entityType: 'topic', validate(record) {

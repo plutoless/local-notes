@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict';
+import {mkdtemp, readFile, rename, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {chromium} from 'playwright';
+import {storageFixture} from './action-adapter.js';
+import {closeNoteInfo, moveNote, showReaderDetails} from './form-journeys.js';
+
+const a = await storageFixture(), b = await storageFixture();
+const original = 'reference.md', renamed = 'renamed.md';
+const titleA = 'A sample favorite', titleB = 'B independent note';
+const legacy = '[ "reference.md" ]';
+const profile = await mkdtemp(join(tmpdir(), 'localnotes-favorites-'));
+const manifest = JSON.parse(await readFile('build/web/asset-manifest.json', 'utf8'));
+let active = a, context, page;
+const errors = [];
+let pickerGate, moveGate;
+
+// Delay only the host reply. The filesystem move itself has already committed.
+function replyGate() {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  return {
+    async untilStarted() {
+      const timeout = delay(15000, false, {ref: false});
+      assert.ok(await Promise.race([started.promise, timeout]), 'host request must start');
+    },
+    release: release.resolve,
+    wait() {
+      started.resolve(true);
+      return release.promise;
+    }
+  };
+}
+
+async function start(seedLegacy = false) {
+  context = await chromium.launchPersistentContext(profile, {headless: true, executablePath: process.env.CHROME_PATH});
+  page = await context.newPage();
+  page.on('pageerror', error => errors.push(error.message));
+  await page.exposeFunction('bridge', async request => {
+    try {
+      if (request.cmd === 'choose') {
+        if (pickerGate) await pickerGate.wait();
+        active = active === a ? b : a;
+        return {};
+      }
+      const fixture = active;
+      if (request.cmd === 'read' || request.cmd === 'move') {
+        assert.equal(request.workspaceId, (await fixture.adapter('workspace')).workspaceId);
+        const source = join(fixture.root, request.path);
+        const text = await readFile(source, 'utf8');
+        if (request.cmd === 'read') return {text};
+        assert.equal(text, request.expected);
+        await rename(source, join(fixture.root, request.target));
+        if (moveGate) await moveGate.wait();
+        return {};
+      }
+      return await fixture.adapter(request.cmd, request);
+    } catch (error) { return {error: error.message}; }
+  });
+  await page.addInitScript(({seedLegacy, legacy}) => {
+    if (seedLegacy) localStorage.setItem('stars', legacy);
+    window.NotesNative = {request: async message => {
+      const request = JSON.parse(message);
+      window.nativeReply(request.id, await window.bridge(request));
+    }};
+  }, {seedLegacy, legacy});
+  await page.route('https://notes.test/**', async route => {
+    const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';
+    if (!Object.hasOwn(manifest, name)) return route.abort();
+    await route.fulfill({body: await readFile(join('build/web', name)), contentType: manifest[name]});
+  });
+  await page.goto('https://notes.test/');
+  await page.getByRole('heading', {name: '当前重点', exact: true, level: 2}).waitFor();
+}
+
+async function library(title) {
+  await page.locator('[data-view=notes]').click();
+  await page.getByRole('heading', {name: title, exact: true}).waitFor();
+}
+
+async function openPicker() {
+  if (!await page.locator('#choose').isVisible()) await page.locator('.directory-details summary').click();
+  await page.locator('#choose').click();
+}
+
+async function choose(title) {
+  await openPicker();
+  await page.getByRole('heading', {name: title, exact: true}).waitFor();
+}
+
+async function favorites(expected) {
+  await page.locator('[data-view=favorites]').click();
+  await page.waitForFunction(() => document.querySelector('#view-title').textContent === '收藏'
+    && document.querySelector('#library-page').textContent.startsWith('已索引')
+    && !document.querySelector('#library-progress').textContent);
+  const rows = await page.locator('#items .card').evaluateAll(nodes =>
+    nodes.map(node => [node.dataset.path, node.querySelector('h3').textContent]));
+  assert.deepEqual(rows, expected);
+  if (!expected.length) await page.getByText('还没有收藏的笔记。打开笔记，在「笔记信息与整理」中收藏。', {exact: true}).waitFor();
+}
+
+async function star(title, path, before, toggle = false) {
+  await library(title);
+  await page.getByRole('heading', {name: title, exact: true}).click();
+  await showReaderDetails(page);
+  assert.equal(await page.locator('#file-path').textContent(), path);
+  await page.locator('#note-info-open').click();
+  const button = page.locator('#star');
+  assert.equal(await button.getAttribute('aria-pressed'), String(before));
+  if (toggle) {
+    await button.click();
+    assert.equal(await button.getAttribute('aria-pressed'), String(!before));
+  }
+  await closeNoteInfo(page);
+  await page.locator('#back').click();
+  await page.locator('#editor').waitFor({state: 'hidden'});
+}
+
+async function unchangedLegacy() {
+  assert.equal(await page.evaluate(() => localStorage.getItem('stars')), legacy);
+}
+
+try {
+  assert.notEqual((await a.adapter('workspace')).workspaceId, (await b.adapter('workspace')).workspaceId);
+  await writeFile(join(a.root, original), '# ' + titleA);
+  await writeFile(join(b.root, original), '# ' + titleB);
+  await start(true);
+  await library(titleA);
+  await favorites([]);
+  await star(titleA, original, false);
+  await choose(titleB);
+  await favorites([]);
+  await star(titleB, original, false);
+  await unchangedLegacy();
+  console.log('PASS both workspaces start empty and unstarred with the legacy entry intact');
+
+  await choose(titleA);
+  await star(titleA, original, false, true);
+  await favorites([[original, titleA]]);
+  await library(titleA);
+  await choose(titleB);
+  await favorites([]);
+  await star(titleB, original, false, true);
+  await favorites([[original, titleB]]);
+  await library(titleB);
+  await choose(titleA);
+  await favorites([[original, titleA]]);
+  console.log('PASS same-path favorites show only the title belonging to the selected workspace');
+
+  await library(titleA);
+  await choose(titleB);
+  await page.getByRole('heading', {name: titleB, exact: true}).click();
+  await moveNote(page, renamed);
+  await page.waitForFunction(path => document.querySelector('#file-path').textContent === path, renamed);
+  await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
+  await page.locator('#back').click();
+  await favorites([[renamed, titleB]]);
+  await star(titleB, renamed, true, true);
+  await favorites([]);
+  await library(titleB);
+  await choose(titleA);
+  await star(titleA, original, true);
+  await favorites([[original, titleA]]);
+  await unchangedLegacy();
+  console.log('PASS B follows its in-app rename and unstars independently; A keeps its original favorite');
+
+  await context.close();
+  await start();
+  await library(titleA);
+  await favorites([[original, titleA]]);
+  await star(titleA, original, true);
+  await choose(titleB);
+  await favorites([]);
+  await star(titleB, renamed, false);
+  await unchangedLegacy();
+  console.log('PASS after browser process restart with the same profile: A is starred, B stays empty, legacy bytes are unchanged');
+
+  await star(titleB, renamed, false, true);
+  pickerGate = replyGate();
+  await openPicker();
+  await pickerGate.untilStarted();
+  await page.getByRole('heading', {name: titleB, exact: true}).click();
+  moveGate = replyGate();
+  await moveNote(page, original);
+  await moveGate.untilStarted();
+  pickerGate.release();
+  await page.getByRole('heading', {name: titleA, exact: true}).waitFor();
+  moveGate.release();
+  await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
+  await favorites([[original, titleA]]);
+  await library(titleA);
+  await choose(titleB);
+  await favorites([[original, titleB]]);
+  await star(titleB, original, true);
+  await unchangedLegacy();
+  assert.deepEqual(errors, []);
+  console.log('PASS move reply delivered after switching B to A updates the B favorite at its new path');
+} finally {
+  pickerGate?.release();
+  moveGate?.release();
+  await context?.close();
+  await Promise.all([a.close(), b.close(), rm(profile, {recursive: true, force: true})]);
+}
