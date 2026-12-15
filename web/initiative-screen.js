@@ -115,16 +115,14 @@ export class InitiativeScreen {
       } catch (error) {
         if (!discard) {
           this.recoveryPending = true;
-          this.dirty = Boolean(this.retry) || JSON.stringify(this.fields()) !== this.baseline; this.draft();
+          this.dirty = Boolean(this.retry || this.creationAttempt) || JSON.stringify(this.fields()) !== this.baseline; this.draft();
           this.receipt.failure(error.message, '关联行动尚未恢复，草稿仍保留。请重试关闭，或继续编辑。'); return false;
         }
         this.notice('已放弃尚未提交的更改。已提交的版本仍保留，关联列表稍后需要刷新。');
         if (this.drawerContext?.committedAction) this.actions.showForm(this.drawerContext.committedAction, this.drawerContext.committedAction);
       }
-      if (!this.dirty) localStorage.removeItem(this.key());
-      if (discard) {
-        localStorage.removeItem(this.key()); this.dirty = false; this.recoveredDraft = false; this.retry = null;
-      }
+      if (discard) { this.dirty = false; this.recoveredDraft = false; this.retry = null; }
+      if (!this.dirty && !this.creationUncertain) localStorage.removeItem(this.key());
       if (this.drawerContext) {
         const context = this.drawerContext;
         this.previous = context.previous;
@@ -154,7 +152,6 @@ export class InitiativeScreen {
   task() {
     return {label: '事项', pending: () => this.saving, dirty: () => this.dirty || this.recoveryPending, committed: () => Boolean(this.retry || this.recoveryPending || this.endingCommitted.size),
       save: () => this.save(), discard: () => {
-        localStorage.removeItem(this.key()); this.dirty = false; this.recoveredDraft = false; this.retry = null;
         this.editGeneration = (this.editGeneration || 0) + 1;
         // Explicit discard cannot be held hostage by a failed refresh after a
         // completed business transaction. Its saved revisions remain intact.
@@ -233,8 +230,10 @@ export class InitiativeScreen {
     if (result.warnings.length) this.notice(result.warnings.join('\n'));
     const recovered = recoverTaskDraft('initiative', this.repository.workspaceId);
     this.draftKey = recovered?.key; const draft = recovered?.value;
+    this.creationAttempt = draft?.attempt || null;
+    this.creationUncertain = Boolean(this.creationAttempt && (draft.uncertain ?? !draft.retry));
     this.endingCommitted = new Set(draft?.committedActions);
-    if (draft) { this.form(draft.previous || {}, draft.previous); const baseline = this.baseline; this.recoveredDraft = true; this.form(draft.fields, draft.previous); this.baseline = baseline; this.retry = draft.retry; this.pendingDecisions = draft.decisions || {}; this.dirty = Boolean(this.retry) || JSON.stringify(this.fields()) !== this.baseline; await this.details(); this.state(this.recoveredMessage()); }
+    if (draft) { this.form(draft.previous || {}, draft.previous); const baseline = this.baseline; this.recoveredDraft = true; this.form(draft.fields, draft.previous); this.baseline = baseline; this.retry = draft.retry; this.pendingDecisions = draft.decisions || {}; this.dirty = Boolean(this.retry || this.creationAttempt) || JSON.stringify(this.fields()) !== this.baseline; await this.details(); this.state(this.recoveredMessage()); }
   }
   async show() {
     $('.app').classList.remove('library-view', 'home'); $('.app').classList.add('workspace');
@@ -279,8 +278,8 @@ export class InitiativeScreen {
     return {title: $('#initiative-title').value, goal: $('#initiative-goal').value, progress: $('#initiative-progress').value, status: $('#initiative-status').value,
       sources: [...document.querySelectorAll('.initiative-source')].map(row => ({path: row.querySelector('input').value.trim(), quote: row.querySelector('textarea').value, role: row.querySelector('select').value, fingerprint: row.dataset.fingerprint || ''}))};
   }
-  changed() { this.recoveredDraft = false; const edited = JSON.stringify(this.fields()) !== this.baseline; this.dirty = Boolean(this.retry) || edited; if (edited) this.retry = null; this.draft(); this.state(this.dirty ? '事项草稿尚未保存' : '已保存到本地'); }
-  draft() { if (!this.dirty) { localStorage.removeItem(this.key()); return; } localStorage.setItem(this.key(), JSON.stringify({fields: this.fields(), previous: this.previous, retry: this.retry, decisions: this.decisions(), committedActions: [...this.endingCommitted]})); }
+  changed() { this.recoveredDraft = false; const edited = JSON.stringify(this.fields()) !== this.baseline; this.dirty = Boolean(this.retry || this.creationAttempt) || edited; if (edited) this.retry = null; this.draft(); this.state(this.dirty ? '事项草稿尚未保存' : '已保存到本地'); }
+  draft() { if (!this.dirty) { localStorage.removeItem(this.key()); return; } localStorage.setItem(this.key(), JSON.stringify({fields: this.fields(), previous: this.previous, retry: this.retry, attempt: this.creationAttempt, uncertain: this.creationUncertain, decisions: this.decisions(), committedActions: [...this.endingCommitted]})); }
   nameSource(row) {
     const identity = row.querySelector('input').value.trim() || `新关联 ${row.dataset.ordinal}`;
     row.setAttribute('role', 'group'); row.setAttribute('aria-label', `来源关联：${identity}`);
@@ -351,10 +350,12 @@ export class InitiativeScreen {
     };
     this.draftKey = recovered?.key || `initiative-draft:${this.repository.workspaceId}:${record?.entityId || 'new'}`;
     const draft = JSON.parse(localStorage.getItem(this.key()) || 'null');
+    this.creationAttempt = draft?.attempt || null;
+    this.creationUncertain = Boolean(this.creationAttempt && (draft.uncertain ?? !draft.retry));
     this.retry = null; this.endingCommitted = new Set(draft?.committedActions);
     this.form(record || {}, record); const baseline = this.baseline;
     if (draft) { this.form(draft.fields, draft.previous); this.baseline = baseline; this.retry = draft.retry; this.pendingDecisions = draft.decisions || {}; }
-    this.recoveredDraft = Boolean(draft); this.dirty = Boolean(this.retry) || JSON.stringify(this.fields()) !== this.baseline;
+    this.recoveredDraft = Boolean(draft); this.dirty = Boolean(this.retry || this.creationAttempt) || JSON.stringify(this.fields()) !== this.baseline;
     this.state(draft ? this.recoveredMessage() : record ? '已保存到本地' : '新建事项');
     if (metadata) this.restoreDrawerLayout(this.drawerContext);
     const preparation = this.editGeneration;
@@ -498,16 +499,39 @@ export class InitiativeScreen {
       return false;
     }
     const focus = document.activeElement;
+    const repository = this.repository, owner = this.actions.owner?.();
+    const owns = () => repository === this.repository && owner === this.actions.owner?.();
     this.saving = (async () => {
       await Promise.resolve();
       $('#initiative-form').inert = true; $('#initiative-save').disabled = true; this.state('正在保存事项…');
       let committed = null;
       try {
         const fields = this.fields();
+        const attemptedCommit = await repository.restoreCreationSources(this.creationAttempt, fields.sources);
+        if (!owns()) return false;
         for (const source of fields.sources) if (!source.fingerprint) {
           const {text} = await native('read', {path: source.path, workspaceId: this.repository.workspaceId});
           if (!source.quote || !text.includes(source.quote)) throw Error(`Quote not found in ${source.path}`);
           source.fingerprint = fingerprint(text);
+        }
+        if (!owns()) return false;
+        const saveFields = values => {
+          if (!this.creationAttempt && (this.previous || this.retry)) return repository.save(values, this.previous, this.retry);
+          return repository.saveCreation(values, this.creationAttempt, record => {
+            if (!owns()) throw Error('笔记目录或页面已切换，请重新打开事项。');
+            this.creationAttempt = record; this.creationUncertain = true;
+            this.dirty = true;
+            this.draft();
+          });
+        };
+        if (attemptedCommit) this.previous = this.creationAttempt;
+        if (attemptedCommit && fields.status === 'ended' && this.previous.status !== 'ended') {
+          // Another device can attach Actions between the lost receipt and this decision.
+          const actions = this.actions.repository;
+          await actions.serialize(() => actions.recover());
+          if (!owns()) return false;
+          await this.details();
+          if (!owns()) return false;
         }
         let result;
         if (fields.status === 'ended' && this.previous?.status !== 'ended' && this.previous) {
@@ -522,8 +546,10 @@ export class InitiativeScreen {
             this.endingCommitted.add(record.entityId);
             this.draft();
             if (record.entityId === this.actions.previous?.entityId && this.drawerContext) this.drawerContext.committedAction = record;
-          });
-        } else result = await this.repository.save(fields, this.previous, this.retry);
+          }, this.creationAttempt ? saveFields : undefined);
+        } else result = await saveFields(fields);
+        if (!owns()) return true;
+        this.creationAttempt = null; this.creationUncertain = false;
         committed = result.record; this.rememberCommit(result.record);
         this.endingCommitted.clear();
         this.recoveredDraft = false; this.dirty = false; this.retry = null; localStorage.removeItem(this.key()); this.draftKey = `initiative-draft:${this.repository.workspaceId}:${result.record.entityId}`; this.form(result.record, result.record);
@@ -540,14 +566,21 @@ export class InitiativeScreen {
         }
         return true;
       } catch (error) {
+        if (!owns()) return false;
         if (error.revisionSaved && error.record?.entityType === 'action' && error.record.entityId === this.drawerContext?.actionId) {
           this.drawerContext.committedAction = error.record;
           this.actions.previous = error.record;
         }
-        const saved = committed || (error.revisionSaved && error.record?.entityType === 'initiative' ? error.record : null);
-        this.retry = saved; if (saved) { this.previous = saved; this.baseline = JSON.stringify(this.fields()); this.rememberCommit(saved); }
+        let saved = committed || (error.revisionSaved && error.record?.entityType === 'initiative' ? error.record : null);
+        if (this.creationAttempt && !saved) {
+          const confirmed = await repository.creationCommitted(this.creationAttempt).catch(() => null);
+          if (!owns()) return false;
+          this.creationUncertain = confirmed === null;
+          if (confirmed) saved = this.creationAttempt;
+        }
+        this.retry = saved; if (saved) { this.creationUncertain = false; this.previous = saved; this.baseline = JSON.stringify(this.fields()); this.rememberCommit(saved); }
         if (error.revisionSaved && error.record?.entityType === 'action') this.endingCommitted.add(error.record.entityId);
-        this.dirty = Boolean(this.retry) || JSON.stringify(this.fields()) !== this.baseline; this.draft();
+        this.dirty = Boolean(this.retry || this.creationAttempt) || JSON.stringify(this.fields()) !== this.baseline; this.draft();
         const endingRequired = /Choose how to handle|Actions changed|destination initiative/.test(error.message);
         if (endingRequired) $('#initiative-ending').open = true;
         for (const input of $('#initiative-decisions').querySelectorAll('select')) {
@@ -561,7 +594,8 @@ export class InitiativeScreen {
         const partial = this.endingCommitted.size > 0;
         const message = partial && !saved ? '事项尚未结束。已保存的行动处理仍然有效。未保存的编辑仍保留，可重试。'
           : endingRequired ? '尚未结束事项。请为每项未完成行动选择处理方式，再保存；可选择「暂不结束」。'
-          : saved ? '版本已保存，恢复尚未完成。可重试恢复，或关闭并保留已保存版本。' : undefined;
+          : saved ? '版本已保存，恢复尚未完成。可重试恢复，或关闭并保留已保存版本。'
+          : this.creationUncertain ? '保存结果尚未确认。重试会核对同一版本；关闭不会撤销可能已保存的版本。' : undefined;
         this.receipt.failure(error.message, message);
         return false;
       } finally {
