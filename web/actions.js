@@ -263,7 +263,7 @@ export class ActionRepository {
         sources: structuredClone(fields.sources || []), modifiedAt: this.now()
       });
   }
-  save(fields, previous = null, retry = null, resolution = false) {
+  save(fields, previous = null, retry = null, resolution = false, beforeCommit) {
     const generation = this.workspaceGeneration;
     return this.serialize(async () => {
       if (!this.ready) throw Error('Workspace is not ready; reopen it');
@@ -282,12 +282,13 @@ export class ActionRepository {
       const record = retry || this.prepare(fields, previous, this.resolving);
       delete record.syncState; this.resolving = null;
       this.validate(record);
+      if (!retry && beforeCommit) await beforeCommit(record, previous);
       return this.#writeRecord(record);
     });
   }
 
   // The private draft owns the revision until the form receives its successful receipt.
-  saveCreation(fields, attempt, remember) {
+  saveCreation(fields, attempt, remember, beforeCommit) {
     const workspace = this.workspaceId;
     // Only draft-backed revisions have a durable identity for retrying a missing callback.
     const acknowledgementTimeout = 15_000;
@@ -299,6 +300,7 @@ export class ActionRepository {
         if (this.needsRefresh) await this.recover();
         this.needsRefresh = false;
         const record = this.prepare(fields);
+        if (beforeCommit) await beforeCommit(record, null);
         remember(record);
         return this.#writeRecord(record, acknowledgementTimeout);
       }
@@ -312,6 +314,7 @@ export class ActionRepository {
       const parent = committed ? attempt.revision : attempt.parents[0];
       if (current?.revision !== parent) throw Error('Record changed; reopen it before editing');
 
+      if (beforeCommit) await beforeCommit(edited, current);
       if (!changed) return this.#writeRecord(attempt, acknowledgementTimeout);
       remember(edited);
       return this.#writeRecord(edited, acknowledgementTimeout);

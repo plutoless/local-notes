@@ -224,6 +224,17 @@ try {
     await page.locator('#initiative-drawer').waitFor({state:'hidden'});
     assert.equal((await allRecords(repository)).find(item=>item.entityId===record.entityId).status,'ended');
     assert.equal(await readFile(join(fixture.root,'moved-reference.md'),'utf8'),original);
+    await page.locator('[data-view=actions]').click();
+    await page.locator(`#items [data-entity-id="${created.entityId}"]`).click();
+    await page.locator('#action-status').selectOption('todo');
+    await page.locator('#action-save').click();
+    const rejection = page.locator('#action-save-state[data-state=failed] p');
+    await rejection.waitFor();
+    assert.match(await rejection.innerText(), /独立行动.*改选.*重新开启/);
+    await page.locator('#action-back').click();
+    await page.getByRole('button', {name:'放弃更改并离开'}).click();
+    await page.locator('#action-drawer').waitFor({state:'hidden'});
+    assert.equal((await actions.query({entityId: created.entityId})).actions[0].status, 'completed');
     await page.reload();
     await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
     await page.locator('[data-view=initiatives]').click();
