@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {recoverTaskDraft} from '../web/task-drafts.js';
+import {isSavedCapture, recoverTaskDraft} from '../web/task-drafts.js';
 
 function storage(values) {
   const data = {...values};
@@ -39,4 +39,18 @@ test('other workspaces and malformed private drafts remain untouched', () => {
   assert.equal(recoverTaskDraft('action','workspace'),null);
   assert.equal(data.getItem('action-draft:other:record-a'),draft);
   assert.equal(data.getItem(legacy+':record-a'),'corrupt');
+});
+
+test('Quick Capture recognizes only verified Markdown at the draft target', async () => {
+  const draft = {'capture-title': '  Receipt  ', 'capture-body': 'Saved text', 'capture-path': 'Notes/receipt.md'};
+  const notes = new Map([['Notes/receipt.md', '# Receipt\n\nSaved text'], ['Other/receipt.md', 'Other contents']]);
+  const readNote = async path => {
+    if (!notes.has(path)) throw Error('Cannot read target');
+    return {text: notes.get(path)};
+  };
+  assert.equal(await isSavedCapture(draft, readNote), true);
+  assert.equal(await isSavedCapture({...draft, 'capture-body': 'Changed text'}, readNote), false);
+  assert.equal(await isSavedCapture({...draft, 'capture-path': 'Other/receipt.md'}, readNote), false);
+  assert.equal(await isSavedCapture({...draft, 'capture-path': 'Missing/receipt.md'}, readNote), false);
+  assert.equal(await isSavedCapture({...draft, 'capture-body': undefined}, readNote), false);
 });

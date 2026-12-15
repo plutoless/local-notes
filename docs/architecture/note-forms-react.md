@@ -7,7 +7,7 @@ React/TypeScript/Tailwind. No engine floor, host, transport or storage changes.
 
 | Surface | DOM owner | Behavior authority |
 | --- | --- | --- |
-| Favorites list, filters and reader | Delivered LibraryRows/Controls and Reader | LibraryScreen bounded private favorite-path query; app.js private stars semantics |
+| Favorites list, filters and reader | Delivered LibraryRows/Controls and Reader | LibraryScreen queries paths from the active Workspace’s device-local WorkspaceFavorites collection |
 | Per-collection filters/page/selection/scroll | CollectionContexts, consumed by LibraryScreen | Workspace reset drops snapshots; source editor guards remain in app.js |
 | Capture and location field content | NoteFields in shortForm | Existing short-task controller, workspace draft keys, active task leave adapter, create/move bridge |
 | Topic name field | NoteFields in topic-form | LibraryScreen Topic task, original revision, recoverable commit and serialized repository |

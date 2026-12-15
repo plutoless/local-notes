@@ -2,6 +2,93 @@ import {ActionRepository, validateAction} from './actions.js';
 import {allRecords, fingerprint} from './initiatives.js';
 import {titleOf, safePath} from './core.js';
 
+function moveFavoritePath(paths, from, to) {
+  if (!paths.delete(from)) return false;
+  paths.add(to);
+  return true;
+}
+
+// A byte order mark keeps every snapshot in wide-string storage, even for ASCII
+// paths. Equal code-unit lengths then reserve equal capacity across renames.
+function favoriteJSON(value) { return '\uFEFF' + JSON.stringify(value); }
+
+export class WorkspaceFavorites {
+  constructor(storage, workspaceId) {
+    this.storage = storage;
+    this.collectionKey = 'favorites:' + workspaceId;
+    this.transferKey = 'favorite-moves:' + workspaceId;
+  }
+
+  #read(key) {
+    const raw = this.storage.getItem(key);
+    const value = JSON.parse(raw?.startsWith('\uFEFF') ? raw.slice(1) : raw);
+    if (Array.isArray(value)) return {key, revision: 0, paths: value};
+    if (value?.entries) return {key, revision: value.revision, paths: value.entries};
+  }
+
+  #current() {
+    const collection = this.#read(this.collectionKey), transfer = this.#read(this.transferKey);
+    if (transfer && (!collection || transfer.revision > collection.revision)) return transfer;
+    return collection || {key: this.collectionKey, revision: 0, paths: []};
+  }
+
+  #otherKey(key) { return key === this.collectionKey ? this.transferKey : this.collectionKey; }
+
+  #encode(revision, paths) {
+    return favoriteJSON(revision ? {revision, entries: [...paths]} : [...paths]);
+  }
+
+  paths() { return new Set(this.#current().paths); }
+
+  toggle(path) {
+    const current = this.#current();
+    const paths = new Set(current.paths);
+    if (!paths.delete(path)) paths.add(path);
+    this.storage.setItem(current.key, this.#encode(current.revision, paths));
+  }
+
+  prepareMove(from, to) {
+    const current = this.#current(), projected = new Set(current.paths);
+    if (!moveFavoritePath(projected, from, to)) return null;
+    const otherKey = this.#otherKey(current.key);
+    // Submissions are serialized. Reclaim an abandoned reservation or older snapshot.
+    this.storage.removeItem(otherKey);
+    const original = this.#encode(current.revision, current.paths);
+    const replacement = this.#encode(current.revision, projected);
+    let cancel;
+    try {
+      // JSON whitespace reserves capacity without changing the currently visible paths.
+      const padded = original.padEnd(replacement.length);
+      this.storage.setItem(current.key, padded);
+      cancel = () => {
+        if (padded !== original && this.storage.getItem(current.key) === padded) this.storage.setItem(current.key, original);
+      };
+    } catch {
+      // Only entries are visible. The inert pending snapshot has the same serialized
+      // size as its acknowledged form, including the target's Unicode characters.
+      const reservation = favoriteJSON({revision: current.revision + 1, pending: [...projected]});
+      this.storage.setItem(otherKey, reservation);
+      cancel = () => {
+        if (this.storage.getItem(otherKey) === reservation) this.storage.removeItem(otherKey);
+      };
+    }
+
+    return {cancel, commit: () => {
+      const latest = this.#current(), paths = new Set(latest.paths);
+      moveFavoritePath(paths, from, to);
+      try {
+        this.storage.setItem(latest.key, this.#encode(latest.revision, paths));
+      } catch {
+        // Make the reserved snapshot authoritative before releasing the old copy.
+        this.storage.setItem(this.#otherKey(latest.key), this.#encode(latest.revision + 1, paths));
+        this.storage.removeItem(latest.key);
+        return;
+      }
+      this.storage.removeItem(this.#otherKey(latest.key));
+    }};
+  }
+}
+
 export class TopicRepository extends ActionRepository {
   constructor(adapter) {
     super(adapter, {entityType: 'topic', validate(record) {
@@ -43,10 +130,19 @@ export class Library {
   constructor(adapter, changed = () => {}) { this.adapter = adapter; this.changed = changed; this.generation = 0; this.topics = new TopicRepository(adapter); this.running = null; this.revision = 0; }
   request(cmd, args = {}) { return this.adapter(cmd, {workspaceId: this.workspaceId, ...args}); }
   async open() {
-    const workspace = await this.adapter('workspace');
-    if (this.workspaceId === workspace.workspaceId && this.topics.ready) return;
-    this.generation++; this.workspaceId = workspace.workspaceId; this.running = null;
-    const recovery = await this.topics.open(); this.warnings = recovery.warnings; this.records = await allRecords(this.topics);
+    const requestedGeneration = this.generation;
+    const {workspaceId} = await this.adapter('workspace');
+    if (requestedGeneration !== this.generation && workspaceId !== this.workspaceId) return;
+    if (this.workspaceId === workspaceId && this.topics.ready && this.topics.workspaceId === workspaceId) return;
+    const generation = ++this.generation;
+    this.workspaceId = workspaceId;
+    this.running = null;
+    const recovery = await this.topics.open();
+    if (generation !== this.generation) return;
+    const records = await allRecords(this.topics);
+    if (generation !== this.generation) return;
+    this.warnings = recovery.warnings;
+    this.records = records;
   }
   async inventory() {
     const notes = [];

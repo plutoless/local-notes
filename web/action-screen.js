@@ -156,6 +156,8 @@ export class ActionScreen {
     if (workspace.warnings.length) this.notice(workspace.warnings.join('\n'));
     const recovered = recoverTaskDraft('action', this.repository.workspaceId);
     this.draftKey = recovered?.key; const draft = recovered?.value;
+    this.creationAttempt = draft?.attempt || null;
+    this.creationUncertain = Boolean(this.creationAttempt && (draft.uncertain ?? !draft.retry));
     if (draft) { this.showForm(draft.previous || {}, draft.previous); const baseline = this.baseline; this.recoveredDraft = true; this.showForm(draft.fields, draft.previous); this.baseline = baseline; this.retry = draft.retry; this.dirty = Boolean(this.retry || this.creationAttempt) || JSON.stringify(this.fields()) !== this.baseline; this.state('已恢复行动草稿，请核对后保存。'); }
     else $('#action-editor').hidden = true;
     return workspace;
@@ -229,7 +231,7 @@ export class ActionScreen {
     this.recoveredDraft = false; const edited = JSON.stringify(this.fields()) !== this.baseline; this.dirty = Boolean(this.retry || this.creationAttempt) || edited; if (edited) this.retry = null;
     $('#action-description').setAttribute('aria-invalid', 'false');
     $('#action-focus').disabled = true;
-    if (this.dirty) localStorage.setItem(this.key(), JSON.stringify({fields: this.fields(), previous: this.previous, retry: this.retry, attempt: this.creationAttempt})); else localStorage.removeItem(this.key());
+    if (this.dirty) localStorage.setItem(this.key(), JSON.stringify({fields: this.fields(), previous: this.previous, retry: this.retry, attempt: this.creationAttempt, uncertain: this.creationUncertain})); else localStorage.removeItem(this.key());
     this.state(this.dirty ? '行动草稿尚未保存' : '已保存到本地');
   }
   addSource(source) { this.sourcesView.add(source); }
@@ -284,8 +286,8 @@ export class ActionScreen {
     const baseline = this.baseline;
     if (draft) { this.showForm(draft.fields, draft.previous); this.baseline = baseline; this.retry = draft.retry; }
     this.drawerContext = context;
-    this.creationAttempt = proposal ? draft?.attempt || null : null;
-    this.creationUncertain = Boolean(this.creationAttempt);
+    this.creationAttempt = draft?.attempt || null;
+    this.creationUncertain = Boolean(this.creationAttempt && (draft.uncertain ?? !draft.retry));
     this.recoveredDraft = Boolean(draft);
     this.drawer.open($('#action-description'), context.opener);
     // Once the modal owns input, the underlying row must remain a usable return target.
@@ -354,19 +356,13 @@ export class ActionScreen {
         const fields = this.fields();
         if (!owns()) throw Error('笔记目录或页面已切换，请重新打开行动。');
         // A committed revision must be recovered even if its source later changes.
-        let attemptedCommit = false;
-        if (proposal && this.creationAttempt && !this.retry) {
-          const history = await repository.history(this.creationAttempt.entityId);
-          attemptedCommit = history.some(record => record.revision === this.creationAttempt.revision);
-          if (!owns()) throw Error('笔记目录或页面已切换，请重新打开行动。');
-        }
-        if (proposal && !this.retry && !attemptedCommit) {
-          await proposal.validate(fields);
-
-        }
+        const attemptedCommit = await repository.restoreCreationSources(this.creationAttempt, fields.sources);
+        if (!owns()) return false;
+        if (proposal && !this.retry && !attemptedCommit) await proposal.validate(fields);
         if (!owns()) throw Error('笔记目录或页面已切换，请重新打开行动。');
         if (!fields.description.trim()) { $('#action-description').setAttribute('aria-invalid', 'true'); throw Error('请填写行动描述。'); }
-        if (fields.initiativeId && fields.initiativeId !== this.previous?.initiativeId) {
+        if (fields.initiativeId && fields.initiativeId !== this.previous?.initiativeId &&
+            !(attemptedCommit && fields.initiativeId === this.creationAttempt.initiativeId)) {
           const target = (await allRecords(this.initiatives.repository)).find(i => i.entityId === fields.initiativeId && i.status !== 'ended');
           if (!target) throw Error('请选择进行中或以后再做的事项。');
         }
@@ -375,21 +371,17 @@ export class ActionScreen {
           if (source.quote && !result.text.includes(source.quote)) throw Error(`未在来源中找到引用原文，请核对：${source.path}`);
         }
         if (!owns()) throw Error('笔记目录或页面已切换，请重新打开行动。');
-        if (proposal && !this.retry && !attemptedCommit) {
-          // Persist the identity before crossing the bridge, including lost replies/restarts.
-          this.creationAttempt = repository.prepare(fields);
-          localStorage.setItem(this.key(), JSON.stringify({fields, previous: this.previous, retry: this.retry, attempt: this.creationAttempt}));
-        }
-        let result = await repository.save(fields, this.previous, this.retry || (proposal ? this.creationAttempt : null));
-        if (proposal && attemptedCommit && JSON.stringify(fields) !== JSON.stringify({description: result.record.description, status: result.record.status, initiativeId: result.record.initiativeId || '', dueDate: result.record.dueDate || '', waitingOn: result.record.waitingOn || '', sources: result.record.sources})) {
-          this.previous = result.record; this.retry = result.record;
-          localStorage.setItem(this.key(), JSON.stringify({fields, previous: this.previous, retry: this.retry}));
-          result = await repository.save(fields, result.record);
-        }
+        const result = this.creationAttempt || (!this.previous && !this.retry)
+          ? await repository.saveCreation(fields, this.creationAttempt, record => {
+              if (!owns()) throw Error('笔记目录或页面已切换，请重新打开行动。');
+              this.creationAttempt = record; this.creationUncertain = true;
+              localStorage.setItem(this.key(), JSON.stringify({fields, previous: this.previous, retry: this.retry, attempt: record, uncertain: true}));
+            })
+          : await repository.save(fields, this.previous, this.retry);
         committed = result.record;
         if (!owns()) return true;
         if (this.drawerContext) this.drawerContext.committed = true;
-        this.previous = result.record; this.retry = null; this.creationAttempt = null; this.recoveredDraft = false; this.dirty = false; localStorage.removeItem(this.key());
+        this.previous = result.record; this.retry = null; this.creationAttempt = null; this.creationUncertain = false; this.recoveredDraft = false; this.dirty = false; localStorage.removeItem(this.key());
         this.draftKey = `action-draft:${this.repository.workspaceId}:${result.record.entityId}`;
         this.showForm(result.record, result.record);
         this.state(result.recovered ? '已恢复并保存到本地' : '已保存到本地');
@@ -401,21 +393,19 @@ export class ActionScreen {
       } catch (error) {
         if (!owns()) return false;
         this.retry = error.revisionSaved ? error.record : committed;
-        if (proposal && this.creationAttempt && !this.retry) {
-          this.creationUncertain = true;
-          try {
-            const history = await repository.history(this.creationAttempt.entityId);
-            if (!owns()) return false;
-            this.creationUncertain = false;
-            if (history.some(record => record.revision === this.creationAttempt.revision)) this.retry = this.creationAttempt;
-          } catch { /* Retain the private identity when persistence cannot be verified. */ }
+        if (this.creationAttempt && !this.retry) {
+          const confirmed = await repository.creationCommitted(this.creationAttempt).catch(() => null);
+          if (!owns()) return false;
+          this.creationUncertain = confirmed === null;
+          if (confirmed) this.retry = this.creationAttempt;
         }
         if (this.retry) {
+          this.creationUncertain = false;
           const record = this.retry;
           this.baseline = JSON.stringify({description:record.description || '',status:record.status || 'todo',initiativeId:record.initiativeId || '',dueDate:record.dueDate || '',waitingOn:record.waitingOn || '',sources:record.sources || []});
           this.previous = record; if (this.drawerContext) this.drawerContext.committed = true; }
         this.dirty = Boolean(this.retry || this.creationAttempt) || JSON.stringify(this.fields()) !== this.baseline;
-        if (this.dirty) localStorage.setItem(this.key(), JSON.stringify({fields: this.fields(), previous: this.previous, retry: this.retry, attempt: this.creationAttempt})); else localStorage.removeItem(this.key());
+        if (this.dirty) localStorage.setItem(this.key(), JSON.stringify({fields: this.fields(), previous: this.previous, retry: this.retry, attempt: this.creationAttempt, uncertain: this.creationUncertain})); else localStorage.removeItem(this.key());
         const message = this.retry ? '版本已保存，恢复尚未完成。可重试恢复，或关闭并保留已保存版本。'
           : this.creationUncertain ? '保存结果尚未确认。重试会核对同一版本；关闭不会撤销可能已保存的版本。' : undefined;
         this.receipt.failure(error.message, message); return false;

@@ -17,7 +17,8 @@ export async function allRecords(repository, filter = {}) {
   }
 }
 export const unfinished = action => !['completed', 'canceled'].includes(action.status);
-export async function endInitiative(repository, actions, initiative, decisions, fields = initiative, onActionCommitted = () => {}) {
+export async function endInitiative(repository, actions, initiative, decisions, fields = initiative, onActionCommitted = () => {},
+    saveInitiative = values => repository.save(values, initiative)) {
   await actions.serialize(() => actions.recover());
   // Each action is an independent commit. A retry only needs to handle those still unfinished.
   for (const action of (await allRecords(actions)).filter(a => a.initiativeId === initiative.entityId && unfinished(a))) {
@@ -37,7 +38,7 @@ export async function endInitiative(repository, actions, initiative, decisions, 
     const result = await actions.save(fields, action); onActionCommitted(result.record);
   }
   if ((await allRecords(actions)).some(a => a.initiativeId === initiative.entityId && unfinished(a))) throw Error('Actions changed; review unfinished actions again');
-  return repository.save({...fields, status: 'ended'}, initiative);
+  return saveInitiative({...fields, status: 'ended'});
 }
 export function fingerprint(text) {
   let hash = 2166136261;
@@ -85,11 +86,19 @@ export async function sourceState(source, read, list) {
   }
 }
 // Moving in the app updates every confirmed reference, preserving action and initiative IDs.
-export async function moveReferences(repositories, from, to) {
+export async function moveReferences(repositories, from, to, workspaceId = repositories[0]?.workspaceId) {
   for (const repository of repositories) {
-    await repository.serialize(() => repository.recover());
+    const checkWorkspace = () => {
+      if (repository.workspaceId !== workspaceId) throw Error('Workspace changed during link repair');
+    };
+    await repository.serialize(() => {
+      checkWorkspace();
+      return repository.recover();
+    });
+    checkWorkspace();
     for (const record of await allRecords(repository)) {
-    if (record.sources.some(source => source.path === from)) await repository.save({...record, sources: record.sources.map(source => source.path === from ? {...source, path: to} : source)}, record);
+      checkWorkspace();
+      if (record.sources.some(source => source.path === from)) await repository.save({...record, sources: record.sources.map(source => source.path === from ? {...source, path: to} : source)}, record);
     }
   }
 }

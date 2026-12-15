@@ -1,3 +1,4 @@
+import {seedFavorites} from './favorites-fixture.js';
 import {readFile, writeFile, readdir, utimes, mkdir, rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
@@ -29,10 +30,9 @@ try {
       throw Error('Unhandled bridge command');
     } catch (error) { return {error: error.message}; }
   });
+  await seedFavorites(page, (await fixture.adapter('workspace')).workspaceId, ['Archive/000.md', 'Current/061.md'],
+    {includeLegacy: Boolean(process.env.LIBRARY_ASSETS_DIR)});
   await page.addInitScript(() => {
-    if (localStorage.getItem('stars') === null) {
-      localStorage.setItem('stars', JSON.stringify(['Archive/000.md', 'Current/061.md']));
-    }
     window.NotesNative = {request: async message => { const request = JSON.parse(message); window.nativeReply(request.id, await window.bridge(request)); }};
   });
   const manifest = JSON.parse(await readFile(join(assets, 'asset-manifest.json'), 'utf8'));

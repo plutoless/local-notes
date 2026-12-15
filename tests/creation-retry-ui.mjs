@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {chromium} from 'playwright';
+import {ActionRepository} from '../web/actions.js';
+import {InitiativeRepository} from '../web/initiatives.js';
+import {storageFixture} from './action-adapter.js';
+
+const assets = process.env.LIBRARY_ASSETS_DIR || 'build/web';
+const manifest = JSON.parse(await readFile(join(assets, 'asset-manifest.json'), 'utf8'));
+const fixture = await storageFixture();
+const otherWorkspace = await storageFixture();
+let workspace = fixture;
+const browser = await chromium.launch({executablePath: process.env.CHROME_PATH});
+try {
+  const page = await browser.newPage();
+  let failure, submitted, unavailableSource = false, historyUnavailable = false;
+  await page.clock.install();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.exposeFunction('bridge', async request => {
+    try {
+      if (request.cmd === 'actionFiles' && historyUnavailable) throw Error('History unavailable');
+      if (request.cmd === 'read' && request.path === 'reference.md') {
+        if (unavailableSource) throw Error('Source unavailable');
+        return {text: await readFile(join(workspace.root, request.path), 'utf8')};
+      }
+      const revision = request.cmd === 'actionWrite' && request.path.startsWith('revisions/');
+      if (revision && failure) submitted = JSON.parse(request.text);
+      if (revision && failure === 'before') {
+        failure = null;
+        throw Error('Write unavailable');
+      }
+      const result = await workspace.adapter(request.cmd, request);
+      if (revision && (failure === 'after' || failure === 'uncertain')) {
+        historyUnavailable = failure === 'uncertain';
+        failure = null;
+        return null; // The adapter committed. The bridge never calls nativeReply.
+      }
+      return result;
+    } catch (error) { return {error: error.message}; }
+  });
+  await page.addInitScript(() => {
+    window.NotesNative = {request: async message => {
+      const request = JSON.parse(message);
+      const result = await window.bridge(request);
+      if (result === null) window.withheldReply = request.id;
+      else window.nativeReply(request.id, result);
+    }};
+  });
+  await page.route('https://notes.test/**', async route => {
+    const path = new URL(route.request().url()).pathname.slice(1) || 'index.html';
+    if (!Object.hasOwn(manifest, path)) return route.abort();
+    await route.fulfill({body: await readFile(join(assets, path)), contentType: manifest[path]});
+  });
+  await page.goto('https://notes.test/');
+  for (const [kind, field, id, Repository] of [
+    ['action', 'description', 'data-entity-id', ActionRepository],
+    ['initiative', 'title', 'data-initiative-id', InitiativeRepository]
+  ]) {
+    async function openList() {
+      await page.reload();
+      await page.locator('.home-tools').waitFor();
+      await page.locator('[data-view=' + kind + 's]').click();
+    }
+    const control = name => page.locator('#' + kind + '-' + name);
+    async function save() {
+      await control('save').click();
+      if (kind === 'action') await page.locator('#action-save-state[data-state=saved]').waitFor();
+      else await control('drawer').waitFor({state: 'hidden'});
+    }
+    const input = control(field);
+    async function records(label) {
+      const {workspaceId} = await workspace.adapter('workspace');
+      return (await workspace.adapter('actionQuery', {workspaceId, entityType: kind, search: label})).actions;
+    }
+    async function verify(label, count, expectedId) {
+      // Inspect the live index and files before opening a repository, which can repair both.
+      const saved = await records(label);
+      for (const record of saved) {
+        for (const path of [kind + 's/' + record.entityId, 'revisions/' + record.entityId + '/' + record.revision]) {
+          const data = await readFile(join(workspace.root, 'LocalNotesData', path + '.json'), 'utf8');
+          assert.deepEqual(JSON.parse(data), record);
+        }
+      }
+      assert.deepEqual(saved.map(record => record[field]), Array(count).fill(label));
+      const ids = saved.map(record => record.entityId).sort();
+      assert.equal(new Set(ids).size, count);
+      if (expectedId) assert.deepEqual(ids, [expectedId]);
+      const reopened = new Repository(workspace.adapter);
+      await reopened.open();
+      assert.deepEqual((await reopened.query({search: label})).actions, saved);
+      await openList();
+      const rows = page.locator('#items [' + id + ']').filter({hasText: label});
+      await rows.first().waitFor();
+      assert.deepEqual((await rows.evaluateAll((nodes, id) => nodes.map(node => node.getAttribute(id)), id)).sort(), ids);
+      console.log('PASS', label, ids);
+      return saved;
+    }
+    async function failSave(stage) {
+      failure = stage;
+      await control('save').click();
+      if (stage !== 'before') {
+        await page.waitForFunction(() => window.withheldReply !== undefined);
+        await page.clock.fastForward(16_000);
+      }
+      await page.locator('#' + kind + '-save-state[data-state=failed]').waitFor();
+      assert.equal(failure, null);
+      return submitted;
+    }
+    const scenarios = ['immediate retry', 'reopened draft', 'pre-write failure'];
+    if (kind === 'initiative') scenarios.push('end recovered initiative');
+    for (const scenario of scenarios) {
+      const label = kind + ' ' + scenario;
+      await openList();
+      await control('new').click();
+      await input.fill(label);
+      if (scenario === 'immediate retry') {
+        const details = control(kind === 'action' ? 'source-options' : 'link-details');
+        await details.locator('summary').first().click();
+        await control(kind === 'action' ? 'add-source' : 'add-link').click();
+        const row = page.locator(kind === 'action' ? '#action-sources' : '.initiative-source');
+        await row.locator('input').fill('reference.md');
+        await row.locator('textarea').fill('Run the sample command');
+      }
+      const stages = {'immediate retry': 'after', 'reopened draft': 'uncertain', 'pre-write failure': 'before', 'end recovered initiative': 'uncertain'};
+      const attempted = await failSave(stages[scenario]);
+      assert.equal(await input.inputValue(), label);
+      if (scenario === 'pre-write failure') assert.deepEqual(await records(label), []);
+      if (historyUnavailable) {
+        await control('save').click();
+        await control('save-state').getByText('History unavailable', {exact: false}).waitFor({state: 'attached'});
+        await control(kind === 'action' ? 'back' : 'discard').click();
+        await page.getByRole('button', {name: '放弃更改并离开'}).click();
+        await control('drawer').waitFor({state: 'hidden'});
+        historyUnavailable = false;
+        // Restart against an independent Workspace before returning to the original draft.
+        if (scenario === 'reopened draft') {
+          workspace = otherWorkspace;
+          await openList();
+          await control('new').click();
+          assert.equal(await input.inputValue(), '');
+          await input.fill(label);
+          await save();
+          const [independent] = await verify(label, 1);
+          assert.notEqual(independent.entityId, attempted.entityId);
+          workspace = fixture;
+        }
+        await openList();
+        await control('recover').click();
+        await input.waitFor();
+        assert.equal(await input.inputValue(), label);
+      }
+
+      const endRecovered = scenario === 'end recovered initiative';
+      let linked;
+      if (endRecovered) {
+        const otherWriter = new InitiativeRepository(workspace.adapter);
+        await otherWriter.open();
+        const actions = new ActionRepository(workspace.adapter);
+        await actions.open();
+        linked = (await actions.save({description: 'Follow up', initiativeId: attempted.entityId})).record;
+        await control('status').selectOption('ended');
+        await control('save').click();
+        await control('save-state').getByText(/请为每项未完成行动选择/).waitFor();
+        assert.equal((await records(label))[0].status, 'active');
+        await page.locator('#initiative-decisions select[data-action="' + linked.entityId + '"]').selectOption('completed');
+      }
+      unavailableSource = scenario === 'immediate retry';
+      await save();
+      if (unavailableSource) await page.evaluate(() => window.nativeReply(window.withheldReply, {}));
+      unavailableSource = false;
+      if (kind === 'action' && scenario === 'reopened draft') {
+        await input.fill('Discard this later edit');
+        await control('back').click();
+        await page.getByRole('button', {name: '放弃更改并离开'}).click();
+        await openList();
+        await page.locator('#items [data-entity-id="' + attempted.entityId + '"]').click();
+        await input.waitFor();
+        assert.equal(await input.inputValue(), label);
+        await control('back').click();
+      }
+      const [record] = await verify(label, 1, attempted.entityId);
+      if (endRecovered) {
+        assert.deepEqual(record.parents, [attempted.revision]);
+        assert.equal(record.status, 'ended');
+        const {actions} = await workspace.adapter('actionQuery', {workspaceId: record.workspaceId, entityType: 'action', entityId: linked.entityId});
+        assert.equal(actions[0].status, 'completed');
+      } else assert.equal(record.revision, attempted.revision);
+      assert.deepEqual(record.sources, attempted.sources);
+
+      if (scenario === 'pre-write failure') {
+        await control('new').click();
+        await input.fill(label);
+        await save();
+        await verify(label, 2);
+      }
+    }
+  }
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+  await fixture.close();
+  await otherWorkspace.close();
+}
