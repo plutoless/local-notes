@@ -108,7 +108,9 @@ try {
       assert.equal(failure, null);
       return submitted;
     }
-    for (const scenario of ['immediate retry', 'reopened draft', 'pre-write failure']) {
+    const scenarios = ['immediate retry', 'reopened draft', 'pre-write failure'];
+    if (kind === 'initiative') scenarios.push('end recovered initiative');
+    for (const scenario of scenarios) {
       const label = kind + ' ' + scenario;
       await openList();
       await control('new').click();
@@ -121,11 +123,11 @@ try {
         await row.locator('input').fill('reference.md');
         await row.locator('textarea').fill('Run the sample command');
       }
-      const stages = {'immediate retry': 'after', 'reopened draft': 'uncertain', 'pre-write failure': 'before'};
+      const stages = {'immediate retry': 'after', 'reopened draft': 'uncertain', 'pre-write failure': 'before', 'end recovered initiative': 'uncertain'};
       const attempted = await failSave(stages[scenario]);
       assert.equal(await input.inputValue(), label);
       if (scenario === 'pre-write failure') assert.deepEqual(await records(label), []);
-      if (scenario === 'reopened draft') {
+      if (historyUnavailable) {
         await control('save').click();
         await control('save-state').getByText('History unavailable', {exact: false}).waitFor({state: 'attached'});
         await control(kind === 'action' ? 'back' : 'discard').click();
@@ -133,26 +135,47 @@ try {
         await control('drawer').waitFor({state: 'hidden'});
         historyUnavailable = false;
         // Restart against an independent Workspace before returning to the original draft.
-        workspace = otherWorkspace;
-        await openList();
-        await control('new').click();
-        assert.equal(await input.inputValue(), '');
-        await input.fill(label);
-        await save();
-        const [independent] = await verify(label, 1);
-        assert.notEqual(independent.entityId, attempted.entityId);
-        workspace = fixture;
+        if (scenario === 'reopened draft') {
+          workspace = otherWorkspace;
+          await openList();
+          await control('new').click();
+          assert.equal(await input.inputValue(), '');
+          await input.fill(label);
+          await save();
+          const [independent] = await verify(label, 1);
+          assert.notEqual(independent.entityId, attempted.entityId);
+          workspace = fixture;
+        }
         await openList();
         await control('recover').click();
         assert.equal(await input.inputValue(), label);
       }
 
+      const endRecovered = scenario === 'end recovered initiative';
+      let linked;
+      if (endRecovered) {
+        const otherWriter = new InitiativeRepository(workspace.adapter);
+        await otherWriter.open();
+        const actions = new ActionRepository(workspace.adapter);
+        await actions.open();
+        linked = (await actions.save({description: 'Follow up', initiativeId: attempted.entityId})).record;
+        await control('status').selectOption('ended');
+        await control('save').click();
+        await control('save-state').getByText(/请为每项未完成行动选择/).waitFor();
+        assert.equal((await records(label))[0].status, 'active');
+        await page.locator('#initiative-decisions select[data-action="' + linked.entityId + '"]').selectOption('completed');
+      }
       unavailableSource = scenario === 'immediate retry';
       await save();
       if (unavailableSource) await page.evaluate(() => window.nativeReply(window.withheldReply, {}));
       unavailableSource = false;
       const [record] = await verify(label, 1, attempted.entityId);
-      assert.equal(record.revision, attempted.revision);
+      if (endRecovered) {
+        assert.deepEqual(record.parents, [attempted.revision]);
+        assert.equal(record.status, 'ended');
+        const {actions} = await workspace.adapter('actionQuery', {workspaceId: record.workspaceId, entityType: 'action', entityId: linked.entityId});
+        assert.equal(actions[0].status, 'completed');
+      } else assert.equal(record.revision, attempted.revision);
       assert.deepEqual(record.sources, attempted.sources);
 
       if (scenario === 'pre-write failure') {

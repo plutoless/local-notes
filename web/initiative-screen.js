@@ -507,7 +507,7 @@ export class InitiativeScreen {
       let committed = null;
       try {
         const fields = this.fields();
-        await repository.restoreCreationSources(this.creationAttempt, fields.sources);
+        const attemptedCommit = await repository.restoreCreationSources(this.creationAttempt, fields.sources);
         if (!owns()) return false;
         for (const source of fields.sources) if (!source.fingerprint) {
           const {text} = await native('read', {path: source.path, workspaceId: this.repository.workspaceId});
@@ -515,6 +515,24 @@ export class InitiativeScreen {
           source.fingerprint = fingerprint(text);
         }
         if (!owns()) return false;
+        const saveFields = values => {
+          if (!this.creationAttempt && (this.previous || this.retry)) return repository.save(values, this.previous, this.retry);
+          return repository.saveCreation(values, this.creationAttempt, record => {
+            if (!owns()) throw Error('笔记目录或页面已切换，请重新打开事项。');
+            this.creationAttempt = record;
+            this.dirty = true;
+            this.draft();
+          });
+        };
+        if (attemptedCommit) this.previous = this.creationAttempt;
+        if (attemptedCommit && fields.status === 'ended' && this.previous.status !== 'ended') {
+          // Another device can attach Actions between the lost receipt and this decision.
+          const actions = this.actions.repository;
+          await actions.serialize(() => actions.recover());
+          if (!owns()) return false;
+          await this.details();
+          if (!owns()) return false;
+        }
         let result;
         if (fields.status === 'ended' && this.previous?.status !== 'ended' && this.previous) {
           const decisions = {};
@@ -528,15 +546,8 @@ export class InitiativeScreen {
             this.endingCommitted.add(record.entityId);
             this.draft();
             if (record.entityId === this.actions.previous?.entityId && this.drawerContext) this.drawerContext.committedAction = record;
-          });
-        } else if (this.creationAttempt || (!this.previous && !this.retry)) {
-          result = await repository.saveCreation(fields, this.creationAttempt, record => {
-            if (!owns()) throw Error('笔记目录或页面已切换，请重新打开事项。');
-            this.creationAttempt = record;
-            this.dirty = true;
-            this.draft();
-          });
-        } else result = await repository.save(fields, this.previous, this.retry);
+          }, this.creationAttempt ? saveFields : undefined);
+        } else result = await saveFields(fields);
         if (!owns()) return true;
         this.creationAttempt = null; this.creationUncertain = false;
         committed = result.record; this.rememberCommit(result.record);
