@@ -4,6 +4,7 @@ import {WorkspaceFavorites} from '../web/library.js';
 
 function deviceStorage(sizeOf = text => text.length) {
   const values = new Map();
+  const size = entries => [...entries].reduce((total, [key, value]) => total + sizeOf(key) + sizeOf(value), 0);
   return {
     limit: Infinity,
     rejectCollections: false,
@@ -13,11 +14,10 @@ function deviceStorage(sizeOf = text => text.length) {
       assert.notEqual(key, 'stars');
       if (this.rejectCollections && key.startsWith('favorites:')) throw Error('Collection temporarily unwritable');
       const after = new Map(values).set(key, value);
-      const size = [...after].reduce((total, [name, data]) => total + sizeOf(name) + sizeOf(data), 0);
-      if (size > this.limit) throw Error('Full');
+      if (size(after) > this.limit) throw Error('Full');
       values.set(key, value);
     },
-    get size() { return [...values].reduce((total, [key, value]) => total + sizeOf(key) + sizeOf(value), 0); }
+    get size() { return size(values); }
   };
 }
 
@@ -96,7 +96,12 @@ test('wide-character paths reserve durable capacity before accepting a starred m
   const favorites = new WorkspaceFavorites(storage, 'A');
   favorites.toggle('a.md');
   storage.limit = storage.size;
-  assert.throws(() => favorites.prepareMove('a.md', '星.md'), /Full/);
+  for (const sameLength of ['é.md', '星.md']) {
+    favorites.prepareMove('a.md', sameLength).commit();
+    assert.deepEqual(new WorkspaceFavorites(storage, 'A').paths(), new Set([sameLength]));
+    favorites.prepareMove(sameLength, 'a.md').commit();
+  }
+  assert.throws(() => favorites.prepareMove('a.md', '星🌟.md'), /Full/);
   assert.deepEqual(new WorkspaceFavorites(storage, 'A').paths(), new Set(['a.md']));
 
   storage.limit += 32;

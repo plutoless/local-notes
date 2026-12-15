@@ -8,12 +8,9 @@ function moveFavoritePath(paths, from, to) {
   return true;
 }
 
-// Use one storage character width for both reservations and final snapshots.
-// JSON escapes also round-trip supplementary characters as UTF-16 surrogate pairs.
-function favoriteJSON(value) {
-  return JSON.stringify(value).replace(/[^\x00-\x7f]/g, unit =>
-    '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0'));
-}
+// A byte order mark keeps every snapshot in wide-string storage, even for ASCII
+// paths. Equal code-unit lengths then reserve equal capacity across renames.
+function favoriteJSON(value) { return '\uFEFF' + JSON.stringify(value); }
 
 export class WorkspaceFavorites {
   constructor(storage, workspaceId) {
@@ -23,7 +20,8 @@ export class WorkspaceFavorites {
   }
 
   #read(key) {
-    const value = JSON.parse(this.storage.getItem(key));
+    const raw = this.storage.getItem(key);
+    const value = JSON.parse(raw?.startsWith('\uFEFF') ? raw.slice(1) : raw);
     if (Array.isArray(value)) return {key, revision: 0, paths: value};
     if (value?.entries) return {key, revision: value.revision, paths: value.entries};
   }
