@@ -62,3 +62,15 @@ test('pending collection writes preserve successive confirmed moves and allow un
   reopened.toggle('three.md');
   assert.deepEqual(new WorkspaceFavorites(storage, 'A').paths(), new Set());
 });
+
+test('a new move can reuse space from an abandoned reservation', () => {
+  const storage = deviceStorage();
+  const favorites = new WorkspaceFavorites(storage, 'A');
+  favorites.toggle('a.md');
+  favorites.prepareMove('a.md', 'b.md');
+  storage.limit = storage.size;
+  const reopened = new WorkspaceFavorites(storage, 'A');
+  assert.deepEqual(reopened.paths(), new Set(['a.md']));
+  reopened.prepareMove('a.md', 'bb.md').commit();
+  assert.deepEqual(new WorkspaceFavorites(storage, 'A').paths(), new Set(['bb.md']));
+});

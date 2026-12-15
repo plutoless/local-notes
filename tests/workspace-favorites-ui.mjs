@@ -145,7 +145,7 @@ async function limitStorage() {
       const previous = this.getItem(key);
       const growth = previous === null ? key.length + value.length : value.length - previous.length;
       if (bytes() + growth > limit) {
-        if (key.startsWith('pending-note-move:')) window.deniedMoveJournal = true;
+        if (key.startsWith('favorite-moves:')) window.deniedFavoriteReservation = true;
         throw new DOMException('Full', 'QuotaExceededError');
       }
       return write.call(this, key, value);
@@ -304,7 +304,7 @@ try {
   await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
   await page.locator('#back').click();
   await favorites([[sameLengthPath, titleB]]);
-  assert.equal(await page.evaluate(() => window.deniedMoveJournal), true);
+  assert.equal(await page.evaluate(() => window.deniedFavoriteReservation), true);
   assert.equal((await actions.query({entityId: record.entityId})).actions[0].sources[0].path, sameLengthPath);
   await unchangedLegacy();
   assert.deepEqual(errors, []);

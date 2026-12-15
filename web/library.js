@@ -17,6 +17,11 @@ export class WorkspaceFavorites {
 
   #moves() { return JSON.parse(this.storage.getItem(this.movesKey) || '[]'); }
 
+  #storeMoves(moves) {
+    if (moves.length) this.storage.setItem(this.movesKey, JSON.stringify(moves));
+    else this.storage.removeItem(this.movesKey);
+  }
+
   paths() {
     const paths = new Set(JSON.parse(this.storage.getItem(this.key) || '[]'));
     for (const move of this.#moves()) {
@@ -29,15 +34,17 @@ export class WorkspaceFavorites {
     const paths = this.paths();
     if (!paths.delete(path)) paths.add(path);
     this.storage.setItem(this.key, JSON.stringify([...paths]));
-    const reservations = this.#moves().filter(move => move.reserved);
-    if (reservations.length) this.storage.setItem(this.movesKey, JSON.stringify(reservations));
-    else this.storage.removeItem(this.movesKey);
+    this.#storeMoves(this.#moves().filter(move => move.reserved));
   }
 
   prepareMove(from, to) {
     const paths = this.paths();
     if (!moveFavoritePath(paths, from, to)) return null;
-    const earlier = this.#moves().filter(move => !move.reserved);
+    const previous = this.#moves();
+    const earlier = previous.filter(move => !move.reserved);
+    // The rename form serializes submissions. Only committed entries from an earlier
+    // request can affect this one; release an interrupted request’s unused space.
+    if (earlier.length !== previous.length) this.#storeMoves(earlier);
     const move = {from, to};
     const reservation = JSON.stringify([...earlier, {...move, reserved: true}]);
     let cancel;
@@ -46,8 +53,7 @@ export class WorkspaceFavorites {
       this.storage.setItem(this.movesKey, reservation);
       cancel = () => {
         if (this.storage.getItem(this.movesKey) !== reservation) return;
-        if (earlier.length) this.storage.setItem(this.movesKey, JSON.stringify(earlier));
-        else this.storage.removeItem(this.movesKey);
+        this.#storeMoves(earlier);
       };
     } catch {
       // The collection itself can still fit a replacement when a new key cannot fit.
@@ -65,7 +71,7 @@ export class WorkspaceFavorites {
       try { this.storage.setItem(this.key, JSON.stringify([...current])); }
       catch {
         const committed = this.#moves().filter(entry => !entry.reserved);
-        this.storage.setItem(this.movesKey, JSON.stringify([...committed, move]));
+        this.#storeMoves([...committed, move]);
         return;
       }
       this.storage.removeItem(this.movesKey);
