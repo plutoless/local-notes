@@ -4,7 +4,7 @@ window.nativeReply = (id, result) => {
   const request = pending.get(id);
   if (!request) return;
   pending.delete(id);
-  result.error ? request.reject(Error(result.error)) : request.resolve(result);
+  result.error ? request.reject(Object.assign(Error(result.error), {code: result.code})) : request.resolve(result);
 };
 export function native(cmd, args = {}) {
   return new Promise((resolve, reject) => {

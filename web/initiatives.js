@@ -45,15 +45,15 @@ export function fingerprint(text) {
   return `fnv1a32:${hash.toString(16).padStart(8, '0')}`;
 }
 export async function sourceState(source, read, list) {
+  const unavailable = {state: 'unavailable', path: null};
   try {
     const {text} = await read(source.path);
     if (fingerprint(text) === source.fingerprint) return {state: 'available', path: source.path};
     return {state: 'changed', path: source.path};
-  } catch {
-    // Fall back to the inventory when the original cannot be read.
+  } catch (error) {
+    if (error?.code !== 'ENOENT') return unavailable;
   }
 
-  const unavailable = {state: 'unavailable', path: null};
   try {
     const inventory = await list();
     const notes = Array.isArray(inventory) ? inventory : inventory.notes;

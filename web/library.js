@@ -52,6 +52,14 @@ export class Library {
     const notes = [];
     for (let offset = 0;; offset += 50) { const page = await this.request('referenceInventory', {offset}); notes.push(...page.notes); if (!page.hasMore) return notes; }
   }
+  async sourceInventory() {
+    await this.open();
+    await this.sync();
+    const revision = this.revision;
+    const notes = await this.inventory();
+    const complete = !this.running && revision === this.revision && this.warnings.length === 0;
+    return {notes, complete};
+  }
   sync() {
     if (this.running) { this.again = true; return this.running; }
     const generation = this.generation;

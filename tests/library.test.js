@@ -157,3 +157,41 @@ test('Library ordering and archive scope compose at the SQLite boundary with sta
     assert.ok(library.revision > beforeContextTopic, 'context-created membership invalidates paging');
   } finally { await fixture.close(); }
 });
+
+test('source lookup defers a unique move while a queued scan is still checking the original', async () => {
+  const fixture = await storageFixture();
+  let enumeration = 0;
+  const firstStarted = Promise.withResolvers(), finishFirst = Promise.withResolvers();
+  const secondStarted = Promise.withResolvers(), finishSecond = Promise.withResolvers();
+  const text = 'Saved evidence';
+  const adapter = async (cmd, args) => {
+    if (cmd === 'metadata') {
+      enumeration++;
+      if (enumeration === 1) { firstStarted.resolve(); await finishFirst.promise; }
+      if (enumeration === 2) { secondStarted.resolve(); await finishSecond.promise; }
+      return {notes: [{path: 'copy.md', modified: 1, size: text.length}], root: fixture.root};
+    }
+    if (cmd === 'read') return {text};
+    return fixture.adapter(cmd, args);
+  };
+  const library = new Library(adapter);
+  try {
+    await library.open();
+    const lookup = library.sourceInventory();
+    await firstStarted.promise;
+    const queued = library.sync();
+    finishFirst.resolve();
+    await secondStarted.promise;
+    const result = await lookup;
+    assert.deepEqual(result.notes.map(note => note.path), ['copy.md']);
+    assert.equal(result.complete, false);
+    finishSecond.resolve();
+    await queued;
+    await library.running;
+    assert.equal((await library.sourceInventory()).complete, true);
+  } finally {
+    finishFirst.resolve(); finishSecond.resolve();
+    await library.running;
+    await fixture.close();
+  }
+});

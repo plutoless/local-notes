@@ -179,7 +179,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
             NSPasteboard.general.clearContents()
             guard NSPasteboard.general.setString(req["text"] as? String ?? "", forType: .string) else { throw failure("Clipboard write failed") }
             return [:]
-        case "read":return ["text":try String(contentsOf:resolved(path),encoding:.utf8)]
+        case "read":
+            do { return ["text": try String(contentsOf: resolved(path), encoding: .utf8)] }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                return ["error": error.localizedDescription, "code": "ENOENT"]
+            }
         case "create":
             let url=try resolved(path);guard !fm.fileExists(atPath:url.path) else{throw failure("目标文件已存在")}
             try fm.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)

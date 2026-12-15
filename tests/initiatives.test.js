@@ -50,7 +50,7 @@ test('initiative assignments, multiple links, explicit ending and index/restart 
 });
 test('source state preserves changed, missing and ambiguous references; only unique fingerprint recovers moves', async () => {
   const text = '# Reference\n\nEvidence', source = {path: 'old.md', quote: 'Evidence', fingerprint: fingerprint(text)};
-  const missing = async () => { throw Error('missing'); };
+  const missing = async () => { throw Object.assign(Error('Missing note'), {code: 'ENOENT'}); };
   assert.equal((await sourceState(source, async () => ({text}), async () => [])).state, 'available');
   assert.equal((await sourceState(source, async () => ({text: 'Changed'}), async () => [])).state, 'changed');
   assert.equal((await sourceState(source, missing, async () => [])).state, 'unavailable');
@@ -75,6 +75,7 @@ test('a matching inventory fingerprint cannot repair a source with stale or unre
   const inventory = async () => [{path: 'new.md', fingerprint: source.fingerprint}];
   const files = new Map();
   const read = async path => {
+    if (path === source.path) throw Object.assign(Error('Missing note'), {code: 'ENOENT'});
     if (!files.has(path)) throw Error('Unreadable note');
     return {text: files.get(path)};
   };
@@ -85,10 +86,19 @@ test('a matching inventory fingerprint cannot repair a source with stale or unre
   assert.deepEqual(await sourceState({...source, quote: 'missing quote'}, read, inventory), {state: 'unavailable', path: null});
   assert.deepEqual(await sourceState(source, read, inventory), {state: 'moved', path: 'new.md'});
 });
+test('a readable copy cannot replace an unreadable original omitted from the index', async () => {
+  const text = 'Saved evidence', source = {path: 'old.md', quote: 'evidence', fingerprint: fingerprint(text)};
+  const read = async path => {
+    if (path === 'old.md') throw Error('Note exceeds the size limit');
+    return {text};
+  };
+  const inventory = async () => [{path: 'copy.md', fingerprint: source.fingerprint}];
+  assert.deepEqual(await sourceState(source, read, inventory), {state: 'unavailable', path: null});
+});
 test('an incomplete inventory preserves known ambiguity and cannot establish a unique move', async () => {
   const text = 'Saved evidence', source = {path: 'old.md', quote: 'evidence', fingerprint: fingerprint(text)};
   const read = async path => {
-    if (path === source.path) throw Error('Unreadable original');
+    if (path === source.path) throw Object.assign(Error('Missing note'), {code: 'ENOENT'});
     return {text};
   };
   const notes = [{path: 'copy.md', fingerprint: source.fingerprint}];
