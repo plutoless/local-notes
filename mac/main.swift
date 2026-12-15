@@ -137,21 +137,42 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         let files=try fm.contentsOfDirectory(at:dir,includingPropertiesForKeys:[.contentModificationDateKey]).sorted { ((try? $0.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate) ?? .distantPast) > ((try? $1.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
         for file in files.dropFirst(200){try? fm.removeItem(at:file)}
     }
+    // Present the sheet on the main thread. Storage and approved fragments keep
+    // using the current root until the selected URL commits on the storage queue.
+    func chooseWorkspace(_ reply: @escaping ([String: Any]) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.message = "选择专用笔记目录（请勿选择包含密钥的上层目录）"
+        panel.prompt = "选择目录"
+        panel.title = "选择笔记目录"
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let selected = panel.url else { reply(["cancelled": true]); return }
+            self.worker.async {
+                do { reply(try self.commitWorkspace(selected)) }
+                catch { reply(["error": error.localizedDescription]) }
+            }
+        }
+    }
+    func commitWorkspace(_ selected: URL) throws -> [String: Any] {
+        guard selected.lastPathComponent.lowercased() != "credentials" else { throw failure("不能将 Credentials 作为笔记目录") }
+        let next = try ActionStorage(root: selected, privateRoot: support).workspace()
+        let previous = try? ActionStorage(root: root, privateRoot: support).workspace()
+        if next == previous { return ["unchanged": true] }
+        ai.cancel()
+        root = selected
+        observeRoot()
+        UserDefaults.standard.set(selected.path, forKey: "root")
+        return [:]
+    }
     func run(_ req:[String:Any])throws->[String:Any] {
         let cmd=req["cmd"] as? String ?? "";let path=req["path"] as? String ?? ""
         if cmd == "aiSettings" || cmd == "aiConfigure" { return try ai.configure(req) }
-        if cmd == "aiCancel" { ai.cancel(); return [:] }
         if cmd == "workspace" || cmd.hasPrefix("action") { return try ActionStorage(root: root, privateRoot: support).run(req) }
-        if cmd != "choose" {
-            guard req["workspaceId"] as? String == (try ActionStorage(root: root, privateRoot: support).workspace()) else { throw failure("Workspace changed; reopen the note") }
-        }
+        guard req["workspaceId"] as? String == (try ActionStorage(root: root, privateRoot: support).workspace()) else { throw failure("Workspace changed; reopen the note") }
+        if cmd == "aiCancel" { ai.cancel(); return [:] }
         if cmd.hasPrefix("reference") { return try ReferenceIndex(privateRoot: support, workspaceId: req["workspaceId"] as! String).run(req) }
         switch cmd {
-        case "choose":
-            let panel=NSOpenPanel();panel.canChooseDirectories=true;panel.canChooseFiles=false;panel.message="选择专用笔记目录（请勿选择包含密钥的上层目录）"; panel.prompt="选择目录"; panel.title="选择笔记目录"
-            guard panel.runModal() == .OK,let url=panel.url else{return ["cancelled":true]}
-            guard url.lastPathComponent.lowercased() != "credentials" else {throw failure("不能将 Credentials 作为笔记目录")}
-            root=url;observeRoot();UserDefaults.standard.set(url.path,forKey:"root");return [:]
         case "list", "metadata":
             return try referenceMetadata(root)
         case "clipboardWrite":
@@ -179,12 +200,21 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
             finishLeave(token, req["allowed"] as? Bool ?? false)
             web.evaluateJavaScript("window.nativeReply(\(id),{})", completionHandler: nil); return
         }
+        let reply: ([String: Any]) -> Void = { result in
+            if let data = try? JSONSerialization.data(withJSONObject: result), let json = String(data: data, encoding: .utf8) {
+                DispatchQueue.main.async { self.web.evaluateJavaScript("window.nativeReply(\(id),\(json))", completionHandler: nil) }
+            }
+        }
+        if req["cmd"] as? String == "choose" { chooseWorkspace(reply); return }
         if req["cmd"] as? String == "aiAnalyze" {
-            ai.analyze(req) { result in
-                if let data = try? JSONSerialization.data(withJSONObject: result), let json = String(data: data, encoding: .utf8) {
-                    DispatchQueue.main.async { self.web.evaluateJavaScript("window.nativeReply(\(id),\(json))", completionHandler: nil) }
-                }
-            }; return
+            worker.async {
+                do {
+                    let active = try ActionStorage(root: self.root, privateRoot: self.support).workspace()
+                    guard active == req["workspaceId"] as? String else { throw failure("Workspace changed") }
+                    self.ai.analyze(req, completion: reply)
+                } catch { reply(["error": error.localizedDescription]) }
+            }
+            return
         }
         if req["cmd"] as? String == "meaningSearch" {
             worker.async {
@@ -196,21 +226,16 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
                         do { result = try runMeaningSearch(req, privateRoot: privateRoot, workspaceId: workspace) }
                         catch { result = ["error": error.localizedDescription] }
                     } else { result = ["error": "Workspace changed"] }
-                    if let data = try? JSONSerialization.data(withJSONObject: result), let json = String(data: data, encoding: .utf8) {
-                        DispatchQueue.main.async { self.web.evaluateJavaScript("window.nativeReply(\(id),\(json))", completionHandler: nil) }
-                    }
+                    reply(result)
                 }
             }
             return
         }
         let perform = {
-            let result: [String: Any]
-            do { result = try self.run(req) } catch { result = ["error": error.localizedDescription] }
-            if let data = try? JSONSerialization.data(withJSONObject: result), let json = String(data: data, encoding: .utf8) {
-                DispatchQueue.main.async { self.web.evaluateJavaScript("window.nativeReply(\(id),\(json))", completionHandler: nil) }
-            }
+            do { reply(try self.run(req)) }
+            catch { reply(["error": error.localizedDescription]) }
         }
-        if req["cmd"] as? String == "choose" || req["cmd"] as? String == "clipboardWrite" { worker.async { DispatchQueue.main.sync(execute: perform) } }
+        if req["cmd"] as? String == "clipboardWrite" { worker.async { DispatchQueue.main.sync(execute: perform) } }
         else { worker.async(execute: perform) }
     }
 }

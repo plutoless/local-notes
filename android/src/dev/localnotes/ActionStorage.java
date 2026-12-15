@@ -17,8 +17,11 @@ final class ActionStorage {
     private final Uri tree;
     private final File root;
     ActionStorage(MainActivity activity) {
+        this(activity, activity.tree);
+    }
+    ActionStorage(MainActivity activity, Uri tree) {
         this.activity = activity;
-        this.tree = activity.tree;
+        this.tree = tree;
         this.root = new File(activity.getFilesDir(), "Sample/LocalNotesData");
     }
     private Uri resolve(String path, boolean create) throws Exception {
