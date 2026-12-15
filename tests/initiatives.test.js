@@ -99,14 +99,26 @@ test('a source restored during move lookup takes precedence over the matching co
   const text = 'Saved evidence', source = {path: 'old.md', quote: 'evidence', fingerprint: fingerprint(text)};
   let restored = false;
   const inventory = async () => {
-    restored = true;
     return [{path: 'copy.md', fingerprint: source.fingerprint}];
   };
   const read = async path => {
     if (path === 'old.md' && !restored) throw Object.assign(Error('Missing note'), {code: 'ENOENT'});
+    if (path === 'copy.md') restored = true;
     return {text};
   };
   assert.deepEqual(await sourceState(source, read, inventory), {state: 'available', path: 'old.md'});
+});
+test('a same-size copy with a stale fingerprint keeps a move ambiguous', async () => {
+  const text = 'Saved note', source = {path: 'old.md', quote: 'note', fingerprint: fingerprint(text)};
+  const read = async path => {
+    if (path === 'old.md') throw Object.assign(Error('Missing note'), {code: 'ENOENT'});
+    return {text};
+  };
+  const inventory = async () => [
+    {path: 'moved.md', size: 10, fingerprint: source.fingerprint},
+    {path: 'copy.md', size: 10, fingerprint: fingerprint('Other note')}
+  ];
+  assert.deepEqual(await sourceState(source, read, inventory), {state: 'ambiguous', path: null});
 });
 test('an incomplete inventory preserves known ambiguity and cannot establish a unique move', async () => {
   const text = 'Saved evidence', source = {path: 'old.md', quote: 'evidence', fingerprint: fingerprint(text)};

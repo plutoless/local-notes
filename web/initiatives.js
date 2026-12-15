@@ -70,9 +70,15 @@ export async function sourceState(source, read, list) {
     // A partial scan may have missed the original or another matching copy.
     if (inventory.complete === false || !matches.length || notes.some(note => note.path === source.path)) return unavailable;
 
-    const {path} = matches[0];
-    const {text} = await read(path);
-    if (fingerprint(text) !== source.fingerprint || !text.includes(source.quote)) return unavailable;
+    const candidate = matches[0];
+    const matchesEvidence = text => fingerprint(text) === source.fingerprint && text.includes(source.quote);
+    // A copy can retain the size and modification time of a differently indexed note.
+    for (const note of notes) {
+      if (note.path === candidate.path || (note.size != null && candidate.size != null && note.size !== candidate.size)) continue;
+      if (matchesEvidence((await read(note.path)).text)) return {state: 'ambiguous', path: null};
+    }
+    const {path} = candidate;
+    if (!matchesEvidence((await read(path)).text)) return unavailable;
     // The original can reappear while the inventory is being rebuilt.
     return await readOriginalSource(source, read) ?? {state: 'moved', path};
   } catch {
