@@ -199,7 +199,12 @@ try {
   assert.match(await readFile(join(fixture.root,'Notes',files[0]),'utf8'), /短表单真实存储/);
   const workspaceId=(await fixture.adapter('workspace')).workspaceId;
   await page.evaluate(({workspaceId,path})=>localStorage.setItem(`capture-draft:${workspaceId}`,JSON.stringify({'capture-title':'短表单真实存储','capture-body':'保留正文与草稿。'.repeat(80),'capture-path':path})),{workspaceId,path:'Notes/'+files[0]});
-  await page.locator('#new').click(); await page.getByRole('button',{name:'创建笔记',exact:true}).click(); await page.locator('#note-task-drawer').waitFor({state:'hidden'});
+  await page.locator('#new').click();
+  await page.locator('#capture-title').waitFor();
+  assert.equal(await page.locator('#capture-title').inputValue(), '');
+  assert.equal(await page.locator('#capture-body').inputValue(), '');
+  await page.keyboard.press('Escape');
+  await page.locator('#note-task-drawer').waitFor({state:'hidden'});
   assert.equal((await readdir(join(fixture.root,'Notes'))).length,1,'Recovered already-committed capture must not duplicate');
   await page.locator('#new').click(); await page.locator('#capture-title').fill('恢复的输入');
   await page.reload(); await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
