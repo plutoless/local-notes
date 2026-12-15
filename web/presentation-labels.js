@@ -8,6 +8,7 @@ export const statusLabel = value => actionLabels[value] || initiativeLabels[valu
 
 export function failureMessage(diagnostic) {
   let message = '操作未完成。请检查目录是否可用，然后重试；未保存的编辑仍保留。';
+  if (diagnostic === 'Cannot reopen an Action in an ended Initiative') return '此事项已结束。请选择「独立行动」或改选进行中、以后再做的事项。要保留原归属，请先重新开启该事项，再保存行动。';
   if (/conflict|CONFLICT|branch/i.test(diagnostic)) message = '发现版本冲突。请打开「同步检查」核对版本后重试，现有内容仍保留。';
   else if (/请填写|请选择|引用原文|required|description|title|date|Choose|Quote|fragment|handle every unfinished/i.test(diagnostic)) message = '内容需要核对。请检查必填项、日期和来源引用后重新保存。';
   else if (/workspace changed/i.test(diagnostic)) message = '笔记目录已切换。请从当前目录重新打开内容。';

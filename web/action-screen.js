@@ -2,7 +2,7 @@ import {mountActionControls, actionRows, actionSources, actionHistory, actionOpt
 import {recoverTaskDraft} from './task-drafts.js';
 import {pageAvailability, requestTaskLeave, statusLabel, errorFeedback, progressLabel, directoryLabel, feedback, drawer} from './presentation.js';
 import {ActionRepository, isOverdue} from './actions.js';
-import {allRecords, sourceState, fingerprint} from './initiatives.js';
+import {allRecords, sourceState, fingerprint, validateActionAssignment} from './initiatives.js';
 import {native} from './bridge.js';
 const $ = selector => document.querySelector(selector);
 export class ActionScreen {
@@ -361,15 +361,12 @@ export class ActionScreen {
         if (proposal && !this.retry && !attemptedCommit) await proposal.validate(fields);
         if (!owns()) throw Error('笔记目录或页面已切换，请重新打开行动。');
         if (!fields.description.trim()) { $('#action-description').setAttribute('aria-invalid', 'true'); throw Error('请填写行动描述。'); }
-        if (fields.initiativeId && fields.initiativeId !== this.previous?.initiativeId &&
-            !(attemptedCommit && fields.initiativeId === this.creationAttempt.initiativeId)) {
-          const target = (await allRecords(this.initiatives.repository)).find(i => i.entityId === fields.initiativeId && i.status !== 'ended');
-          if (!target) throw Error('请选择进行中或以后再做的事项。');
-        }
         for (const source of fields.sources) if (!source.fingerprint) {
           const result = await native('read', {path: source.path, workspaceId: this.repository.workspaceId}); source.fingerprint = fingerprint(result.text);
           if (source.quote && !result.text.includes(source.quote)) throw Error(`未在来源中找到引用原文，请核对：${source.path}`);
         }
+        if (!owns()) throw Error('笔记目录或页面已切换，请重新打开行动。');
+        await validateActionAssignment(this.initiatives.repository, fields, attemptedCommit ? this.creationAttempt : this.previous);
         if (!owns()) throw Error('笔记目录或页面已切换，请重新打开行动。');
         const result = this.creationAttempt || (!this.previous && !this.retry)
           ? await repository.saveCreation(fields, this.creationAttempt, record => {

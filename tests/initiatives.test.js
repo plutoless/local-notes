@@ -3,8 +3,30 @@ import assert from 'node:assert/strict';
 import {readFile, writeFile, rename, unlink} from 'node:fs/promises';
 import {join} from 'node:path';
 import {ActionRepository} from '../web/actions.js';
-import {InitiativeRepository, allRecords, endInitiative, fingerprint, sourceState, moveReferences} from '../web/initiatives.js';
+import {InitiativeRepository, allRecords, endInitiative, validateActionAssignment, fingerprint, sourceState, moveReferences} from '../web/initiatives.js';
 import {storageFixture} from './action-adapter.js';
+test('reopening a finished Action requires a currently eligible Initiative', async () => {
+  const fixture = await storageFixture();
+  try {
+    const initiatives = new InitiativeRepository(fixture.adapter);
+    await initiatives.open();
+    const parent = (await initiatives.save({title: 'Original', status: 'active', goal: '', progress: ''})).record;
+    const external = new InitiativeRepository(fixture.adapter);
+    await external.open();
+    // Simulate an interrupted save after the Ended revision reaches disk.
+    fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('initiatives/'), 2);
+    await assert.rejects(external.save({...parent, status: 'ended'}, parent), /recovery pending/);
+    assert.equal((await initiatives.query({entityId: parent.entityId})).actions[0].status, 'active');
+    for (const status of ['completed', 'canceled']) {
+      const previous = {status, initiativeId: parent.entityId};
+      for (const next of ['todo', 'in-progress', 'waiting']) {
+        await assert.rejects(validateActionAssignment(initiatives, {...previous, status: next}, previous), /ended/i);
+      }
+      await validateActionAssignment(initiatives, {...previous, description: 'Corrected history'}, previous);
+      await validateActionAssignment(initiatives, {status: 'todo', initiativeId: null}, previous);
+    }
+  } finally { await fixture.close(); }
+});
 test('initiative assignments, multiple links, explicit ending and index/restart recovery', async () => {
   const fixture = await storageFixture();
   try {
