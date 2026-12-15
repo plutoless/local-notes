@@ -120,8 +120,8 @@ async function favorites(expected) {
 }
 
 async function star(title, path, {expectedStarred, toggle = false}) {
-  await library(title);
-  await page.getByRole('heading', {name: title, exact: true}).click();
+  await page.locator('[data-view=notes]').click();
+  await page.locator('#items .card[data-path="' + path + '"]').getByRole('heading', {name: title, exact: true}).click();
   await showReaderDetails(page);
   assert.equal(await page.locator('#file-path').textContent(), path);
   await page.locator('#note-info-open').click();

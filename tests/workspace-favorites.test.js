@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {WorkspaceFavorites} from '../web/library.js';
 
-function deviceStorage() {
+function deviceStorage(sizeOf = text => text.length) {
   const values = new Map();
   return {
     limit: Infinity,
@@ -13,11 +13,11 @@ function deviceStorage() {
       assert.notEqual(key, 'stars');
       if (this.rejectCollections && key.startsWith('favorites:')) throw Error('Collection temporarily unwritable');
       const after = new Map(values).set(key, value);
-      const size = [...after].reduce((total, [name, data]) => total + name.length + data.length, 0);
+      const size = [...after].reduce((total, [name, data]) => total + sizeOf(name) + sizeOf(data), 0);
       if (size > this.limit) throw Error('Full');
       values.set(key, value);
     },
-    get size() { return [...values].reduce((total, [key, value]) => total + key.length + value.length, 0); }
+    get size() { return [...values].reduce((total, [key, value]) => total + sizeOf(key) + sizeOf(value), 0); }
   };
 }
 
@@ -88,4 +88,21 @@ test('a second same-length rename still fits after a longer acknowledged transfe
   assert.deepEqual(new WorkspaceFavorites(storage, 'ws').paths(), new Set([first]));
   favorites.prepareMove(first, second).commit();
   assert.deepEqual(new WorkspaceFavorites(storage, 'ws').paths(), new Set([second]));
+});
+
+test('wide-character paths reserve durable capacity before accepting a starred move', () => {
+  const webkitBytes = text => text.length * (/[^\u0000-\u00ff]/.test(text) ? 2 : 1);
+  const storage = deviceStorage(webkitBytes);
+  const favorites = new WorkspaceFavorites(storage, 'A');
+  favorites.toggle('a.md');
+  storage.limit = storage.size;
+  assert.throws(() => favorites.prepareMove('a.md', '星.md'), /Full/);
+  assert.deepEqual(new WorkspaceFavorites(storage, 'A').paths(), new Set(['a.md']));
+
+  storage.limit += 32;
+  favorites.prepareMove('a.md', '星🌟.md').commit();
+  assert.deepEqual(new WorkspaceFavorites(storage, 'A').paths(), new Set(['星🌟.md']));
+  storage.limit = storage.size;
+  favorites.prepareMove('星🌟.md', '月🌙.md').commit();
+  assert.deepEqual(new WorkspaceFavorites(storage, 'A').paths(), new Set(['月🌙.md']));
 });

@@ -8,6 +8,13 @@ function moveFavoritePath(paths, from, to) {
   return true;
 }
 
+// Use one storage character width for both reservations and final snapshots.
+// JSON escapes also round-trip supplementary characters as UTF-16 surrogate pairs.
+function favoriteJSON(value) {
+  return JSON.stringify(value).replace(/[^\x00-\x7f]/g, unit =>
+    '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
 export class WorkspaceFavorites {
   constructor(storage, workspaceId) {
     this.storage = storage;
@@ -30,7 +37,7 @@ export class WorkspaceFavorites {
   #otherKey(key) { return key === this.collectionKey ? this.transferKey : this.collectionKey; }
 
   #encode(revision, paths) {
-    return JSON.stringify(revision ? {revision, entries: [...paths]} : [...paths]);
+    return favoriteJSON(revision ? {revision, entries: [...paths]} : [...paths]);
   }
 
   paths() { return new Set(this.#current().paths); }
@@ -61,7 +68,7 @@ export class WorkspaceFavorites {
     } catch {
       // Only entries are visible. The inert pending snapshot has the same serialized
       // size as its acknowledged form, including the target's Unicode characters.
-      const reservation = JSON.stringify({revision: current.revision + 1, pending: [...projected]});
+      const reservation = favoriteJSON({revision: current.revision + 1, pending: [...projected]});
       this.storage.setItem(otherKey, reservation);
       cancel = () => {
         if (this.storage.getItem(otherKey) === reservation) this.storage.removeItem(otherKey);
