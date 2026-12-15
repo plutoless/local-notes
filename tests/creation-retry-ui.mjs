@@ -148,6 +148,7 @@ try {
         }
         await openList();
         await control('recover').click();
+        await input.waitFor();
         assert.equal(await input.inputValue(), label);
       }
 
@@ -175,6 +176,7 @@ try {
         await page.getByRole('button', {name: '放弃更改并离开'}).click();
         await openList();
         await page.locator('#items [data-entity-id="' + attempted.entityId + '"]').click();
+        await input.waitFor();
         assert.equal(await input.inputValue(), label);
         await control('back').click();
       }
