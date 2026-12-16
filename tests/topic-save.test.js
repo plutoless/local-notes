@@ -112,3 +112,14 @@ test('a deliberate creation after discarding a lost receipt still rejects the co
     assert.deepEqual((await library.topics.query()).actions, [committed]);
   } finally { await fixture.close(); }
 });
+
+test('verified Topic drafts require the saved revision to represent the attempted input', async () => {
+  const fixture = await storageFixture();
+  try {
+    const library = new Library(fixture.adapter);
+    await library.open();
+    const attempt = await library.saveTopic('Alpha');
+    assert.equal(await library.topics.creationCommitted(attempt, {exact: true}), true);
+    await assert.rejects(library.topics.creationCommitted({...attempt, description: 'Beta'}, {exact: true}), /does not match/);
+  } finally { await fixture.close(); }
+});

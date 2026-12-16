@@ -280,7 +280,7 @@ export class ActionRepository {
       (path.endsWith('/') && (revisions.startsWith(path) || current.startsWith(path)));
   }
 
-  async creationCommitted(attempt) {
+  async creationCommitted(attempt, {exact = false} = {}) {
     if (attempt.workspaceId !== this.workspaceId) throw Error('Workspace changed; reopen the draft');
     const {files, warnings = []} = await this.request('actionFiles', {workspaceId: attempt.workspaceId}, storageReceiptTimeout);
     const path = `revisions/${attempt.entityId}/${attempt.revision}.json`;
@@ -288,6 +288,9 @@ export class ActionRepository {
       const record = this.validate(JSON.parse(files[path]));
       if (record.workspaceId !== attempt.workspaceId || record.entityId !== attempt.entityId ||
           record.revision !== attempt.revision) throw Error('Unexpected record identity');
+      if (exact && canonicalRecordJSON(record) !== canonicalRecordJSON(attempt)) {
+        throw Error('Saved revision does not match the creation attempt');
+      }
       return true;
     }
     if (warnings.some(warning => this.#affectsRecord(warning.path, attempt.entityId))) {
