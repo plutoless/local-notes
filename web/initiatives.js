@@ -177,7 +177,7 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
         if (previousToken && pendingAction(record) &&
             record.review.sourceFingerprints.some(s => s.path === from && s.moveToken !== previousToken)) continue;
         if (!capture(record)) continue;
-        if (record.review?.target?.entityType === 'action') confirmations.push(record);
+        if (record.review?.target?.entityType === 'action') confirmations.push({candidate: record, repository});
         else if (record.candidateType === 'action' && (!record.review || record.review.decision === 'later')) {
           suggestions[repository.confirmationId(record)] = record.entityId;
         }
@@ -190,13 +190,25 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
   // A pending write can race the move. A completed Action can be temporarily
   // unreadable. In either case repair still requires an existing revision and
   // an uninterrupted link back to the approved target.
-  for (const candidate of confirmations) {
+  for (const {candidate, repository} of confirmations) {
     const {target} = candidate.review;
     if (written.has(target.entityId)) continue;
-    if (pendingAction(candidate)) {
-      // Earlier moves may have updated only the pending evidence so far.
-      capture({...target, sources: target.sources.map((source, i) => ({...source, path: candidate.sources[i]?.path}))});
-    } else capture(target);
+    const sources = target.sources.map((source, i) => ({...source, path: candidate.sources[i]?.path}));
+    const approval = capture({...target, sources});
+    if (!approval) continue;
+    // The immutable approval can predate multiple moves. Keep only the path
+    // sequence recorded on this same Candidate and decision, newest first.
+    approval.paths = {};
+    for (const [i, source] of sources.entries()) {
+      if (source.path !== from) continue;
+      const paths = [], identity = linkIdentity(candidate.sources[i]);
+      for (const version of repository.lineage(candidate)) {
+        const link = version.sources[i];
+        if (version.review?.target?.revision !== target.revision || !link || linkIdentity(link) !== identity) break;
+        if (paths.at(-1) !== link.path) paths.push(link.path);
+      }
+      approval.paths[linkIdentity(source)] = paths;
+    }
   }
   return {workspaceId, from, to, links, unavailable, suggestions, token: newUUID(), previousToken, destinationToken,
     guardAfterRepair: Boolean(previousToken || uncertain || unavailable.includes('candidate'))};
@@ -221,6 +233,21 @@ async function confirmedSinceCapture(repositories, intent, actionId, candidateId
         version.sources.some(s => s.path === intent.from && linkIdentity(s) === linkIdentity(link)));
   });
   return capturedLinks({...target, sources}, intent.from);
+}
+
+function retainedLink(repository, record, source, captured) {
+  const identity = linkIdentity(source);
+  const count = captured.evidence.filter(key => key === identity).length;
+  if (!count) return false;
+  const paths = captured.paths?.[identity] || [source.path];
+  let index = 0;
+  return repository.unchangedSince(record, captured.revision, version => {
+    const matches = path => version.sources.filter(s => s.path === path && linkIdentity(s) === identity).length === count;
+    if (matches(paths[index])) return true;
+    // A path change must occur in the same order on both records. A removal
+    // or a detour to an unrelated path breaks ownership even for equal bytes.
+    return ++index < paths.length && matches(paths[index]);
+  });
 }
 
 export function moveReferences(repositories, from, to, workspaceId = repositories[0]?.workspaceId, intent) {
@@ -268,12 +295,7 @@ async function repairReferences(repositories, from, to, workspaceId, intent) {
         if (source.path !== from) return source;
         // A suggestion may have been confirmed against the replacement after capture.
         if (intent && record.review?.sourceFingerprints[i]?.moveToken === intent.token) return source;
-        if (captured) {
-          const identity = linkIdentity(source);
-          const count = captured.evidence.filter(key => key === identity).length;
-          if (!count || !repository.unchangedSince(record, captured.revision, version =>
-            version.sources.filter(s => s.path === from && linkIdentity(s) === identity).length === count)) return source;
-        }
+        if (captured && !retainedLink(repository, record, source, captured)) return source;
         return {...source, path: to};
       });
       if (intent && record.candidateType === 'action' &&

@@ -357,13 +357,19 @@ export class ActionRepository {
     const {members} = await this.serialize(() => this.recover({linkedInitiativeId}));
     return members;
   }
-  // A retry can only update links that survived every intervening edit.
-  unchangedSince(record, revision, matches) {
+  // Only a single, uninterrupted line of revisions can prove link ownership.
+  *lineage(record) {
     const history = this.recoveredHistory.get(record.entityId);
-    while (record && !record.deleted && !record.syncState && matches(record)) {
-      if (record.revision === revision) return true;
+    while (record && !record.deleted && !record.syncState) {
+      yield record;
       if (record.parents.length !== 1) break;
       record = history?.get(record.parents[0]);
+    }
+  }
+  unchangedSince(record, revision, matches) {
+    for (const version of this.lineage(record)) {
+      if (!matches(version)) return false;
+      if (version.revision === revision) return true;
     }
     return false;
   }

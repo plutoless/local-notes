@@ -959,24 +959,33 @@ test('a confirmation queued on a suggestion saved after capture cannot outlive r
  assert.deepEqual(await actions.history(saved.entityId), [saved]);
 });
 
-for (const mode of ['original', 'edited', 'relinked', 'unrelated', 'missing']) test(`a completed confirmation survives a capture warning (Action ${mode})`, async t => {
- const {f, adapter, candidates, review, actions, approved} = await interruptedAction(t);
+for (const moves of [0, 1, 3]) for (const mode of ['original', 'edited', 'relinked', 'detour', 'unrelated', 'missing']) test(`a completed confirmation survives a capture warning (Action ${mode}, ${moves} prior moves)`, async t => {
+ const {f, adapter, candidates, review, actions, approved, move} = await interruptedAction(t);
  assert.equal((await review.recover()).size, 0);
- let latest = approved;
- if (mode === 'edited') latest = (await actions.save({...approved, description: 'Later edit'}, approved)).record;
- if (mode === 'relinked') {
-  const removed = (await actions.save({...approved, sources: []}, approved)).record;
-  latest = (await actions.save({...removed, sources: approved.sources}, removed)).record;
+ let from = 'reference.md';
+ for (let n = 1; n <= moves; n++) {
+  const next = `previous-${n}.md`;
+  await move(from, next);
+  from = next;
+  await f.removeIndex(); await actions.open(); await candidates.open();
+ }
+ let [latest] = await allRecords(actions);
+ if (mode === 'edited') latest = (await actions.save({...latest, description: 'Later edit'}, latest)).record;
+ const changedLink = mode === 'relinked' || mode === 'detour';
+ if (changedLink) {
+  const sources = mode === 'detour' ? [{...latest.sources[0], path: 'different.md'}] : [];
+  const replaced = (await actions.save({...latest, sources}, latest)).record;
+  latest = (await actions.save({...replaced, sources: latest.sources}, replaced)).record;
  }
  const other = (await actions.save({description: 'Unrelated'})).record;
  const affected = mode === 'unrelated' ? other : latest;
  const {replay: temporary, path, inject, verify} = withActionReadWarning(adapter, candidates, affected);
  inject();
- const intent = await captureNoteMove([temporary.targets.action, candidates], 'reference.md', 'moved.md', candidates.workspaceId);
+ const intent = await captureNoteMove([temporary.targets.action, candidates], from, 'moved.md', candidates.workspaceId);
  verify();
  const history = await actions.history(approved.entityId);
  if (mode === 'missing') {
-  for (const file of [path, `actions/${approved.entityId}.json`]) {
+  for (const file of [`revisions/${approved.entityId}`, `actions/${approved.entityId}.json`]) {
    await rename(join(f.root, 'LocalNotesData', file), join(f.root, file.split('/').at(-1)));
   }
  }
@@ -994,7 +1003,7 @@ for (const mode of ['original', 'edited', 'relinked', 'unrelated', 'missing']) t
   assert.deepEqual(await actions.history(approved.entityId), []);
   return;
  }
- assert.equal(saved.sources[0].path, mode === 'relinked' ? intent.from : intent.to);
+ assert.equal(saved.sources[0].path, changedLink ? intent.from : intent.to);
  assert.equal(saved.description, latest.description);
- assert.equal((await actions.history(approved.entityId)).length, history.length + (mode === 'relinked' ? 0 : 1));
+ assert.equal((await actions.history(approved.entityId)).length, history.length + (changedLink ? 0 : 1));
 });
