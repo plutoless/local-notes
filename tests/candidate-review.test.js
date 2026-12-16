@@ -897,6 +897,31 @@ for (const priorMove of [false, true]) for (const store of ['healthy', 'unavaila
  });
 }
 
+for (const guarded of [false, true]) test(`a resolved Action merge does not prove a source edit (guarded: ${guarded})`, async t => {
+ const {f, adapter, candidates, review, actions, approved} = await interruptedAction(t);
+ assert.equal((await review.recover()).size, 0);
+ const local = (await actions.save({...approved, description: 'Local edit'}, approved)).record;
+ const peer = actions.prepare({...approved, status: 'completed'}, approved);
+ await adapter('actionWrite', {workspaceId: peer.workspaceId, path: `revisions/${peer.entityId}/${peer.revision}.json`, text: JSON.stringify(peer)});
+ await actions.open();
+ const merged = (await actions.resolve(approved.entityId, {...local, status: 'completed'})).record;
+ assert.equal(merged.parents.length, 2);
+ if (guarded) {
+  await rename(join(f.root, 'reference.md'), join(f.root, 'unverified.md'));
+  await writeFile(join(f.root, 'reference.md'), text);
+ }
+ const guard = (_, path) => guarded && path === 'reference.md' ? 'legacy-move' : null;
+ const intent = await captureNoteMove([actions, candidates], 'reference.md', 'moved.md', candidates.workspaceId, guard);
+ await rename(join(f.root, intent.from), join(f.root, intent.to));
+ await moveReferences([actions, candidates], intent.from, intent.to, intent.workspaceId, intent);
+ await f.removeIndex(); await actions.open(); await candidates.open();
+ const [saved] = await allRecords(actions);
+ assert.equal(saved.sources[0].path, guarded ? intent.from : intent.to);
+ assert.equal((await allRecords(candidates))[0].sources[0].path, saved.sources[0].path);
+ assert.equal((await actions.history(approved.entityId)).length, guarded ? 4 : 5);
+ if (guarded) assert.deepEqual(saved, merged);
+});
+
 test('an outstanding move never blocks receipt-only recovery', async t => {
  const {adapter, candidates, actions, approved, loseReceipt} = await interruptedAction(t);
  await loseReceipt();

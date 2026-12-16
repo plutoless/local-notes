@@ -290,6 +290,23 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
     const sources = target.sources.map((source, i) => ({...source, path: candidate.sources[i]?.path}));
     const approval = capturedLinks({...target, sources}, from);
     if (!approval) continue;
+    if (guarded) {
+      // A merge or missing ancestor cannot establish a later edit. Require a
+      // distinct link or an observed removal before following the replacement.
+      const {record} = action;
+      const remaining = record.sources.filter(source => {
+        const identity = linkIdentity(source);
+        if (source.path !== from || !approval.evidence.includes(identity)) return true;
+        for (const version of action.repository.lineage(record)) {
+          if (version.revision === approval.revision) break;
+          if (!version.sources.some(link => linkIdentity(link) === identity)) return true;
+        }
+        return false;
+      });
+      delete links.action[target.entityId];
+      capture({...record, sources: remaining});
+      continue;
+    }
     // The immutable approval can predate multiple moves. Keep only the path
     // sequence recorded on this same Candidate and decision, newest first.
     approval.paths = {};
@@ -304,15 +321,7 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
       }
       approval.paths[linkIdentity(source)] = paths;
     }
-    if (guarded) {
-      // Exclude only the surviving approved links. A later source edit belongs
-      // to the current Action and must be judged against the new move.
-      const {record} = action;
-      const remaining = record.sources.filter(source => source.path !== from ||
-        !retainedLink(action.repository, record, source, approval));
-      delete links.action[target.entityId];
-      capture({...record, sources: remaining});
-    } else links.action[target.entityId] = approval;
+    links.action[target.entityId] = approval;
   }
   // Only a previously guarded path needs Candidate ownership to distinguish
   // an older written Action from a confirmation on the replacement.
@@ -325,7 +334,7 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
       }
     }
   }
-  return {workspaceId, from, to, links, unavailable, unverified, suggestions, token: newUUID(), previousToken, destinationToken,
+  return {workspaceId, from, to, links, unavailable, unverified, partialCandidateCapture: uncertain, suggestions, token: newUUID(), previousToken, destinationToken,
     guardAfterRepair: Boolean(previousToken || uncertain || unavailable.includes('candidate'))};
 }
 
@@ -405,7 +414,14 @@ async function repairReferences(repositories, from, to, workspaceId, intent) {
       }
       if (intent && !captured) {
         // A confirmation on an uncaptured suggestion can still be waiting in the review queue.
-        if (record.candidateType === 'action') guardAfterRepair = true;
+        if (record.candidateType === 'action') {
+          guardAfterRepair = true;
+          // Warn only when the partial capture actually missed an affected card.
+          if (intent.partialCandidateCapture && record.sources.some((source, i) =>
+            source.path === from && record.review?.sourceFingerprints[i]?.moveToken !== intent.token)) {
+            intent.unverified = true;
+          }
+        }
         continue;
       }
       const sources = record.sources.map((source, i) => {

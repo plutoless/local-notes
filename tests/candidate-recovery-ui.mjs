@@ -17,6 +17,8 @@ try {
   await recoveryJourney('move-manual', ['A']);
   await recoveryJourney('move-automatic', ['A']);
   await recoveryJourney('move-editor', ['A']);
+  await recoveryJourney('move-partial', ['A']);
+  await recoveryJourney('move-unrelated', ['A']);
   await recoveryJourney('unavailable-store', ['A']);
   for (const quota of ['none', 'local', 'both']) await recoveryJourney('move-no-capture', ['A'], quota);
   for (const quota of ['local', 'both']) await recoveryJourney('move-legacy', ['A', 'B'], quota);
@@ -47,6 +49,7 @@ async function recoveryJourney(mode, labels, quota = 'none') {
       await candidates.save({...fields, status: 'suggested'});
     }
     const reads = [];
+    let warningPath;
     await page.exposeFunction('bridge', async request => {
       try {
         if (request.cmd === 'move') {
@@ -61,7 +64,14 @@ async function recoveryJourney(mode, labels, quota = 'none') {
           return {text: await readFile(join(fixture.root, request.path), 'utf8')};
         }
         if (request.cmd === 'aiSettings') return {address: '', model: '', configured: false};
-        return await fixture.adapter(request.cmd, request);
+        const result = await fixture.adapter(request.cmd, request);
+        if (warningPath && request.cmd === 'actionFiles' && request.entityType === 'candidate') {
+          delete result.files[warningPath];
+          delete result.stamps[warningPath];
+          result.warnings.push({path: warningPath, message: 'Temporary read failure'});
+          warningPath = null;
+        }
+        return result;
       } catch (error) { return {error: error.message}; }
     });
     await page.addInitScript(({quota, legacy}) => {
@@ -145,10 +155,25 @@ async function recoveryJourney(mode, labels, quota = 'none') {
         fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/') && JSON.parse(args.text).entityType === 'candidate');
       }
       if (mode === 'move-no-capture') fixture.fail((cmd, args) => args.entityType === 'candidate' && cmd === 'actionFiles');
+      if (mode === 'move-partial') warningPath = `revisions/${a.entityId}/${a.revision}.json`;
+      if (mode === 'move-unrelated') warningPath = `revisions/${crypto.randomUUID()}/${crypto.randomUUID()}.json`;
       await moveNote(page, 'moved.md');
       await page.waitForFunction(() => document.querySelector('#file-path').textContent === 'moved.md');
       const moved = join(fixture.root, 'moved.md'), original = 'Original evidence for A';
       assert.equal(await readFile(moved, 'utf8'), original);
+      if (mode === 'move-partial' || mode === 'move-unrelated') {
+        await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
+        const affected = mode === 'move-partial';
+        assert.equal(await page.locator('#notice').filter({hasText: '来源无法核验'}).isVisible(), affected);
+        assert.equal((await candidates.query()).actions[0].sources[0].path, affected ? 'A.md' : 'moved.md');
+        await writeFile(join(fixture.root, 'A.md'), original);
+        await page.reload();
+        await organize();
+        await receipt('A', affected ? '待恢复' : '已保存');
+        assert.equal((await actions.history(target.entityId)).length, affected ? 0 : 1);
+        console.log(mode, 'scoped immediate review guidance and replay after reload');
+        return;
+      }
       if (mode === 'move-editor') {
         await writeFile(join(fixture.root, 'A.md'), original);
         await openAction();
