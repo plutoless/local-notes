@@ -114,6 +114,31 @@ final class ActionStorage {
             }
         }
     }
+    // A peer can commit a revision before updating the current file or index.
+    private boolean reviewedHead(String id, String expected, String workspaceId) {
+        try {
+            if (!new JSONObject(read("actions/" + id + ".json")).getString("revision").equals(expected)) return false;
+            String directory = "revisions/" + id;
+            JSONObject files = new JSONObject();
+            known = new JSONObject();
+            readWarnings = new JSONArray();
+            if (tree == null) listLocal(new File(root, directory), directory + "/", files);
+            else listTree(resolve(directory, false), directory + "/", files, 0);
+            if (readWarnings.length() != 0) return false;
+            Set<String> revisions = new HashSet<>(), parents = new HashSet<>();
+            for (Iterator<String> paths = files.keys(); paths.hasNext();) {
+                JSONObject record = new JSONObject(files.getString(paths.next()));
+                if (!workspaceId.equals(record.getString("workspaceId")) || !"action".equals(record.getString("entityType"))
+                    || !id.equals(record.getString("entityId")) || !revisions.add(record.getString("revision"))) return false;
+                JSONArray ancestors = record.getJSONArray("parents");
+                for (int i = 0; i < ancestors.length(); i++) parents.add(ancestors.getString(i));
+            }
+            if (!revisions.containsAll(parents)) return false;
+            revisions.removeAll(parents);
+            return revisions.equals(Collections.singleton(expected));
+        } catch (Exception unavailable) { return false; }
+    }
+
     JSONObject run(JSONObject request) throws Exception {
         String workspaceId = workspace(), cmd = request.getString("cmd");
         if (cmd.equals("workspace")) return new JSONObject().put("workspaceId", workspaceId).put("root", tree == null ? "Sample" : DocumentsContract.getTreeDocumentId(tree));
@@ -131,7 +156,22 @@ final class ActionStorage {
             case "actionWrite":
                 String path = request.getString("path");
                 if (!path.matches("((?:actions|initiatives|topics|candidates)/[a-fA-F0-9-]{36}|revisions/[a-fA-F0-9-]{36}/[a-fA-F0-9-]{36})\\.json")) throw new IOException("Invalid action record path");
-                write(path, request.getString("text"), path.startsWith("revisions/")); return new JSONObject();
+                // Each request has its own ActionStorage. Share the lock across local writers.
+                synchronized (ActionStorage.class) {
+                    boolean immutable = path.startsWith("revisions/");
+                    String text = request.getString("text");
+                    if (immutable && request.has("expectedRevision")) {
+                        try {
+                            if (read(path).equals(text)) return new JSONObject();
+                            throw new IOException("Immutable revision already exists");
+                        } catch (FileNotFoundException missing) {
+                            if (!reviewedHead(path.split("/")[1], request.getString("expectedRevision"), workspaceId))
+                                return new JSONObject().put("stale", true);
+                        }
+                    }
+                    write(path, text, immutable);
+                    return new JSONObject();
+                }
             case "actionIndex": case "actionQuery":
                 return new ActionIndex(activity.getFilesDir(), workspaceId, request.optString("entityType", "action")).run(request);
             default: throw new IOException("Unknown action storage command");

@@ -7,7 +7,7 @@ export function initiativeEnding(actions, initiatives, currentId, decisions = {}
   return {
     choices: unfinished.map(action => {
       const decision = decisions[action.entityId];
-      if (!decision?.revision || decision.revision !== action.revision) return {action, value: ''};
+      if (action.syncState || !decision?.revision || decision.revision !== action.revision) return {action, value: ''};
       return {action, value: decision.kind === 'move' ? `move:${decision.target}` : decision.kind};
     }),
     targets: initiatives.filter(item => item.entityId !== currentId && item.status !== 'ended')

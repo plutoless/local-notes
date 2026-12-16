@@ -1,7 +1,7 @@
 import {initiativeSources, initiativeEnding, mountInitiativeControls, initiativeRows, initiativeLinks, initiativeActions, initiativeDecisions, mountInitiativeSource, openInitiativeAction, receiptView} from './assets/react-host.js';
 import {recoverTaskDraft} from './task-drafts.js';
 import {pageAvailability, requestTaskLeave, statusLabel, errorFeedback, progressLabel, drawer} from './presentation.js';
-import {InitiativeRepository, allRecords, endInitiative, unfinished, fingerprint, sourceState} from './initiatives.js';
+import {InitiativeRepository, allRecords, endInitiative, EndingReviewError, unfinished, fingerprint, sourceState} from './initiatives.js';
 import {native} from './bridge.js';
 const $ = selector => document.querySelector(selector);
 export class InitiativeScreen {
@@ -589,8 +589,14 @@ export class InitiativeScreen {
         this.retry = saved; if (saved) { this.creationUncertain = false; this.previous = saved; this.baseline = JSON.stringify(this.fields()); this.rememberCommit(saved); }
         if (error.revisionSaved && error.record?.entityType === 'action') this.endingCommitted.add(error.record.entityId);
         this.dirty = Boolean(this.retry || this.creationAttempt) || JSON.stringify(this.fields()) !== this.baseline; this.draft();
-        const endingRequired = /Choose how to handle|Actions? changed|destination initiative/.test(error.message);
+        const endingRequired = error instanceof EndingReviewError;
         if (endingRequired) {
+          // Unverifiable history can leave the same revision visible in the index.
+          if (error.actionId) {
+            const affected = $('#initiative-decisions').querySelector(`select[data-action="${error.actionId}"]`);
+            if (affected) affected.value = '';
+            this.draft();
+          }
           try { await this.details(); }
           catch (refreshError) {
             if (owns()) this.receipt.failure(refreshError.message, '行动暂不可用。草稿仍保留，请重试刷新。');

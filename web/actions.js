@@ -8,6 +8,7 @@ function canonicalRecordJSON(record) {
   return JSON.stringify(record, (_, value) => value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
 }
+export class RecordChangedError extends Error {}
 export const ACTION_STATES = ['todo', 'in-progress', 'waiting', 'completed', 'canceled'];
 export const newUUID = () => {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -344,7 +345,7 @@ export class ActionRepository {
       }
       if (previous && this.conflicts?.has(previous.entityId) && !this.resolving) throw Error('Resolve synchronization conflict before editing');
       if (previous && !this.heads.has(previous.entityId)) await this.query({entityId: previous.entityId, limit: 1});
-      if (!resolution && !retry && previous && this.heads.get(previous.entityId) !== previous.revision) throw Error('Action changed; reopen it before editing');
+      if (!resolution && !retry && previous && this.heads.get(previous.entityId) !== previous.revision) throw new RecordChangedError('Action changed; reopen it before editing');
       const record = retry || this.prepare(fields, previous, this.resolving);
       delete record.syncState; this.resolving = null;
       this.validate(record);
@@ -388,7 +389,13 @@ export class ActionRepository {
   async #writeRecord(record, acknowledgementTimeout, recoveryOptions) {
     let revisionSaved = false;
     try {
-      await this.request('actionWrite', {path: `revisions/${record.entityId}/${record.revision}.json`, text: JSON.stringify(record)}, acknowledgementTimeout);
+      const revision = {path: `revisions/${record.entityId}/${record.revision}.json`, text: JSON.stringify(record)};
+      if (recoveryOptions?.guardRevision) revision.expectedRevision = record.parents[0];
+      const result = await this.request('actionWrite', revision, acknowledgementTimeout);
+      if (result?.stale) {
+        await this.recover();
+        throw new RecordChangedError('Action changed; reopen it before editing');
+      }
       revisionSaved = true;
       this.heads.set(record.entityId, record.revision);
       await this.request('actionWrite', {path: `${this.collection}/${record.entityId}.json`, text: JSON.stringify(record)}, acknowledgementTimeout);
@@ -399,6 +406,7 @@ export class ActionRepository {
       }
       return {record, recovered: false};
     } catch (cause) {
+      if (cause instanceof RecordChangedError) throw cause;
       // A verified immutable revision is a recoverable commit. Recovery must finish before success.
       if (revisionSaved) {
         try {

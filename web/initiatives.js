@@ -1,4 +1,4 @@
-import {ActionRepository, validateAction} from './actions.js';
+import {ActionRepository, RecordChangedError, validateAction} from './actions.js';
 export const INITIATIVE_STATES = ['active', 'later', 'ended'];
 export function validateInitiative(record) {
   validateAction({...record, entityType: 'action', status: 'todo'});
@@ -42,22 +42,30 @@ export async function withInitiativeActionChange(workspaceId, initiativeId, oper
   finally { if (initiativeOperations.get(key) === next) initiativeOperations.delete(key); }
 }
 
+export class EndingReviewError extends Error {
+  constructor(message = 'Actions changed; review unfinished actions again', actionId) {
+    super(message);
+    this.actionId = actionId;
+  }
+}
 export function endInitiative(repository, actions, initiative, decisions, fields = initiative, onActionCommitted = () => {},
     saveInitiative = values => repository.save(values, initiative)) {
   return withInitiativeActionChange(initiative.workspaceId, initiative.entityId,
     () => finishEnding(repository, actions, initiative, decisions, fields, onActionCommitted, saveInitiative));
 }
 async function finishEnding(repository, actions, initiative, decisions, fields, onActionCommitted, saveInitiative) {
-  await actions.serialize(() => actions.recover());
-  const remaining = () => allRecords(actions, {initiativeId: initiative.entityId}).then(records => records.filter(unfinished));
+  async function remaining() {
+    await actions.serialize(() => actions.recover());
+    return (await allRecords(actions, {initiativeId: initiative.entityId})).filter(unfinished);
+  }
   const reviewed = await remaining();
   for (const action of reviewed) {
     const decision = decisions[action.entityId];
-    if (!decision || !['completed', 'canceled', 'independent', 'move'].includes(decision.kind)) throw Error('Choose how to handle every unfinished action');
-    if (decision.revision !== action.revision) throw Error('Actions changed; review unfinished actions again');
+    if (!decision || !['completed', 'canceled', 'independent', 'move'].includes(decision.kind)) throw new EndingReviewError('Choose how to handle every unfinished action');
+    if (action.syncState || decision.revision !== action.revision) throw new EndingReviewError(undefined, action.entityId);
     if (decision.kind === 'move') {
       const target = (await allRecords(repository)).find(item => item.entityId === decision.target && item.status !== 'ended' && item.entityId !== initiative.entityId);
-      if (!target) throw Error('Choose an active or later destination initiative');
+      if (!target) throw new EndingReviewError('Choose an active or later destination initiative');
     }
   }
   // save rechecks this exact parent inside its queue, including membership and status.
@@ -66,10 +74,15 @@ async function finishEnding(repository, actions, initiative, decisions, fields, 
     const fields = {...action};
     if (['completed', 'canceled'].includes(decision.kind)) fields.status = decision.kind;
     else fields.initiativeId = decision.kind === 'move' ? decision.target : null;
-    const result = await actions.save(fields, action); onActionCommitted(result.record);
+    let result;
+    try { result = await actions.save(fields, action, null, false, undefined, {guardRevision: true}); }
+    catch (error) {
+      if (error instanceof RecordChangedError) throw new EndingReviewError(undefined, action.entityId);
+      throw error;
+    }
+    onActionCommitted(result.record);
   }
-  await actions.serialize(() => actions.recover());
-  if ((await remaining()).length) throw Error('Actions changed; review unfinished actions again');
+  if ((await remaining()).length) throw new EndingReviewError();
   return saveInitiative({...fields, status: 'ended'});
 }
 export function fingerprint(text) {

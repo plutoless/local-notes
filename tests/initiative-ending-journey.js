@@ -8,6 +8,9 @@ export async function endingJourney(page, fixture) {
   const panel = page.locator('#initiative-drawer');
   const choice = action => panel.locator(`select[data-action="${action.entityId}"]`);
   const current = async (repository, record) => (await repository.query({entityId: record.entityId})).actions[0];
+  function failNextInitiativeWrite(initiative) {
+    fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith(`revisions/${initiative.entityId}/`));
+  }
   async function reload() {
     await page.reload();
     await page.getByRole('heading', {name: '当前重点', level: 2, exact: true}).waitFor();
@@ -46,6 +49,19 @@ export async function endingJourney(page, fixture) {
   }
   try {
     await actions.open(); await initiatives.open();
+    const original = (await initiatives.save({title: 'Metadata only', goal: '', progress: '', status: 'active'})).record;
+    await reload();
+    await page.locator(`#items [data-initiative-id="${original.entityId}"]`).click();
+    await page.locator('#workspace-overview').click();
+    await page.locator('#initiative-progress').fill('Local changes');
+    await initiatives.save({...original, progress: 'Peer changes'}, original);
+    await save();
+    assert.equal(await panel.isVisible(), true);
+    assert.equal(await panel.locator('#initiative-ending').evaluate(node => node.open), false);
+    assert.doesNotMatch(await panel.locator('#initiative-save-state').innerText(), /未完成行动/);
+    await page.locator('#initiative-discard').click();
+    await page.getByRole('button', {name: '放弃更改并离开', exact: true}).click();
+    await panel.waitFor({state: 'hidden'});
     const {initiative, task, sibling, add} = await start('Orders');
     const updated = (await actions.save({...task, description: 'Process new order', status: 'in-progress'}, task)).record;
     await save();
@@ -72,7 +88,7 @@ export async function endingJourney(page, fixture) {
 
     for (const restored of [false, true]) {
       const {initiative, task, sibling} = await start(restored ? 'Restored retry' : 'Live retry');
-      fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith(`revisions/${initiative.entityId}/`));
+      failNextInitiativeWrite(initiative);
       await save();
       assert.equal(await choice(task).isDisabled(), true);
       const canceled = await current(actions, task), completed = await current(actions, sibling);
@@ -115,7 +131,7 @@ export async function endingJourney(page, fixture) {
     assert.equal((await current(initiatives, legacy.initiative)).status, 'active');
     await choice(legacy.task).selectOption('canceled');
     await choice(legacy.sibling).selectOption('completed');
-    fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith(`revisions/${legacy.initiative.entityId}/`));
+    failNextInitiativeWrite(legacy.initiative);
     await save();
     const handled = await current(actions, legacy.task);
     assert.equal(handled.status, 'canceled');
