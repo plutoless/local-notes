@@ -27,7 +27,7 @@ export {mountInitiativeControls, initiativeRows, initiativeLinks, initiativeActi
 export {initiativeSources, initiativeEnding} from './initiative-model';
 
 export {candidateReviewView} from './candidate-review';
-export {readCandidateDraft} from '../candidate-review-model.js';
+export {readCandidateDraft, candidateDestinationMessage} from '../candidate-review-model.js';
 
 export {drawerContent, leaveContent} from './overlays';
 export {actionControl, feedbackContent} from './presentation';

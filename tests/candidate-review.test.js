@@ -215,7 +215,12 @@ test('a different Action stored under the approved revision identity cannot rece
 test('ending an Initiative while its first reviewed Action write is in flight cannot leave it Ended with unfinished work', async () => {
  const s = await setup();
  try {
-  const {action: actions, initiative: initiatives} = s.review.targets;
+  // Track real adapter requests from the closing screen so the interleaving does
+  // not depend on how long the storage harness takes to answer.
+  let closeRequest;
+  const closingAdapter = (...args) => closeRequest = s.adapter(...args);
+  const closer = new CandidateReview(closingAdapter, s.candidates); await closer.open();
+  const {action: actions, initiative: initiatives} = closer.targets;
   const initiative = (await initiatives.save({title: 'Local race', goal: '', progress: '', status: 'active', sources: []})).record;
   const candidate = await s.candidate('action');
   const writing = Promise.withResolvers();
@@ -230,9 +235,13 @@ test('ending an Initiative while its first reviewed Action write is in flight ca
   const confirm = review.decide(candidate, 'attach', {targetId: initiative.entityId});
   await writing.promise;
   const close = endInitiative(initiatives, actions, initiative, {});
-  // Release the in-flight write even if closing is waiting for its turn.
   const closing = Promise.allSettled([close]);
-  await Promise.race([closing, new Promise(resolve => setTimeout(resolve, 100))]);
+  let served;
+  do {
+   served = closeRequest;
+   await served;
+   await new Promise(resolve => setImmediate(resolve));
+  } while (served !== closeRequest);
   resume.resolve();
   await confirm;
   const [result] = await closing;

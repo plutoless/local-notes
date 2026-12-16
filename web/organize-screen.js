@@ -1,8 +1,7 @@
-import {organizationView, candidateReviewView, readCandidateDraft, actionControl} from './assets/react-host.js';
+import {organizationView, candidateReviewView, readCandidateDraft, candidateDestinationMessage, actionControl} from './assets/react-host.js';
 import {drawer, requestTaskLeave, pageAvailability} from './presentation.js';
 import {native} from './bridge.js';
 import {CandidateRepository, Organization, CandidateReview, CandidateDestinationError} from './organization.js';
-import {candidateDestinationMessage} from './candidate-review-model.js';
 import {allRecords} from './initiatives.js';
 const $ = selector => document.querySelector(selector);
 const invalidSettings = '请修正服务地址或模型后再保存。';
@@ -84,6 +83,14 @@ export class OrganizeScreen {
           if (session !== this.session) return;
           this.drafts.delete(record.entityId); this.clearCandidateDraft(record.entityId);
           this.status('决定已保存到本地。每条建议都需要单独确认。');
+        } catch (error) {
+          if (session === this.session && error instanceof CandidateDestinationError && !error.pending) {
+            // Keep the revision the reviewer actually saw, even if refresh discovers a peer edit.
+            this.drafts.set(record.entityId, this.drafts.get(record.entityId) ?? record.review?.suggestion ?? record.description);
+            this.draftRevisions.set(record.entityId, record.revision);
+            this.saveCandidateDraft(record);
+          }
+          throw error;
         } finally { this.reviewing = false; this.renderCandidates(); if (session === this.session) await this.candidates({owner}); }
       }, undefined, {candidateId: record.entityId}),
       recover: owner => {
@@ -212,12 +219,6 @@ export class OrganizeScreen {
       if (error instanceof CandidateDestinationError) {
         candidateId = error.candidateId;
         message = candidateDestinationMessage(error.destination, error.ended, error.pending);
-        const record = this.candidateRecords?.find(r => r.entityId === candidateId);
-        if (!error.pending && record) {
-          this.drafts.set(candidateId, this.drafts.get(candidateId) ?? record.review?.suggestion ?? record.description);
-          this.draftRevisions.set(candidateId, record.revision);
-          this.saveCandidateDraft(record);
-        }
       } else if (/canceled|cancelled/i.test(diagnostic)) message = '已取消分析，已保存的建议仍保留。';
       else if (/configuration|HTTPS|endpoint|model/i.test(diagnostic)) message = '服务尚不可用，请检查 AI 服务地址、模型和凭证后重试。';
       else if (/offline|connection|network/i.test(diagnostic)) message = '连接失败。请检查网络和服务设置后重试，已保存的建议仍可核对。';

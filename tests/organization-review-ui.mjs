@@ -1,6 +1,7 @@
 import {readFile, writeFile, mkdir} from 'node:fs/promises';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
+import {CandidateRepository} from '../web/organization.js';
 import {ActionRepository} from '../web/actions.js';
 import {storageFixture} from './action-adapter.js';
 import {InitiativeRepository, endInitiative} from '../web/initiatives.js';
@@ -19,6 +20,7 @@ const ended = await createDestination('已结束的合成事项'); await closeDe
 const later = await createDestination('以后的合成事项', 'later');
 const selected = await createDestination('选择后结束的事项');
 const interrupted = await createDestination('恢复前结束的事项');
+const peerDestination = await createDestination('同时编辑的事项');
 const browser = await chromium.launch({headless:true, executablePath:process.env.CHROME_PATH});
 const responseFor = batch => ({text:JSON.stringify({candidates:Array.from({length:6}, (_, i) => ({
  type:'action', content:`合成建议 ${i} · ${batch.start}`, placement:'独立行动', reasoning:'来源明确提及核对证据',
@@ -27,7 +29,7 @@ const responseFor = batch => ({text:JSON.stringify({candidates:Array.from({lengt
 let mode = 'partial', requests = 0, pending, failTarget = false, delayRead = false, releaseRead, releaseCancel;
 // The first bounded Candidate query checks pending recovery. Fail the displayed page query.
 let candidatePageQueriesUntilFailure = 2;
-let cancelStarted;
+let cancelStarted, beforeDestinationRead;
 const cancelArrival = new Promise(resolve => cancelStarted = resolve);
 try {
  const page = await browser.newPage({viewport:{width:1180,height:800}});
@@ -56,6 +58,9 @@ try {
     assert.equal(request.path, 'reference.md');
     if (delayRead) await new Promise(resolve => releaseRead = resolve);
     return {text:await readFile(fixture.root + '/reference.md', 'utf8')};
+   }
+   if (beforeDestinationRead && request.cmd === 'actionFiles' && request.entityType === 'initiative') {
+    const update = beforeDestinationRead; beforeDestinationRead = null; await update();
    }
    if (failTarget && request.cmd === 'actionWrite' && request.path.startsWith('revisions/') && JSON.parse(request.text).entityType === 'action') { failTarget = false; return {error:'Synthetic target write failure'}; }
    return await fixture.adapter(request.cmd, request);
@@ -231,6 +236,20 @@ try {
  assert.equal(await referenceCard.getByRole('button', {name:/^关联到事项：/}).isDisabled(), true);
  await referenceCard.getByRole('button', {name:/^作为参考资料：/}).click();
  await referenceCard.getByText('处理决定：作为参考，已保存').waitFor();
+ // A concurrent Candidate edit keeps a refused draft bound to its original revision.
+ const peerCard = nextCard(3), peerId = await peerCard.getAttribute('data-candidate');
+ const peer = new CandidateRepository(fixture.adapter); await peer.open();
+ const [original] = (await peer.query({entityId:peerId})).actions;
+ await peerCard.getByText('确认前编辑建议', {exact:true}).click();
+ await peerCard.getByLabel('编辑建议', {exact:true}).fill('原版本上的编辑');
+ await picker(peerCard).selectOption(peerDestination.entityId);
+ await closeDestination(peerDestination);
+ beforeDestinationRead = () => peer.save({...original, reasoning:'来自另一端的核对理由'}, original);
+ await attach(peerCard);
+ await peerCard.getByText('建议版本已变化，请重新核对并编辑，或放弃旧草稿。').waitFor();
+ await picker(peerCard).selectOption(later.entityId); await attach(peerCard);
+ await peerCard.locator('.candidate-error').filter({hasText:'重新打开并核对'}).waitFor();
+ assert.equal((await peer.query({entityId:peerId})).actions[0].review, undefined);
  const pendingCard = nextCard(2);
  await picker(pendingCard).selectOption(interrupted.entityId);
  failTarget = true; await attach(pendingCard);
