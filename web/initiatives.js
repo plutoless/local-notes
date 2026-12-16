@@ -145,7 +145,6 @@ export function moveReferences(repositories, from, to, workspaceId = repositorie
   return withNoteLinkChange(workspaceId, () => repairReferences(repositories, from, to, workspaceId, movedFingerprint));
 }
 async function repairReferences(repositories, from, to, workspaceId, movedFingerprint) {
-  const moved = source => source.path === from ? {...source, path: to} : source;
   for (const repository of repositories) {
     const checkWorkspace = () => {
       if (repository.workspaceId !== workspaceId) throw Error('Workspace changed during link repair');
@@ -158,15 +157,31 @@ async function repairReferences(repositories, from, to, workspaceId, movedFinger
     for (const record of await allRecords(repository)) {
       checkWorkspace();
       if (!record.sources.some(source => source.path === from)) continue;
-      const updated = {...record, sources: record.sources.map(moved)};
-      const review = record.review;
-      if (record.entityType === 'candidate' && review?.state === 'pending' && review.target?.entityType === 'action') {
-        // A delayed repair can find a newer decision for another Note at the old path.
-        if (movedFingerprint && record.sources.some((source, i) =>
-          source.path === from && review.target.sources[i]?.fingerprint !== movedFingerprint)) continue;
-        // Carry the explicit move with the evidence. Replay must check for a committed
-        // revision before changing the target that identifies its receipt.
-        updated.review = {...review, sourceFingerprints: review.sourceFingerprints.map(moved)};
+      const {review} = record;
+      const candidateAction = record.entityType === 'candidate' && review?.target?.entityType === 'action';
+      // An editor save may have dropped the fragment ID from a confirmed Action.
+      // Inspect its original evidence only when a delayed repair finds different content.
+      let confirmedFingerprints;
+      if (movedFingerprint && record.entityType === 'action' && record.sources.some(source =>
+        source.path === from && !source.fragmentId && source.fingerprint !== movedFingerprint)) {
+        const history = repository.recoveredHistory.get(record.entityId);
+        if (!history || repository.conflicts.has(record.entityId)) throw Error('Resolve Action history before link repair');
+        confirmedFingerprints = new Set([...history.values()].flatMap(r => r.sources.filter(s => s.fragmentId).map(s => s.fingerprint)));
+      }
+      const move = (source, i) => {
+        if (source.path !== from) return source;
+        const evidence = candidateAction ? review.target.sources[i] : source;
+        const confirmed = candidateAction || (record.entityType === 'action' &&
+          (source.fragmentId || confirmedFingerprints?.has(source.fingerprint)));
+        if (confirmed && movedFingerprint && evidence?.fingerprint !== movedFingerprint) return source;
+        return {...source, path: to};
+      };
+      const sources = record.sources.map(move);
+      if (sources.every((source, i) => source === record.sources[i])) continue;
+      const updated = {...record, sources};
+      if (candidateAction && review.state === 'pending') {
+        // Replay checks for a written revision before changing the receipt target.
+        updated.review = {...review, sourceFingerprints: review.sourceFingerprints.map(move)};
       }
       await repository.save(updated, record);
     }

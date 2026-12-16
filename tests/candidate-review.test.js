@@ -620,7 +620,7 @@ test('retry rechecks a repaired Note replaced while the first write waits', asyn
  await verifyRestoredSource(review);
 });
 
-test('retrying link repair leaves a later confirmation at a reused original path intact', async t => {
+for (const interrupted of ['target', 'receipt', 'receipt with a later edit']) test(`retrying link repair leaves a later confirmation at a reused path intact after a lost ${interrupted}`, async t => {
  const {f, candidates, actions, review, approved} = await interruptedAction(t);
  await rename(join(f.root, 'reference.md'), join(f.root, 'moved.md'));
  // Link repair was interrupted. A different Note now occupies the same path.
@@ -629,8 +629,15 @@ test('retrying link repair leaves a later confirmation at a reused original path
  const [fragment] = batchesFor([other]);
  const [fields] = validateResponse(response('action').replace(batch.fragmentId, fragment.fragmentId).replace(text, other.text), fragment);
  const replacement = (await candidates.save({...fields, status: 'suggested'})).record;
- interruptActionWrite(f);
+ if (interrupted === 'target') interruptActionWrite(f);
+ else f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'done');
  await assert.rejects(review.decide(replacement, 'confirm'), /Not saved/);
+ const edited = interrupted === 'receipt with a later edit';
+ if (edited) {
+  const [written] = await allRecords(actions);
+  const sources = written.sources.map(({path, quote, fingerprint}) => ({path, quote, fingerprint}));
+  await actions.save({...written, sources, description: 'Later edit'}, written);
+ }
  await moveReferences([actions, candidates], other.path, 'moved.md', candidates.workspaceId, approved.sources[0].fingerprint);
  assert.equal((await review.recover()).size, 0);
  await f.removeIndex(); await candidates.open(); await actions.open();
@@ -639,6 +646,8 @@ test('retrying link repair leaves a later confirmation at a reused original path
  assert.equal(saved.length, 2);
  for (const action of saved) {
   const original = action.entityId === approved.entityId;
+  assert.equal((await actions.history(action.entityId)).length, !original && edited ? 2 : 1);
+  if (!original && edited) assert.equal(action.description, 'Later edit');
   assert.equal(action.sources[0].path, original ? 'moved.md' : other.path);
   assert.equal(await readFile(join(f.root, action.sources[0].path), 'utf8'), original ? text : other.text);
  }
