@@ -9,6 +9,7 @@ export class InitiativeScreen {
     this.beforeEdit = beforeEdit; this.detailKind = 'overview'; this.listReferences = listReferences; this.actions = actions; this.notice = notice; this.openNote = openNote; this.createNote = createNote; this.repository = new InitiativeRepository(native); this.active = false; this.dirty = false; this.offset = 0; this.search = ''; this.listGeneration = 0;
     this.receipt = receiptView(() => $('#initiative-save-state'));
     this.endingCommitted = new Set();
+    this.unlistedActions = [];
     this.setupDrawer();
     $('#initiative-recover').onclick = async () => {
       const draft = recoverTaskDraft('initiative', this.repository.workspaceId);
@@ -297,7 +298,10 @@ export class InitiativeScreen {
   }
   form(fields, previous) {
     this.editGeneration = (this.editGeneration || 0) + 1;
-    if (this.previous?.entityId !== previous?.entityId) this.pendingDecisions = {};
+    if (this.previous?.entityId !== previous?.entityId) {
+      this.pendingDecisions = {};
+      this.unlistedActions = [];
+    }
     this.previous = previous; this.detailKind = 'overview'; this.selectedContext = '';
     $('#workspace-context').hidden = false; $('.app').classList.add('workspace');
     $('.app').classList.remove('detail-open');
@@ -443,6 +447,9 @@ export class InitiativeScreen {
       empty: record.status === 'ended' ? '没有未完成行动。将状态改为「进行中」或「以后再做」并保存，即可重新开启事项。' : '没有未完成行动。可新建下一步行动。'});
     this.contextViews['#initiative-retired'].render({actions: linked.filter(action => !unfinished(action)), open, empty: '没有已完成或已取消的行动。'});
     const ending = initiativeEnding(linked, initiatives, record.entityId, decisions);
+    // Preserve the need to verify a disappeared row without preserving its choice.
+    const listed = new Set(ending.choices.map(({action}) => action.entityId));
+    this.unlistedActions = Object.keys(decisions).filter(id => !listed.has(id) && !this.endingCommitted.has(id));
     // A previous commit is a receipt, never permission to handle reopened work.
     for (const {action} of ending.choices) this.endingCommitted.delete(action.entityId);
     this.decisionsView.render(ending);
@@ -478,9 +485,12 @@ export class InitiativeScreen {
   }
 
   decisions() {
-    const decisions = {};
+    const decisions = Object.fromEntries(this.unlistedActions.map(id => [id, null]));
     for (const select of document.querySelectorAll('#initiative-decisions select:enabled')) {
-      if (!select.value) continue;
+      if (!select.value) {
+        if ($('#initiative-status').value === 'ended') decisions[select.dataset.action] = null;
+        continue;
+      }
       const [kind, target] = select.value.split(':');
       decisions[select.dataset.action] = {kind, target, revision: select.dataset.revision};
     }
@@ -493,7 +503,9 @@ export class InitiativeScreen {
     const committed = $('#initiative-committed-actions');
     committed.hidden = this.endingCommitted.size === 0;
     committed.textContent = committed.hidden ? '' : `已保存 ${this.endingCommitted.size} 项行动处理，重试时仍然有效。`;
-    $('#initiative-ending-help').textContent = count ? `还有 ${count} 项未完成行动。必须为每项选择处理方式，才可结束事项。` : '没有未完成行动。保存后结束事项，之后仍可将状态改为「进行中」或「以后再做」重新开启。';
+    const missing = this.unlistedActions.some(id => !this.actions.repository.heads.has(id));
+    $('#initiative-ending-help').textContent = missing ? '有行动的版本暂时无法核实。请检查目录，恢复后重新保存并核对行动。'
+      : count ? `还有 ${count} 项未完成行动。必须为每项选择处理方式，才可结束事项。` : '没有未完成行动。保存后结束事项，之后仍可将状态改为「进行中」或「以后再做」重新开启。';
     const reopening = this.previous?.status === 'ended' && $('#initiative-status').value !== 'ended';
     $('#initiative-reopening').hidden = !reopening;
     $('#initiative-save').textContent = reopening ? '保存并重新开启' : ending ? '保存并结束事项' : this.previous ? '保存事项' : '创建事项';
@@ -559,7 +571,7 @@ export class InitiativeScreen {
         if (!owns()) return true;
         this.creationAttempt = null; this.creationUncertain = false;
         committed = result.record; this.rememberCommit(result.record);
-        this.endingCommitted.clear();
+        this.endingCommitted.clear(); this.unlistedActions = [];
         this.recoveredDraft = false; this.dirty = false; this.retry = null; localStorage.removeItem(this.key()); this.draftKey = `initiative-draft:${this.repository.workspaceId}:${result.record.entityId}`; this.form(result.record, result.record);
         this.state(result.recovered ? '已恢复并保存到本地' : '已保存到本地'); await this.list(); await this.details();
         if (this.drawerContext) this.drawerContext.refreshWorkspace = false;
@@ -593,7 +605,7 @@ export class InitiativeScreen {
         if (endingRequired) {
           // Unverifiable history can leave the same revision visible in the index.
           if (error.actionId) {
-            const affected = $('#initiative-decisions').querySelector(`select[data-action="${error.actionId}"]`);
+            const affected = [...$('#initiative-decisions').querySelectorAll('select')].find(input => input.dataset.action === error.actionId);
             if (affected) affected.value = '';
             this.draft();
           }
