@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFile, rename, writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
 import {CandidateRepository, CandidateReview, Organization, batchesFor, validateResponse, validateCandidate} from '../web/organization.js';
 import {allRecords, endInitiative, moveReferences} from '../web/initiatives.js';
 import {interruptTopicDecision, isTopicRevision} from './topic-fixture.js';
@@ -414,4 +416,135 @@ for (const fail of [false, true]) test(`overlapping Library creation waits for a
    assert.deepEqual(reopened.records, [decision.value.review.target]);
   }
  } finally { resume.resolve(); await s.f.close(); }
+});
+
+async function interruptedAction(t, secondSource = false) {
+ const f = await storageFixture();
+ t.after(() => f.close());
+ const adapter = async (cmd, args) => cmd === 'read' ? {text: await readFile(join(f.root, args.path), 'utf8')} : f.adapter(cmd, args);
+ await writeFile(join(f.root, 'reference.md'), text);
+ const candidates = new CandidateRepository(adapter); await candidates.open();
+ const review = new CandidateReview(adapter, candidates); await review.open();
+ const [fields] = validateResponse(response('action'), batch);
+ if (secondSource) {
+  const other = {path: 'other.md', text: 'Independent supporting evidence'};
+  await writeFile(join(f.root, other.path), other.text);
+  const [fragment] = batchesFor([other]);
+  fields.sources.push(validateResponse(response('action').replace(batch.fragmentId, fragment.fragmentId).replace(text, other.text), fragment)[0].sources[0]);
+ }
+ const candidate = (await candidates.save({...fields, status: 'suggested'})).record;
+ const actions = review.targets.action;
+ f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).entityType === 'action');
+ await assert.rejects(review.decide(candidate, 'confirm', {description: 'Reviewed next step'}), /Not saved/);
+ const [pending] = await allRecords(candidates);
+ const approved = pending.review.target;
+ assert.equal(pending.review.state, 'pending');
+ assert.deepEqual(await actions.history(approved.entityId), []);
+ return {f, adapter, candidates, review, actions, pending, approved};
+}
+
+for (const mode of ['manual', 'automatic']) test(`${mode} recovery opens the moved Note from the saved Action after restart`, async t => {
+ const {f, adapter, candidates, review, actions, approved} = await interruptedAction(t);
+ await rename(join(f.root, 'reference.md'), join(f.root, 'moved.md'));
+ await moveReferences([actions, candidates], 'reference.md', 'moved.md');
+ if (mode === 'automatic') await writeFile(join(f.root, 'reference.md'), 'Unrelated replacement');
+ const [moved] = await allRecords(candidates);
+ assert.equal(moved.sources[0].path, 'moved.md');
+ assert.equal((await review.recover(mode === 'manual' ? moved : undefined)).size, 0);
+ await f.removeIndex();
+ await candidates.open(); await actions.open();
+ const [done] = await allRecords(candidates);
+ assert.equal(done.review.state, 'done');
+ const saved = await allRecords(actions);
+ assert.equal(saved.length, 1);
+ assert.equal(saved[0].sources[0].path, 'moved.md');
+ assert.equal((await adapter('read', saved[0].sources[0])).text, text);
+ assert.deepEqual(saved[0], {...approved, sources: [{...approved.sources[0], path: 'moved.md'}]});
+ assert.deepEqual(await actions.history(approved.entityId), saved);
+});
+
+test('a replacement retaining the approved fragment cannot stand in for the original or moved Note', async t => {
+ const {f, candidates, review, actions, pending, approved} = await interruptedAction(t);
+ for (const path of ['reference.md', 'moved.md']) {
+  if (path === 'moved.md') {
+   await rename(join(f.root, 'reference.md'), join(f.root, path));
+   await moveReferences([actions, candidates], 'reference.md', path);
+  }
+  await writeFile(join(f.root, path), text + ' Different Note.');
+  const failure = (await review.recover()).get(pending.entityId);
+  assert.equal(failure?.path, path);
+  assert.match(failure.message, /Source changed/);
+  assert.deepEqual(await actions.history(approved.entityId), []);
+  assert.equal((await allRecords(candidates))[0].review.state, 'pending');
+  await writeFile(join(f.root, path), text);
+ }
+ assert.equal((await review.recover()).size, 0);
+ assert.equal((await allRecords(actions))[0].sources[0].path, 'moved.md');
+});
+
+test('unavailable evidence and matching copies without a verified move keep the decision pending', async t => {
+ const {f, candidates, review, actions, pending, approved} = await interruptedAction(t);
+ await rename(join(f.root, 'reference.md'), join(f.root, 'one.md'));
+ await writeFile(join(f.root, 'two.md'), text);
+ const unavailable = (await review.recover()).get(pending.entityId);
+ assert.equal(unavailable.path, 'reference.md');
+ assert.match(unavailable.message, /Source unavailable/);
+ // A synchronized change to the card alone does not establish which copy was approved.
+ const changed = (await candidates.save({...pending, sources: [{...pending.sources[0], path: 'two.md'}]}, pending)).record;
+ const failure = (await review.recover(changed)).get(pending.entityId);
+ assert.equal(failure?.path, 'two.md');
+ assert.match(failure.message, /verify/);
+ assert.deepEqual(await actions.history(approved.entityId), []);
+ assert.equal((await allRecords(candidates))[0].review.state, 'pending');
+});
+
+test('a lost receipt survives another move and later edits without changing either approved source revision', async t => {
+ const {f, candidates, review, actions, pending, approved} = await interruptedAction(t, true);
+ await rename(join(f.root, 'reference.md'), join(f.root, 'first.md'));
+ await moveReferences([actions, candidates], 'reference.md', 'first.md');
+ f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'done');
+ assert.match((await review.recover()).get(pending.entityId).message, /Not saved/);
+ const [written] = await allRecords(actions);
+ assert.deepEqual(written, {...approved, sources: [{...approved.sources[0], path: 'first.md'}, approved.sources[1]]});
+ assert.deepEqual((await allRecords(candidates))[0].review.target, written);
+ await rename(join(f.root, 'first.md'), join(f.root, 'second.md'));
+ await moveReferences([actions, candidates], 'first.md', 'second.md');
+ const [repaired] = await allRecords(actions);
+ const edited = (await actions.save({...repaired, description: 'Later edit', status: 'completed'}, repaired)).record;
+ await f.removeIndex();
+ await candidates.open(); await review.open();
+ assert.equal((await review.recover()).size, 0);
+ assert.equal((await review.recover()).size, 0);
+ const [done] = await allRecords(candidates);
+ assert.equal(done.review.state, 'done');
+ assert.deepEqual(done.review.target, written);
+ assert.deepEqual(await allRecords(actions), [edited]);
+ assert.deepEqual(edited.sources, [{...approved.sources[0], path: 'second.md'}, approved.sources[1]]);
+ assert.equal(await readFile(join(f.root, edited.sources[0].path), 'utf8'), text);
+ assert.equal(await readFile(join(f.root, edited.sources[1].path), 'utf8'), 'Independent supporting evidence');
+ const history = await actions.history(approved.entityId);
+ assert.equal(history.length, 3);
+ assert.deepEqual(history.find(r => r.revision === approved.revision), written);
+ assert.deepEqual((await candidates.history(pending.entityId)).find(r => r.revision === pending.revision), pending);
+});
+
+test('a Note replaced while recording a repaired pending target blocks its first Action write', async t => {
+ const {f, adapter, candidates, actions, pending, approved} = await interruptedAction(t);
+ await rename(join(f.root, 'reference.md'), join(f.root, 'moved.md'));
+ await moveReferences([actions, candidates], 'reference.md', 'moved.md');
+ const delayed = async (cmd, args) => {
+  const result = await adapter(cmd, args);
+  if (cmd === 'actionIndex' && args.record?.review?.state === 'pending' && args.record.review.target.sources[0].path === 'moved.md') {
+   await writeFile(join(f.root, 'moved.md'), text + ' Replacement.');
+  }
+  return result;
+ };
+ const reopened = new CandidateRepository(delayed); await reopened.open();
+ const retry = new CandidateReview(delayed, reopened); await retry.open();
+ assert.equal((await retry.recover()).get(pending.entityId)?.path, 'moved.md');
+ assert.deepEqual(await actions.history(approved.entityId), []);
+ assert.equal((await allRecords(candidates))[0].review.state, 'pending');
+ await writeFile(join(f.root, 'moved.md'), text);
+ assert.equal((await retry.recover()).size, 0);
+ assert.equal((await allRecords(actions))[0].sources[0].path, 'moved.md');
 });

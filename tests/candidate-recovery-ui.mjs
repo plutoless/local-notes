@@ -7,12 +7,15 @@ import {interruptTopicDecision} from './topic-fixture.js';
 import {Library} from '../web/library.js';
 import {fingerprint} from '../web/initiatives.js';
 import {ActionRepository} from '../web/actions.js';
+import {moveNote} from './form-journeys.js';
 import {storageFixture} from './action-adapter.js';
 
 const assets = process.env.LIBRARY_ASSETS_DIR || 'build/web';
 const manifest = JSON.parse(await readFile(join(assets, 'asset-manifest.json'), 'utf8'));
 const browser = await chromium.launch({executablePath: process.env.CHROME_PATH});
 try {
+  await recoveryJourney('move-manual', ['A']);
+  await recoveryJourney('move-automatic', ['A']);
   await recoveryJourney('topics', ['Atlas', 'Harbor', 'Summit', 'Delta']);
   await recoveryJourney('manual', ['A', 'B']);
   await recoveryJourney('automatic', ['A', 'B', 'C', 'D']);
@@ -40,6 +43,13 @@ async function recoveryJourney(mode, labels) {
     const reads = [];
     await page.exposeFunction('bridge', async request => {
       try {
+        if (request.cmd === 'move') {
+          assert.equal(request.workspaceId, candidates.workspaceId);
+          const source = join(fixture.root, request.path);
+          assert.equal(await readFile(source, 'utf8'), request.expected);
+          await rename(source, join(fixture.root, request.target));
+          return {};
+        }
         if (request.cmd === 'read') {
           reads.push(request.path);
           return {text: await readFile(join(fixture.root, request.path), 'utf8')};
@@ -72,6 +82,47 @@ async function recoveryJourney(mode, labels) {
       await receipt(label, '待恢复');
     }
     const [a, b, c, d] = (await candidates.query()).actions;
+    if (mode.startsWith('move-')) {
+      const actions = new ActionRepository(fixture.adapter);
+      await actions.open();
+      const target = a.review.target;
+      assert.deepEqual(await actions.history(target.entityId), []);
+      await card('A').getByRole('button', {name: /^打开来源：A.md/}).click();
+      await page.locator('#reading').waitFor();
+      await moveNote(page, 'moved.md');
+      await page.waitForFunction(() => document.querySelector('#file-path').textContent === 'moved.md');
+      const moved = join(fixture.root, 'moved.md'), original = 'Original evidence for A';
+      assert.equal(await readFile(moved, 'utf8'), original);
+      await writeFile(join(fixture.root, 'A.md'), 'Unrelated replacement');
+      // Keep automatic recovery pending so the manual journey must use the retry control.
+      if (mode === 'move-manual') await writeFile(moved, original + ' changed');
+      await page.reload();
+      await organize();
+      if (mode === 'move-manual') {
+        await receipt('A', '待恢复');
+        await card('A').locator('.candidate-error').filter({hasText: 'moved.md'}).waitFor();
+        assert.deepEqual(await actions.history(target.entityId), []);
+        await writeFile(moved, original);
+        await recover('A');
+      }
+      await receipt('A', '已保存');
+      await page.reload();
+      await organize();
+      await receipt('A', '已保存');
+      await actions.open();
+      const expected = {...target, sources: [{...target.sources[0], path: 'moved.md'}]};
+      assert.deepEqual((await actions.query()).actions, [expected]);
+      assert.deepEqual(await actions.history(target.entityId), [expected]);
+      await page.locator('[data-view=focus]').click();
+      await page.getByRole('button', {name: '全部行动', exact: true}).click();
+      await page.locator(`#items [data-entity-id="${target.entityId}"]`).click();
+      await page.getByRole('button', {name: '打开来源：moved.md', exact: true}).click();
+      await page.locator('#reading').filter({hasText: original}).waitFor();
+      assert.equal(await page.locator('#file-path').textContent(), 'moved.md');
+      assert.equal(await readFile(join(fixture.root, 'A.md'), 'utf8'), 'Unrelated replacement');
+      console.log(mode, 'opened moved.md with approved evidence from the single saved Action after reload', target.entityId);
+      return;
+    }
     assert.deepEqual([a.description, b.description], ['A', 'B']);
     await writeFile(join(fixture.root, 'A.md'), 'Changed after confirmation');
     reads.length = 0;
