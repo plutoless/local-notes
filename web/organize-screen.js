@@ -1,7 +1,7 @@
 import {organizationView, candidateReviewView, readCandidateDraft, actionControl} from './assets/react-host.js';
 import {drawer, requestTaskLeave, pageAvailability} from './presentation.js';
 import {native} from './bridge.js';
-import {CandidateRepository, Organization, CandidateReview} from './organization.js';
+import {CandidateRepository, Organization, CandidateReview, CandidateDestinationError} from './organization.js';
 import {allRecords} from './initiatives.js';
 const $ = selector => document.querySelector(selector);
 const invalidSettings = '请修正服务地址或模型后再保存。';
@@ -191,12 +191,15 @@ export class OrganizeScreen {
     const owner = document.activeElement, session = this.session;
     const current = owns || (() => session === this.session);
     if (candidateId) this.candidateError = null;
-    if (reviewSection) { this.reviewSectionError = ''; this.renderCandidates(); }
+    if (reviewSection) { this.candidateError = null; this.reviewSectionError = ''; this.renderCandidates(); }
     try { await operation(); } catch (error) {
       if (!current()) return;
       const diagnostic = error.message;
       let message = '操作未完成。请重试，已保存的建议和未保存的编辑仍保留。';
-      if (/canceled|cancelled/i.test(diagnostic)) message = '已取消分析，已保存的建议仍保留。';
+      if (error instanceof CandidateDestinationError) {
+        candidateId = error.candidateId;
+        message = `事项「${error.destination}」${error.ended ? '已结束' : '暂不可用'}，无法新增行动。`;
+      } else if (/canceled|cancelled/i.test(diagnostic)) message = '已取消分析，已保存的建议仍保留。';
       else if (/configuration|HTTPS|endpoint|model/i.test(diagnostic)) message = '服务尚不可用，请检查 AI 服务地址、模型和凭证后重试。';
       else if (/offline|connection|network/i.test(diagnostic)) message = '连接失败。请检查网络和服务设置后重试，已保存的建议仍可核对。';
       else if (/timeout|rate limit|service failed/i.test(diagnostic)) message = '服务暂时未完成分析，请稍后重试。已保存的建议仍保留。';

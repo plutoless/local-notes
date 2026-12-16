@@ -1,3 +1,4 @@
+import {useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {Button} from './components';
@@ -18,7 +19,7 @@ export interface CandidateCardModel {
   disclosures:Record<string,boolean>;
 }
 export interface CandidateReviewModel {
-  cards:CandidateCardModel[]; destinations:{entityId:string;title:string}[]; busy:boolean;
+  cards:CandidateCardModel[]; destinations:{entityId:string;title:string;status:string}[]; busy:boolean;
   pendingId?:string; error?:{id:string;message:string}; availability?:'loading'|'failed';
 }
 export interface CandidateReviewCallbacks {
@@ -37,6 +38,30 @@ const emptyState = {
   failed: '暂无法载入已保存的建议。请重新打开整理后重试。',
   empty: '还没有保存的建议。选择笔记并分析后，在这里逐条核对。'
 };
+function DestinationPicker({action, destinations, target, busy, choose}:{
+  action:boolean; destinations:CandidateReviewModel['destinations']; target:string; busy:boolean; choose:(id:string)=>void;
+}) {
+  const [showEnded, setShowEnded] = useState(false);
+  const hasEnded = action && destinations.some(i => i.status === 'ended');
+  return <>
+    {hasEnded && <label><input type="checkbox" checked={showEnded} disabled={busy}
+      onChange={e => {
+        setShowEnded(e.target.checked);
+        if (!e.target.checked && destinations.some(i => i.entityId === target && i.status === 'ended')) choose('');
+      }}/>显示已结束事项（仅作参考资料）</label>}
+    <label className="ui-field ui-field-target">已有事项<select aria-label="已有事项" value={target} disabled={busy}
+      onChange={e => choose(e.target.value)}>
+      <option value="">选择要关联的已有事项</option>
+      {destinations.map(i => {
+        const endedActionTarget = action && i.status === 'ended';
+        if (endedActionTarget && !showEnded && i.entityId !== target) return null;
+        return <option key={i.entityId} value={i.entityId} disabled={endedActionTarget && !showEnded}>
+          {i.title}{endedActionTarget ? '（已结束）' : ''}
+        </option>;
+      })}
+    </select></label>
+  </>;
+}
 export function CandidateReviewContent({model,callbacks:c}:{model:CandidateReviewModel;callbacks:CandidateReviewCallbacks}) {
   if (!model.cards.length) {
     return <p className="candidate-empty" role="status">{emptyState[model.availability||'empty']}</p>;
@@ -76,8 +101,9 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
             ? <FieldError id={`candidate-edit-${r.entityId}-hint`}>建议内容不能为空，请填写后再确认。</FieldError>
             : <p id={`candidate-edit-${r.entityId}-hint`} role="status">{stale?'建议版本已变化，请重新核对并编辑，或放弃旧草稿。':recovered?'已恢复本机编辑草稿，尚未确认。':dirty?'编辑尚未保存，选择处理方式后保存。':''}</p>}
         </Field>)}
-        <label className="ui-field ui-field-target">已有事项<select aria-label="已有事项" value={target} disabled={model.busy} onChange={e=>c.target(r.entityId,e.target.value)}><option value="">选择要关联的已有事项</option>{model.destinations.map(i=><option key={i.entityId} value={i.entityId}>{i.title}</option>)}</select></label>
-        <div className="organization-actions">{(Object.keys(decisions) as CandidateDecision[]).map(decision=><Button key={decision} className={decision==='confirm'?'primary':'quiet ui-compact'} disabled={model.busy} aria-label={`${decisions[decision]}：${r.description}`} onClick={e=>c.decide(r,decision,e.currentTarget)}>{decisions[decision]}</Button>)}</div>
+        <DestinationPicker action={r.candidateType === 'action'} destinations={model.destinations} target={target}
+          busy={model.busy} choose={value => c.target(r.entityId, value)}/>
+        <div className="organization-actions">{(Object.keys(decisions) as CandidateDecision[]).map(decision=><Button key={decision} className={decision==='confirm'?'primary':'quiet ui-compact'} disabled={model.busy || (decision === 'attach' && r.candidateType === 'action' && model.destinations.some(i => i.entityId === target && i.status === 'ended'))} aria-label={`${decisions[decision]}：${r.description}`} onClick={e=>c.decide(r,decision,e.currentTarget)}>{decisions[decision]}</Button>)}</div>
       </div>}
       {r.review?.state==='pending'&&!r.syncState&&<Button className="secondary" disabled={model.busy} aria-label={`恢复已确认的决定：${r.description}`} onClick={e=>c.recover(e.currentTarget)}>恢复已确认的决定</Button>}
       <p className="candidate-error ui-feedback" data-state="failed" role="status">{error}</p>

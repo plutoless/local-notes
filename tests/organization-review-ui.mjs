@@ -1,8 +1,9 @@
 import {readFile, writeFile, mkdir} from 'node:fs/promises';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
+import {ActionRepository} from '../web/actions.js';
 import {storageFixture} from './action-adapter.js';
-import {InitiativeRepository} from '../web/initiatives.js';
+import {InitiativeRepository, endInitiative} from '../web/initiatives.js';
 await mkdir('build/issue98-review', {recursive:true});
 const fixture = await storageFixture();
 const outbound = [];
@@ -10,6 +11,14 @@ const text = '历史计划需要确认。核对来源证据。'.repeat(450);
 await writeFile(fixture.root + '/reference.md', text);
 const initiatives = new InitiativeRepository(fixture.adapter); await initiatives.open();
 const initiative = (await initiatives.save({title:'合成事项', goal:'验证关联', progress:'', status:'active', sources:[]})).record;
+const createDestination = async (title, status = 'active') =>
+ (await initiatives.save({title, goal:'', progress:'', status, sources:[]})).record;
+const actionRecords = new ActionRepository(fixture.adapter); await actionRecords.open();
+const closeDestination = record => endInitiative(initiatives, actionRecords, record, {});
+const ended = await createDestination('已结束的合成事项'); await closeDestination(ended);
+const later = await createDestination('以后的合成事项', 'later');
+const selected = await createDestination('选择后结束的事项');
+const interrupted = await createDestination('恢复前结束的事项');
 const browser = await chromium.launch({headless:true, executablePath:process.env.CHROME_PATH});
 const responseFor = batch => ({text:JSON.stringify({candidates:Array.from({length:6}, (_, i) => ({
  type:'action', content:`合成建议 ${i} · ${batch.start}`, placement:'独立行动', reasoning:'来源明确提及核对证据',
@@ -193,6 +202,54 @@ try {
  const colors = await page.evaluate(() => ['--text','--muted','--accent','--line','--focus'].map(n => getComputedStyle(document.documentElement).getPropertyValue(n).trim()));
  const lum = hex => { const rgb = hex.match(/[\da-f]{2}/gi).map(v => parseInt(v,16)/255).map(v => v <= .04045 ? v/12.92 : ((v+.055)/1.055)**2.4); return rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722; };
  const ratios = colors.map(c => (1.05)/(lum(c)+.05)); assert.ok(ratios[0]>=4.5 && ratios[1]>=4.5 && ratios[2]>=4.5 && ratios[3]>=3 && ratios[4]>=3);
+ const nextCard = i => page.locator('.suggestion-card').filter({
+  has:page.getByRole('heading', {name:`行动：合成建议 ${i} · 6000`, exact:true})
+ });
+ const picker = c => c.getByLabel('已有事项', {exact:true});
+ const attach = c => c.getByRole('button', {name:/^关联到事项：/}).click();
+ const staleCard = nextCard(0);
+ const options = await picker(staleCard).locator('option').evaluateAll(items => items.map(item => item.value));
+ assert.ok(options.includes(initiative.entityId) && options.includes(later.entityId));
+ assert.ok(!options.includes(ended.entityId), 'The Action destination picker omits Ended Initiatives');
+ await staleCard.getByText('确认前编辑建议', {exact:true}).click();
+ await staleCard.getByLabel('编辑建议', {exact:true}).fill('保留核对后的文字');
+ await picker(staleCard).selectOption(selected.entityId);
+ await closeDestination(selected);
+ await attach(staleCard);
+ await staleCard.locator('.candidate-error').filter({hasText:selected.title}).waitFor();
+ assert.equal(await staleCard.getByLabel('编辑建议', {exact:true}).inputValue(), '保留核对后的文字');
+ await page.reload(); await organize();
+ assert.equal(await staleCard.getByLabel('编辑建议', {exact:true}).inputValue(), '保留核对后的文字');
+ await picker(staleCard).selectOption(later.entityId); await attach(staleCard);
+ await staleCard.getByText('处理决定：关联事项，已保存').waitFor();
+
+ const referenceCard = nextCard(1);
+ await referenceCard.getByLabel('显示已结束事项（仅作参考资料）').check();
+ await picker(referenceCard).selectOption(ended.entityId);
+ assert.equal(await referenceCard.getByRole('button', {name:/^关联到事项：/}).isDisabled(), true);
+ await referenceCard.getByRole('button', {name:/^作为参考资料：/}).click();
+ await referenceCard.getByText('处理决定：作为参考，已保存').waitFor();
+ const pendingCard = nextCard(2);
+ await picker(pendingCard).selectOption(interrupted.entityId);
+ failTarget = true; await attach(pendingCard);
+ await pendingCard.getByText('处理决定：关联事项，待恢复').waitFor();
+ await closeDestination(interrupted);
+ await page.reload(); await organize();
+ await pendingCard.locator('.candidate-error').filter({hasText:interrupted.title}).waitFor();
+ await pendingCard.getByRole('button', {name:/^恢复已确认的决定/}).click();
+ await pendingCard.locator('.candidate-error').filter({hasText:interrupted.title}).waitFor();
+ await pendingCard.getByText('处理决定：关联事项，待恢复').waitFor();
+ const pendingId = await pendingCard.getAttribute('data-candidate');
+ const [pendingRecord] = (await fixture.adapter('actionQuery', {workspaceId:initiative.workspaceId, entityType:'candidate', entityId:pendingId})).actions;
+ assert.equal(pendingRecord.review.state, 'pending');
+ assert.equal(pendingRecord.review.target.initiativeId, interrupted.entityId);
+ assert.deepEqual(await actionRecords.history(pendingRecord.review.target.entityId), []);
+ const storedActions = (await actionRecords.query({})).actions;
+ assert.equal(storedActions.filter(a => [ended.entityId, selected.entityId, interrupted.entityId].includes(a.initiativeId)).length, 0);
+ assert.equal(storedActions.filter(a => a.initiativeId === later.entityId && a.description === '保留核对后的文字').length, 1);
+ const [linked] = (await initiatives.query({entityId:ended.entityId})).actions;
+ assert.equal(linked.status, 'ended'); assert.equal(linked.sources[0].role, 'reference');
+ console.log('Destination readback: Active and Later offered, Ended omitted; direct draft retained across reload; Later received one edited Action; Ended received a reference only; interrupted target stayed pending with zero Action revisions.');
  // Open the confirmed record through the ordinary Action route after reload.
  const confirmed = actions.actions.find(action => action.description === '已编辑的合成建议');
  assert.ok(confirmed);

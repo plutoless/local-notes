@@ -377,7 +377,7 @@ export class ActionScreen {
               this.creationAttempt = record; this.creationUncertain = true;
               localStorage.setItem(this.key(), JSON.stringify({fields, previous: this.previous, retry: this.retry, attempt: record, uncertain: true}));
             }, beforeCommit)
-          : await repository.save(fields, this.previous, this.retry, false, beforeCommit);
+          : await repository.save(fields, this.previous, this.retry, false, this.retry ? undefined : beforeCommit);
         committed = result.record;
         if (!owns()) return true;
         if (this.drawerContext) this.drawerContext.committed = true;
