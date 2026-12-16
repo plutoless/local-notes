@@ -171,8 +171,8 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
       if (repository.workspaceId !== workspaceId) throw Error('Workspace changed during link capture');
       if (repository.entityType === 'candidate' && warnings.length) uncertain = true;
       for (const record of records) {
-        if (record.entityType === 'action') written.add(record.entityId);
         if (record.syncState) continue;
+        if (record.entityType === 'action') written.add(record.entityId);
         // A later rename of a replacement cannot restore missing ownership evidence.
         if (previousToken && pendingAction(record) &&
             record.review.sourceFingerprints.some(s => s.path === from && s.moveToken !== previousToken)) continue;
@@ -205,8 +205,9 @@ async function confirmedSinceCapture(repositories, intent, actionId, candidateId
   if (!candidates || candidates.workspaceId !== intent.workspaceId) throw Error('Workspace changed during link repair');
   const {current} = await candidates.serialize(() => candidates.recover({readOnly: true, repairEntityId: candidateId}));
   if (candidates.workspaceId !== intent.workspaceId) throw Error('Workspace changed during link repair');
-  const target = current?.review?.target;
-  if (target?.entityType !== 'action' || target.entityId !== actionId || current.syncState) return;
+  if (!current || current.syncState) throw Error('Candidate history unavailable during link repair');
+  const target = current.review?.target;
+  if (target?.entityType !== 'action' || target.entityId !== actionId) return;
   const captured = intent.links.candidate[candidateId];
   const sources = target.sources.filter((source, i) => {
     const proof = current.review.sourceFingerprints[i], link = current.sources[i];
@@ -230,12 +231,21 @@ async function repairReferences(repositories, from, to, workspaceId, intent) {
     const checkWorkspace = () => {
       if (repository.workspaceId !== workspaceId) throw Error('Workspace changed during link repair');
     };
-    const {visible, warnings} = await repository.serialize(() => {
+    const {visible, warnings, incomplete} = await repository.serialize(() => {
       checkWorkspace();
       return repository.recover({includeVisible: true});
     });
     checkWorkspace();
-    if (intent && repository.entityType === 'candidate' && warnings.length) guardAfterRepair = true;
+    // Keep the intent retryable if a captured owner disappeared from this scan.
+    // An unrelated damaged file must not hold up a move.
+    if (intent) {
+      const owners = Object.keys(intent.links[repository.entityType]);
+      if (repository.entityType === 'action') owners.push(...Object.keys(intent.suggestions));
+      if (owners.some(id => incomplete(id) || repository.conflicts.has(id))) {
+        throw Error('Linked record history unavailable or in conflict. Retry link repair after recovery');
+      }
+      if (repository.entityType === 'candidate' && warnings.length) guardAfterRepair = true;
+    }
     for (const record of visible) {
       checkWorkspace();
       if (!record.sources.some(source => source.path === from)) continue;
@@ -246,7 +256,8 @@ async function repairReferences(repositories, from, to, workspaceId, intent) {
         checkWorkspace();
       }
       if (intent && !captured) {
-        if (pendingAction(record)) guardAfterRepair = true;
+        // A confirmation on an uncaptured suggestion can still be waiting in the review queue.
+        if (record.candidateType === 'action') guardAfterRepair = true;
         continue;
       }
       const sources = record.sources.map((source, i) => {
@@ -261,7 +272,7 @@ async function repairReferences(repositories, from, to, workspaceId, intent) {
         }
         return {...source, path: to};
       });
-      if (intent && pendingAction(record) &&
+      if (intent && record.candidateType === 'action' &&
           sources.some(source => source.path === from)) guardAfterRepair = true;
       if (sources.every((source, i) => source === record.sources[i])) continue;
       const updated = {...record, sources};

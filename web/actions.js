@@ -255,7 +255,7 @@ export class ActionRepository {
       return {warnings, current, visible};
     }
     // A concurrent index rebuild can still publish an older snapshot after this scan.
-    return includeVisible ? {warnings, visible} : {warnings};
+    return includeVisible ? {warnings, visible, incomplete} : {warnings};
   }
   async #previousIndexRecords(creationAttempt, request) {
     if (!this.indexedSnapshot && !creationAttempt) return null;

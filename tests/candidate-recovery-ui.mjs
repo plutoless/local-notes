@@ -151,6 +151,7 @@ async function recoveryJourney(mode, labels) {
         await page.locator('#note-info-open').click();
         await page.locator('#repair-links').click();
         await page.waitForFunction(() => document.querySelector('#repair-links').hidden);
+        assert.equal(await page.evaluate(id => localStorage.getItem('pending-note-move:' + id), candidates.workspaceId), null);
         await closeNoteInfo(page);
         if (mode === 'move-legacy') {
           await page.locator('#notice').filter({hasText: '重新分析'}).waitFor();
