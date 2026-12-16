@@ -839,3 +839,55 @@ for (const interrupted of [true, false]) test(`a suggested card freshly confirme
   assert.equal(history[0].sources[0].path, path);
  }
 });
+
+for (const timing of ['before', 'queued across', 'after']) test(`a suggestion confirmed ${timing} the physical move keeps its reviewed Note`, async t => {
+ const {f, adapter, candidates, actions, pending} = await interruptedAction(t);
+ const suggestion = (await candidates.save({...validateResponse(response('action'), batch)[0], status: 'suggested'})).record;
+ const intent = await captureNoteMove([actions, candidates], 'reference.md', 'moved.md', candidates.workspaceId);
+ let moved = false;
+ const replay = new CandidateReview(adapter, candidates, (_, path) => moved && path === intent.from ? intent.token : null);
+ await replay.open();
+ const decide = () => replay.decide(suggestion, 'confirm');
+ const gate = Promise.withResolvers();
+ let queued;
+ if (timing === 'queued across') {
+  replay.serialize(() => gate.promise);
+  queued = decide();
+ } else f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'done');
+ if (timing === 'before') await assert.rejects(decide(), /Not saved/);
+ await rename(join(f.root, intent.from), join(f.root, intent.to));
+ moved = true;
+ await writeFile(join(f.root, intent.from), text);
+ if (timing === 'after') await assert.rejects(decide(), /Not saved/);
+ if (queued) {
+  gate.resolve();
+  await assert.rejects(queued, /moved/);
+  assert.deepEqual(await allRecords(actions), []);
+ }
+ await moveReferences([actions, candidates], intent.from, intent.to, intent.workspaceId, JSON.parse(JSON.stringify(intent)));
+ await f.removeIndex(); await candidates.open(); await actions.open();
+ assert.equal((await replay.recover()).size, 0);
+ assert.equal((await replay.recover()).size, 0);
+ const card = (await allRecords(candidates)).find(card => card.entityId !== pending.entityId);
+ const path = timing === 'after' ? intent.from : intent.to;
+ assert.equal(card.sources[0].path, path);
+ if (queued) return assert.equal(card.review, undefined);
+ assert.equal(card.review.state, 'done');
+ const action = (await allRecords(actions)).find(action => action.entityId === card.review.target.entityId);
+ assert.equal(action.sources[0].path, path);
+ assert.equal((await actions.history(action.entityId)).length, timing === 'after' ? 1 : 2);
+});
+
+test('a second fragment sharing the same quote and Note fingerprint is not the captured link', async t => {
+ const {f, candidates, actions, loseReceipt} = await interruptedAction(t);
+ await loseReceipt();
+ const [written] = await allRecords(actions);
+ const intent = await captureNoteMove([actions, candidates], 'reference.md', 'moved.md', candidates.workspaceId);
+ await rename(join(f.root, intent.from), join(f.root, intent.to));
+ await writeFile(join(f.root, intent.from), text);
+ const extra = {...written.sources[0], fragmentId: 'other-fragment'};
+ await actions.save({...written, sources: [extra, ...written.sources]}, written);
+ await moveReferences([actions, candidates], intent.from, intent.to, intent.workspaceId, intent);
+ const [saved] = await allRecords(actions);
+ assert.deepEqual(saved.sources, [extra, {...written.sources[0], path: intent.to}]);
+});

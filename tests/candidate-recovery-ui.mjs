@@ -107,7 +107,8 @@ async function recoveryJourney(mode, labels) {
       await card('A').getByRole('button', {name: /^打开来源：A.md/}).click();
       await page.locator('#reading').waitFor();
       if (mode === 'move-manual' || mode === 'move-legacy') {
-        fixture.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'pending');
+        // Interrupt the first Candidate repair regardless of the repository's file enumeration order.
+        fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/') && JSON.parse(args.text).entityType === 'candidate');
       }
       if (mode === 'move-no-capture') fixture.fail((cmd, args) => args.entityType === 'candidate' && cmd === 'actionFiles');
       await moveNote(page, 'moved.md');
@@ -116,6 +117,7 @@ async function recoveryJourney(mode, labels) {
       assert.equal(await readFile(moved, 'utf8'), original);
       let laterAction;
       if (mode === 'move-legacy') {
+        assert.deepEqual((await candidates.query()).actions.map(card => card.sources[0].path), ['A.md', 'A.md']);
         await page.evaluate(id => localStorage.setItem('pending-note-move:' + id,
           JSON.stringify({from: 'A.md', to: 'moved.md'})), candidates.workspaceId);
         laterAction = (await actions.save({description: 'Later Action', sources: target.sources})).record;
@@ -128,7 +130,10 @@ async function recoveryJourney(mode, labels) {
         await receipt('A', '待恢复');
         await card('A').locator('.candidate-error').filter({hasText: '重新分析'}).waitFor();
         await recover('A');
+        await page.waitForFunction(() => document.querySelector('[aria-label="恢复已确认的决定：A"]')?.disabled === false);
+        await receipt('A', '待恢复');
         await card('A').locator('.candidate-error').filter({hasText: '重新分析'}).waitFor();
+        assert.equal((await candidates.query({entityId: a.entityId})).actions[0].review.state, 'pending');
         await actions.open();
         assert.deepEqual(await actions.history(target.entityId), []);
         if (mode === 'move-legacy') {

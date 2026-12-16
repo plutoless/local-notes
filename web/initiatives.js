@@ -143,17 +143,24 @@ export function withNoteLinkChange(workspaceId, operation) {
 }
 // Persist identities and evidence, without copying Note text into the local repair intent.
 export const pendingAction = record => record.review?.state === 'pending' && record.review.target?.entityType === 'action';
-const linkIdentity = source => fingerprint(JSON.stringify([source.fingerprint, source.quote]));
+const linkIdentity = source => fingerprint(JSON.stringify([
+  source.fingerprint, source.quote, source.fragmentId, source.start, source.end, source.role
+]));
+function capturedLinks(record, from) {
+  const evidence = record.sources.filter(source => source.path === from).map(linkIdentity);
+  if (evidence.length) return {revision: record.revision, evidence};
+}
 export function captureNoteMove(repositories, from, to, workspaceId, moveToken = () => null) {
   return withNoteLinkChange(workspaceId, () => captureReferences(repositories, from, to, workspaceId, moveToken));
 }
 async function captureReferences(repositories, from, to, workspaceId, moveToken) {
-  const links = {action: {}, candidate: {}, initiative: {}, topic: {}}, unavailable = [];
+  const links = {action: {}, candidate: {}, initiative: {}, topic: {}}, unavailable = [], suggestions = {};
   const previousToken = moveToken(workspaceId, from), destinationToken = moveToken(workspaceId, to);
   let uncertain = false;
   const capture = record => {
-    const evidence = record.sources.filter(source => source.path === from).map(linkIdentity);
-    if (evidence.length) links[record.entityType][record.entityId] = {revision: record.revision, evidence};
+    const captured = capturedLinks(record, from);
+    if (captured) links[record.entityType][record.entityId] = captured;
+    return captured;
   };
   const pending = [], written = new Set();
   for (const repository of repositories) {
@@ -169,8 +176,11 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
         // A later rename of a replacement cannot restore missing ownership evidence.
         if (previousToken && pendingAction(record) &&
             record.review.sourceFingerprints.some(s => s.path === from && s.moveToken !== previousToken)) continue;
-        capture(record);
+        if (!capture(record)) continue;
         if (pendingAction(record)) pending.push(record);
+        else if (record.candidateType === 'action' && (!record.review || record.review.decision === 'later')) {
+          suggestions[repository.confirmationId(record)] = record.entityId;
+        }
       }
     } catch {
       // A failed index lookup must not prevent the Note itself from moving.
@@ -184,8 +194,28 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
     // Earlier moves may have updated only the pending evidence so far.
     capture({...target, sources: target.sources.map((source, i) => ({...source, path: candidate.sources[i]?.path}))});
   }
-  return {workspaceId, from, to, links, unavailable, token: newUUID(), destinationToken,
+  return {workspaceId, from, to, links, unavailable, suggestions, token: newUUID(), previousToken, destinationToken,
     guardAfterRepair: Boolean(previousToken || uncertain || unavailable.includes('candidate'))};
+}
+
+// A suggestion can become a written Action between capture and the physical rename.
+// Its predictable ID only locates the decision. Verify its revision and reviewed source.
+async function confirmedSinceCapture(repositories, intent, actionId, candidateId) {
+  const candidates = repositories.find(repo => repo.entityType === 'candidate');
+  if (!candidates || candidates.workspaceId !== intent.workspaceId) throw Error('Workspace changed during link repair');
+  const {current} = await candidates.serialize(() => candidates.recover({readOnly: true, repairEntityId: candidateId}));
+  if (candidates.workspaceId !== intent.workspaceId) throw Error('Workspace changed during link repair');
+  const target = current?.review?.target;
+  if (target?.entityType !== 'action' || target.entityId !== actionId || current.syncState) return;
+  const captured = intent.links.candidate[candidateId];
+  const sources = target.sources.filter((source, i) => {
+    const proof = current.review.sourceFingerprints[i], link = current.sources[i];
+    return source.path === intent.from && proof?.path === intent.from && (proof.moveToken ?? null) === (intent.previousToken ?? null) &&
+      link?.path === intent.from && proof.fingerprint === link.fingerprint && proof.quote === source.quote &&
+      captured.evidence.includes(linkIdentity(link)) && candidates.unchangedSince(current, captured.revision, version =>
+        version.sources.some(s => s.path === intent.from && linkIdentity(s) === linkIdentity(link)));
+  });
+  return capturedLinks({...target, sources}, intent.from);
 }
 
 export function moveReferences(repositories, from, to, workspaceId = repositories[0]?.workspaceId, intent) {
@@ -209,7 +239,12 @@ async function repairReferences(repositories, from, to, workspaceId, intent) {
     for (const record of visible) {
       checkWorkspace();
       if (!record.sources.some(source => source.path === from)) continue;
-      const captured = intent?.links[record.entityType]?.[record.entityId];
+      let captured = intent?.links[record.entityType]?.[record.entityId];
+      const suggestion = record.entityType === 'action' && intent?.suggestions?.[record.entityId];
+      if (!captured && suggestion) {
+        captured = await confirmedSinceCapture(repositories, intent, record.entityId, suggestion);
+        checkWorkspace();
+      }
       if (intent && !captured) {
         if (pendingAction(record)) guardAfterRepair = true;
         continue;

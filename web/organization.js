@@ -58,6 +58,7 @@ export function validateCandidate(record) {
   return record;
 }
 export class CandidateRepository extends ActionRepository {
+  confirmationId(candidate) { return confirmationId(candidate.entityId); }
   constructor(adapter, options = {}) { super(adapter, {...options, entityType: 'candidate', validate: validateCandidate}); }
 }
 export class Organization {
@@ -205,6 +206,9 @@ export class CandidateReview {
     }
   }
   decide(candidate, decision, {description = candidate.review?.suggestion ?? candidate.description, targetId = ''} = {}) {
+    // A queued click must never acquire a replacement Note's proof when it starts running.
+    const confirmingAction = candidate.candidateType === 'action' && !candidate.review?.target && ['confirm', 'attach'].includes(decision);
+    const moves = confirmingAction && candidate.sources.map(source => this.moveToken(candidate.workspaceId, source.path));
     return this.serialize(async () => {
       await this.candidates.recover();
       if (this.candidates.conflicts.has(candidate.entityId)) throw Error('Resolve candidate synchronization conflict first');
@@ -215,8 +219,11 @@ export class CandidateReview {
       if (!['confirm', 'ignore', 'later', 'reference', 'attach'].includes(decision)) throw Error('Invalid decision');
       if (!description.trim()) throw Error('A suggestion needs text');
       // Pin the move observed before reading evidence. A replacement can have identical bytes.
-      const sourceFingerprints = current.sources.map(({path, fingerprint, quote}) => {
-        const moveToken = current.candidateType === 'action' && this.moveToken(current.workspaceId, path);
+      const sourceFingerprints = current.sources.map(({path, fingerprint, quote}, i) => {
+        const moveToken = moves && moves[i];
+        if (moves && moveToken !== this.moveToken(current.workspaceId, path)) {
+          throw new CandidateSourceError('Source moved while waiting for confirmation. Review again', path, true);
+        }
         return moveToken ? {path, fingerprint, quote, moveToken} : {path, fingerprint, quote};
       });
       const sources = decision === 'ignore' ? [] : await this.evidence(current);
