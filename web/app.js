@@ -22,6 +22,12 @@ const favoritesFor = workspaceId => new WorkspaceFavorites(localStorage, workspa
 const sessionLinkRepairs = new Map();
 const linkRepairKey = workspaceId => 'pending-note-move:' + workspaceId;
 const pendingLinkRepair = workspaceId => sessionLinkRepairs.get(workspaceId) ?? JSON.parse(localStorage.getItem(linkRepairKey(workspaceId)));
+const sourceGuardKey = (workspaceId, path) => 'unverified-note-move:' + workspaceId + ':' + path;
+function sourceMoveToken(workspaceId, path) {
+  const move = pendingLinkRepair(workspaceId);
+  if (move?.from === path) return move.token || 'pending';
+  return localStorage.getItem(sourceGuardKey(workspaceId, path));
+}
 const editor = $('#editor');
 const reader = readerView(editor);
 const readerComposing = escapeInComposition(editor);
@@ -76,7 +82,7 @@ const organize = new OrganizeScreen(async (path, opener) => {
   organize.sourceDetour = true;
   try { if (await navigate('notes')) { if (generation !== workspaceGeneration) return; sourceOrigin = origin; await load(path, loaded); $('#mode').focus(); } }
   finally { organize.sourceDetour = false; }
-});
+}, sourceMoveToken);
 const readingHistory = new ReadingHistory(localStorage);
 let readingOwner = null;
 const readingScrollSelectors = ['#reading', '#workspace-detail', 'main'];
@@ -1061,7 +1067,8 @@ infoUI.on('rename', async () => {
       if (!safePath(path)) { shortFields.set('note-location',{invalid:true,error:'路径无效。请填写以 .md 结尾的相对路径。'}); return false; }
       if (path === original) return;
       await repairMovedLinks(workspaceId);
-      const intent = await captureNoteMove([actions.repository, organize.repository], original, path, workspaceId);
+      const intent = await captureNoteMove([actions.repository, initiatives.repository, libraryScreen.library.topics, organize.repository],
+        original, path, workspaceId, sourceMoveToken);
       if (!ownsNote()) return false;
       let favoriteMove;
       try { favoriteMove = favoritesFor(workspaceId).prepareMove(original, path); }
@@ -1225,8 +1232,10 @@ async function repairMovedLinks(workspaceId = rootKey) {
     repositories.push(organize.repository);
   }
   checkWorkspace();
-  await moveReferences(repositories, intent.from, intent.to, workspaceId, intent.links ? intent : undefined);
+  const guardAfterRepair = await moveReferences(repositories, intent.from, intent.to, workspaceId, intent.links ? intent : undefined);
   checkWorkspace();
+  // A missed snapshot cannot be reconstructed from a later occupant of this path.
+  if (guardAfterRepair) localStorage.setItem(sourceGuardKey(workspaceId, intent.from), intent.token);
   sessionLinkRepairs.delete(workspaceId);
   localStorage.removeItem(linkRepairKey(workspaceId));
   infoUI.set({repair:false});

@@ -1,4 +1,4 @@
-import {ActionRepository, validateAction, withRecordChange} from './actions.js';
+import {ActionRepository, validateAction, withRecordChange, newUUID} from './actions.js';
 export const INITIATIVE_STATES = ['active', 'later', 'ended'];
 export function validateInitiative(record) {
   validateAction({...record, entityType: 'action', status: 'todo'});
@@ -142,29 +142,35 @@ export function withNoteLinkChange(workspaceId, operation) {
   return withRecordChange(`note-links:${workspaceId}`, operation);
 }
 // Persist identities and evidence, without copying Note text into the local repair intent.
+const pendingAction = record => record.review?.state === 'pending' && record.review.target?.entityType === 'action';
 const linkIdentity = source => fingerprint(JSON.stringify([source.fingerprint, source.quote]));
-export function captureNoteMove(repositories, from, to, workspaceId) {
-  return withNoteLinkChange(workspaceId, () => captureReferences(repositories, from, to, workspaceId));
+export function captureNoteMove(repositories, from, to, workspaceId, moveToken = () => null) {
+  return withNoteLinkChange(workspaceId, () => captureReferences(repositories, from, to, workspaceId, moveToken));
 }
-async function captureReferences(repositories, from, to, workspaceId) {
-  const links = {action: {}, candidate: {}}, unavailable = [];
+async function captureReferences(repositories, from, to, workspaceId, moveToken) {
+  const links = {action: {}, candidate: {}, initiative: {}, topic: {}}, unavailable = [];
+  const previousToken = moveToken(workspaceId, from), destinationToken = moveToken(workspaceId, to);
+  let uncertain = false;
   const capture = record => {
     const evidence = record.sources.filter(source => source.path === from).map(linkIdentity);
-    if (evidence.length) links[record.entityType][record.entityId] = evidence;
+    if (evidence.length) links[record.entityType][record.entityId] = {revision: record.revision, evidence};
   };
   const pending = [], written = new Set();
   for (const repository of repositories) {
     try {
-      if (!repository.ready || repository.workspaceId !== workspaceId) await repository.open({readOnly: true});
-      else await repository.serialize(() => repository.recover({readOnly: true}));
+      const options = {readOnly: true, includeVisible: true};
+      const {visible: records, warnings} = !repository.ready || repository.workspaceId !== workspaceId
+        ? await repository.open(options) : await repository.serialize(() => repository.recover(options));
       if (repository.workspaceId !== workspaceId) throw Error('Workspace changed during link capture');
-      const records = await allRecords(repository);
-      if (repository.workspaceId !== workspaceId) throw Error('Workspace changed during link capture');
+      if (repository.entityType === 'candidate' && warnings.length) uncertain = true;
       for (const record of records) {
         if (record.entityType === 'action') written.add(record.entityId);
         if (record.syncState) continue;
+        // A later rename of a replacement cannot restore missing ownership evidence.
+        if (previousToken && pendingAction(record) &&
+            record.review.sourceFingerprints.some(s => s.path === from && s.moveToken !== previousToken)) continue;
         capture(record);
-        if (record.review?.state === 'pending' && record.review.target?.entityType === 'action') pending.push(record);
+        if (pendingAction(record)) pending.push(record);
       }
     } catch {
       // A failed index lookup must not prevent the Note itself from moving.
@@ -178,7 +184,8 @@ async function captureReferences(repositories, from, to, workspaceId) {
     // Earlier moves may have updated only the pending evidence so far.
     capture({...target, sources: target.sources.map((source, i) => ({...source, path: candidate.sources[i]?.path}))});
   }
-  return {workspaceId, from, to, links, unavailable};
+  return {workspaceId, from, to, links, unavailable, token: newUUID(), destinationToken,
+    guardAfterRepair: Boolean(previousToken || uncertain || unavailable.includes('candidate'))};
 }
 
 export function moveReferences(repositories, from, to, workspaceId = repositories[0]?.workspaceId, intent) {
@@ -188,39 +195,49 @@ async function repairReferences(repositories, from, to, workspaceId, intent) {
   if (intent && (intent.workspaceId !== workspaceId || intent.from !== from || intent.to !== to)) {
     throw Error('Workspace or Note changed during link repair');
   }
+  let guardAfterRepair = intent?.guardAfterRepair;
   for (const repository of repositories) {
     const checkWorkspace = () => {
       if (repository.workspaceId !== workspaceId) throw Error('Workspace changed during link repair');
     };
-    await repository.serialize(() => {
+    const {visible, warnings} = await repository.serialize(() => {
       checkWorkspace();
-      return repository.recover();
+      return repository.recover({includeVisible: true});
     });
     checkWorkspace();
-    for (const record of await allRecords(repository)) {
+    if (intent && repository.entityType === 'candidate' && warnings.length) guardAfterRepair = true;
+    for (const record of visible) {
       checkWorkspace();
       if (!record.sources.some(source => source.path === from)) continue;
-      const captured = intent?.links[record.entityType];
-      const remaining = captured && [...(captured[record.entityId] || [])];
+      const captured = intent?.links[record.entityType]?.[record.entityId];
+      if (intent && !captured) {
+        if (pendingAction(record)) guardAfterRepair = true;
+        continue;
+      }
       const sources = record.sources.map(source => {
         if (source.path !== from) return source;
-        if (remaining) {
-          const index = remaining.indexOf(linkIdentity(source));
-          if (index < 0) return source;
-          remaining.splice(index, 1);
+        if (captured) {
+          const identity = linkIdentity(source);
+          const count = captured.evidence.filter(key => key === identity).length;
+          if (!count || !repository.unchangedSince(record, captured.revision, version =>
+            version.sources.filter(s => s.path === from && linkIdentity(s) === identity).length === count)) return source;
         }
         return {...source, path: to};
       });
+      if (intent && pendingAction(record) &&
+          sources.some(source => source.path === from)) guardAfterRepair = true;
       if (sources.every((source, i) => source === record.sources[i])) continue;
       const updated = {...record, sources};
       const {review} = record;
-      if (record.entityType === 'candidate' && review?.state === 'pending' && review.target?.entityType === 'action') {
+      if (record.entityType === 'candidate' && pendingAction(record)) {
         // Replay checks for a written revision before changing the receipt target.
         const sourceFingerprints = review.sourceFingerprints.map((source, i) =>
-          source.path === from && sources[i] !== record.sources[i] ? {...source, path: to} : source);
+          source.path === from && sources[i] !== record.sources[i]
+            ? {...source, path: to, moveToken: intent?.destinationToken || undefined} : source);
         updated.review = {...review, sourceFingerprints};
       }
       await repository.save(updated, record);
     }
   }
+  return guardAfterRepair;
 }

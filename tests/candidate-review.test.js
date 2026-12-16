@@ -422,19 +422,38 @@ function interruptActionWrite(f) {
  f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).entityType === 'action');
 }
 
-async function interruptedAction(t, secondSource = false) {
+async function delayEmptyIndex(f) {
+ const connection = f.connect(), rebuilding = Promise.withResolvers(), resume = Promise.withResolvers();
+ const peer = new CandidateRepository(async (cmd, args) => {
+  if (cmd === 'actionIndex' && args.records) { rebuilding.resolve(); await resume.promise; }
+  return connection.adapter(cmd, args);
+ });
+ const opening = peer.open();
+ await rebuilding.promise;
+ return async () => {
+  resume.resolve();
+  try { await opening; } finally { await connection.close(); }
+ };
+}
+
+function actionFromNote(note) {
+ const [fragment] = batchesFor([note]);
+ return validateResponse(response('action').replace(batch.fragmentId, fragment.fragmentId).replace(text, note.text), fragment)[0];
+}
+
+async function interruptedAction(t, {secondSource = false, delayIndex = false} = {}) {
  const f = await storageFixture();
  t.after(() => f.close());
  const adapter = async (cmd, args) => cmd === 'read' ? {text: await readFile(join(f.root, args.path), 'utf8')} : f.adapter(cmd, args);
  await writeFile(join(f.root, 'reference.md'), text);
  const candidates = new CandidateRepository(adapter); await candidates.open();
  const review = new CandidateReview(adapter, candidates); await review.open();
+ const finishIndex = delayIndex && await delayEmptyIndex(f);
  const [fields] = validateResponse(response('action'), batch);
  if (secondSource) {
   const other = {path: 'other.md', text: 'Independent supporting evidence'};
   await writeFile(join(f.root, other.path), other.text);
-  const [fragment] = batchesFor([other]);
-  fields.sources.push(validateResponse(response('action').replace(batch.fragmentId, fragment.fragmentId).replace(text, other.text), fragment)[0].sources[0]);
+  fields.sources.push(actionFromNote(other).sources[0]);
  }
  const candidate = (await candidates.save({...fields, status: 'suggested'})).record;
  const actions = review.targets.action;
@@ -460,7 +479,7 @@ async function interruptedAction(t, secondSource = false) {
   assert.equal((await retry.recover()).size, 0);
   assert.equal((await allRecords(actions))[0].sources[0].path, 'moved.md');
  }
- return {f, adapter, candidates, review, actions, pending, approved, move, loseReceipt, verifyRestoredSource};
+ return {f, adapter, candidates, review, actions, pending, approved, move, loseReceipt, verifyRestoredSource, finishIndex};
 }
 
 for (const mode of ['manual', 'automatic']) test(`${mode} recovery opens the moved Note from the saved Action after restart`, async t => {
@@ -517,7 +536,7 @@ test('unavailable evidence and matching copies without a verified move keep the 
 });
 
 test('a lost receipt survives another move and later edits without changing either approved source revision', async t => {
- const {f, candidates, review, actions, pending, approved, move, loseReceipt} = await interruptedAction(t, true);
+ const {f, candidates, review, actions, pending, approved, move, loseReceipt} = await interruptedAction(t, {secondSource: true});
  await move('reference.md', 'first.md');
  await loseReceipt();
  const [written] = await allRecords(actions);
@@ -621,24 +640,27 @@ test('retry rechecks a repaired Note replaced while the first write waits', asyn
  await verifyRestoredSource(review);
 });
 
-for (const interrupted of ['target', 'receipt', 'receipt with a later edit', 'receipt with identical replacement', 'receipt with a changed quote']) test(`retrying link repair leaves a later confirmation at a reused path intact after a lost ${interrupted}`, async t => {
+for (const {interrupted, edited, identical, changedQuote} of [
+ {interrupted: 'target'}, {interrupted: 'receipt'},
+ {interrupted: 'receipt with a later edit', edited: true},
+ {interrupted: 'receipt with identical replacement', edited: true, identical: true},
+ {interrupted: 'receipt with a changed quote', edited: true, changedQuote: true}
+]) test(`retrying link repair leaves a later confirmation at a reused path intact after a lost ${interrupted}`, async t => {
  const {f, candidates, actions, review, approved} = await interruptedAction(t);
  const intent = await captureNoteMove([actions, candidates], 'reference.md', 'moved.md', candidates.workspaceId);
  await rename(join(f.root, 'reference.md'), join(f.root, 'moved.md'));
  // Link repair was interrupted. A different Note now occupies the same path.
- const other = {path: 'reference.md', text: interrupted.endsWith('identical replacement') ? text : 'Review a different next step.'};
+ const other = {path: 'reference.md', text: identical ? text : 'Review a different next step.'};
  await writeFile(join(f.root, other.path), other.text);
- const [fragment] = batchesFor([other]);
- const [fields] = validateResponse(response('action').replace(batch.fragmentId, fragment.fragmentId).replace(text, other.text), fragment);
+ const fields = actionFromNote(other);
  const replacement = (await candidates.save({...fields, status: 'suggested'})).record;
  if (interrupted === 'target') interruptActionWrite(f);
  else f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'done');
  await assert.rejects(review.decide(replacement, 'confirm'), /Not saved/);
- const edited = interrupted.startsWith('receipt with');
  if (edited) {
   const [written] = await allRecords(actions);
   const sources = written.sources.map(({path, quote, fingerprint}) => ({path, quote, fingerprint}));
-  if (interrupted.endsWith('changed quote')) {
+  if (changedQuote) {
    other.text = 'A revised replacement Note.';
    await writeFile(join(f.root, other.path), other.text);
    sources[0] = {path: other.path, quote: other.text, fingerprint: fingerprint(other.text)};
@@ -696,4 +718,97 @@ test('a pending target committed after capture follows the move, while an added 
  const [saved] = await allRecords(actions);
  assert.deepEqual(saved.sources, [extra, {...approved.sources[0], path: 'moved.md'}]);
  assert.equal((await actions.history(approved.entityId)).length, 3);
+});
+
+for (const mode of ['manual', 'automatic']) for (const stage of ['capture', 'repair']) {
+ test(`${mode} recovery follows a moved Note after a delayed index rebuild before ${stage}`, async t => {
+  const {f, adapter, actions, candidates, pending, approved, finishIndex} = await interruptedAction(t, {delayIndex: true});
+  const overwriteIndex = async () => {
+   await finishIndex();
+   assert.deepEqual(await allRecords(candidates), []);
+   assert.equal((await candidates.history(pending.entityId)).length, 2);
+  };
+  if (stage === 'capture') await overwriteIndex();
+  const intent = await captureNoteMove([actions, candidates], 'reference.md', 'moved.md', candidates.workspaceId);
+  await rename(join(f.root, intent.from), join(f.root, intent.to));
+  if (stage === 'repair') await overwriteIndex();
+  await moveReferences([actions, candidates], intent.from, intent.to, intent.workspaceId, intent);
+  await writeFile(join(f.root, intent.from), 'Unrelated replacement');
+  const reopened = new CandidateRepository(adapter); await reopened.open();
+  const replay = new CandidateReview(adapter, reopened); await replay.open();
+  const [card] = await allRecords(reopened);
+  assert.equal(card.sources[0].path, 'moved.md');
+  assert.equal((await replay.recover(mode === 'manual' ? card : undefined)).size, 0);
+  assert.equal((await allRecords(reopened))[0].review.state, 'done');
+  const saved = await allRecords(replay.targets.action);
+  assert.deepEqual(saved, [{...approved, sources: [{...approved.sources[0], path: 'moved.md'}]}]);
+  assert.equal((await adapter('read', saved[0].sources[0])).text, text);
+ });
+}
+
+test('a repeated repair leaves matching links added at the reused path on already repaired records', async t => {
+ const {f, actions, candidates, review, loseReceipt} = await interruptedAction(t);
+ await loseReceipt();
+ const [written] = await allRecords(actions);
+ const initiatives = review.targets.initiative;
+ const repositories = [actions, initiatives, candidates];
+ const intent = await captureNoteMove(repositories, 'reference.md', 'moved.md', candidates.workspaceId);
+ await rename(join(f.root, intent.from), join(f.root, intent.to));
+ await writeFile(join(f.root, intent.from), text);
+ await moveReferences(repositories, intent.from, intent.to, intent.workspaceId, intent);
+ const [repaired] = await allRecords(actions);
+ const edited = (await actions.save({...repaired, sources: [...repaired.sources, ...written.sources]}, repaired)).record;
+ const added = (await initiatives.save({title: 'Added after the move', goal: '', progress: '', status: 'active', sources: written.sources})).record;
+ await moveReferences(repositories, intent.from, intent.to, intent.workspaceId, JSON.parse(JSON.stringify(intent)));
+ assert.deepEqual(await allRecords(actions), [edited]);
+ assert.deepEqual(await allRecords(initiatives), [added]);
+});
+
+for (const missing of [false, true]) test(`identical replacement cannot satisfy an older decision after reload with ${missing ? 'unavailable capture' : 'outstanding repair'}`, async t => {
+ const {f, adapter, candidates, actions, pending, approved} = await interruptedAction(t);
+ if (missing) f.fail((cmd, args) => cmd === 'actionFiles' && args.entityType === 'candidate');
+ const intent = await captureNoteMove([actions, candidates], 'reference.md', 'moved.md', candidates.workspaceId);
+ assert.deepEqual(intent.unavailable, missing ? ['candidate'] : []);
+ await rename(join(f.root, intent.from), join(f.root, intent.to));
+ await writeFile(join(f.root, intent.from), text);
+ assert.equal(intent.guardAfterRepair, missing);
+ const moveToken = (workspace, path) => workspace === intent.workspaceId && path === intent.from ? intent.token : null;
+ const reopened = new CandidateRepository(adapter, {now: () => pending.modifiedAt});
+ await reopened.open();
+ const replay = new CandidateReview(adapter, reopened, moveToken); await replay.open();
+ assert.match((await replay.recover()).get(pending.entityId)?.message || '', /moved/);
+ assert.deepEqual(await actions.history(approved.entityId), []);
+ if (!missing) {
+  await moveReferences([actions, reopened], intent.from, intent.to, intent.workspaceId, intent);
+  assert.equal((await replay.recover()).size, 0);
+  assert.equal((await allRecords(actions))[0].sources[0].path, intent.to);
+  return;
+ }
+ // Neither a clock-skewed later edit nor a same-tick fresh decision proves identity.
+ const skewed = new CandidateRepository(adapter, {now: () => '2099-01-01T00:00:00.000Z'}); await skewed.open();
+ const edited = (await skewed.save({...pending, description: 'Edited after move'}, pending)).record;
+ const [fields] = validateResponse(response('action'), batch);
+ const fresh = (await reopened.save({...fields, status: 'suggested'})).record;
+ interruptActionWrite(f);
+ await assert.rejects(replay.decide(fresh, 'confirm'), /Not saved/);
+ const [healthy] = validateResponse(response('action'), batch);
+ await writeFile(join(f.root, 'other.md'), text);
+ healthy.sources[0].path = 'other.md';
+ const unrelated = (await reopened.save({...healthy, status: 'suggested'})).record;
+ interruptActionWrite(f);
+ await assert.rejects(replay.decide(unrelated, 'confirm'), /Not saved/);
+ await f.removeIndex(); await reopened.open();
+ const restarted = new CandidateReview(adapter, reopened, moveToken); await restarted.open();
+ assert.deepEqual([...(await restarted.recover()).keys()], [edited.entityId]);
+ assert.deepEqual(await actions.history(approved.entityId), []);
+ assert.deepEqual((await allRecords(actions)).map(a => a.sources[0].path).sort(), ['other.md', intent.from]);
+ assert.equal((await allRecords(reopened)).find(card => card.entityId === fresh.entityId).modifiedAt, pending.modifiedAt);
+});
+
+test('an outstanding move never blocks receipt-only recovery', async t => {
+ const {adapter, candidates, actions, approved, loseReceipt} = await interruptedAction(t);
+ await loseReceipt();
+ const replay = new CandidateReview(adapter, candidates, () => 'unverified-move'); await replay.open();
+ assert.equal((await replay.recover()).size, 0);
+ assert.deepEqual(await actions.history(approved.entityId), [approved]);
 });

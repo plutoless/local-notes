@@ -17,6 +17,7 @@ try {
   await recoveryJourney('move-manual', ['A']);
   await recoveryJourney('move-automatic', ['A']);
   await recoveryJourney('unavailable-store', ['A']);
+  await recoveryJourney('move-no-capture', ['A']);
   await recoveryJourney('topics', ['Atlas', 'Harbor', 'Summit', 'Delta']);
   await recoveryJourney('manual', ['A', 'B']);
   await recoveryJourney('automatic', ['A', 'B', 'C', 'D']);
@@ -106,14 +107,26 @@ async function recoveryJourney(mode, labels) {
       if (mode === 'move-manual') {
         fixture.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'pending');
       }
+      if (mode === 'move-no-capture') fixture.fail((cmd, args) => args.entityType === 'candidate' && cmd === 'actionFiles');
       await moveNote(page, 'moved.md');
       await page.waitForFunction(() => document.querySelector('#file-path').textContent === 'moved.md');
       const moved = join(fixture.root, 'moved.md'), original = 'Original evidence for A';
       assert.equal(await readFile(moved, 'utf8'), original);
-      await writeFile(join(fixture.root, 'A.md'), 'Unrelated replacement');
-      if (mode === 'move-manual') {
+      if (mode === 'move-manual' || mode === 'move-no-capture') {
+        await writeFile(join(fixture.root, 'A.md'), original);
         assert.equal((await candidates.query()).actions[0].sources[0].path, 'A.md');
         await page.reload();
+        await organize();
+        await receipt('A', '待恢复');
+        await card('A').locator('.candidate-error').filter({hasText: '重新分析'}).waitFor();
+        await recover('A');
+        await card('A').locator('.candidate-error').filter({hasText: '重新分析'}).waitFor();
+        await actions.open();
+        assert.deepEqual(await actions.history(target.entityId), []);
+        if (mode === 'move-no-capture') {
+          console.log('Missing Candidate capture blocked an identical replacement across reload and manual retry');
+          return;
+        }
         await page.locator('[data-view=notes]').click();
         await page.locator('#items [data-path="moved.md"]').click();
         await showReaderDetails(page);
@@ -123,6 +136,7 @@ async function recoveryJourney(mode, labels) {
         await closeNoteInfo(page);
         assert.equal((await candidates.query()).actions[0].sources[0].path, 'moved.md');
       }
+      await writeFile(join(fixture.root, 'A.md'), 'Unrelated replacement');
       // Keep automatic recovery pending so the manual journey must use the retry control.
       if (mode === 'move-manual') await writeFile(moved, original + ' changed');
       await page.reload();

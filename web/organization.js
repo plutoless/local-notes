@@ -132,7 +132,7 @@ function sameRevisionContent(left, right) {
 const attachedUnfinishedAction = target => target?.entityType === 'action' && target.initiativeId && unfinished(target);
 
 export class CandidateSourceError extends Error {
-  constructor(message, path) { super(message); this.path = path; }
+  constructor(message, path, moved = false) { super(message); this.path = path; this.moved = moved; }
 }
 
 // The Candidate stores the reviewed fragment, while the Action also pins the whole Note.
@@ -160,7 +160,8 @@ export class CandidateDestinationError extends Error {
 }
 
 export class CandidateReview {
-  constructor(adapter, candidates) {
+  constructor(adapter, candidates, moveToken = () => null) {
+    this.moveToken = moveToken;
     this.adapter = adapter; this.candidates = candidates; this.queue = Promise.resolve();
     this.targets = {action: new ActionRepository(adapter), initiative: new InitiativeRepository(adapter), topic: new TopicRepository(adapter)};
   }
@@ -169,7 +170,13 @@ export class CandidateReview {
   async evidence(candidate) {
     if (!candidate.sources.length) throw Error('Missing evidence; analyze again');
     const sources = [];
-    for (const source of candidate.sources) {
+    for (const [i, source] of candidate.sources.entries()) {
+      if (candidate.review?.state === 'pending' && candidate.review.target?.entityType === 'action') {
+        const token = this.moveToken(candidate.workspaceId, source.path);
+        if (token && candidate.review.sourceFingerprints[i].moveToken !== token) {
+          throw new CandidateSourceError('Note moved before source verification. Retry link repair or review and analyze again', source.path, true);
+        }
+      }
       let text;
       try { ({text} = await this.adapter('read', {workspaceId: candidate.workspaceId, path: source.path})); }
       catch { throw new CandidateSourceError('Source unavailable; review and analyze again', source.path); }
@@ -207,6 +214,11 @@ export class CandidateReview {
       if (current.revision !== candidate.revision) throw Error('Candidate changed; review again');
       if (!['confirm', 'ignore', 'later', 'reference', 'attach'].includes(decision)) throw Error('Invalid decision');
       if (!description.trim()) throw Error('A suggestion needs text');
+      // Pin the move observed before reading evidence. A replacement can have identical bytes.
+      const sourceFingerprints = current.sources.map(({path, fingerprint, quote}) => {
+        const moveToken = current.candidateType === 'action' && this.moveToken(current.workspaceId, path);
+        return moveToken ? {path, fingerprint, quote, moveToken} : {path, fingerprint, quote};
+      });
       const sources = decision === 'ignore' ? [] : await this.evidence(current);
       let repo, fields, previous;
       if (decision !== 'ignore') {
@@ -243,7 +255,7 @@ export class CandidateReview {
           sources: fields.sources || [], modifiedAt: new Date().toISOString()});
       }
       const review = {state: 'pending', decision, suggestion: description.trim(), candidateType: current.candidateType,
-        sourceFingerprints: current.sources.map(s => ({path: s.path, fingerprint: s.fingerprint, quote: s.quote})),
+        sourceFingerprints,
         targetFingerprint: fingerprint(JSON.stringify({description: current.description, placement: current.placement})),
         approvedFingerprint: fingerprint(JSON.stringify({description: description.trim(), targetId, decision})), target};
       const saveIntent = () => this.candidates.save({...current, review}, current, null, false,
@@ -329,8 +341,8 @@ export class CandidateReview {
       let records;
       if (selected) records = [selected];
       else {
-        await this.candidates.recover({onRepairError});
-        records = await allRecords(this.candidates);
+        const {visible} = await this.candidates.recover({onRepairError, includeVisible: true});
+        records = visible.sort((a, b) => a.entityId.localeCompare(b.entityId));
       }
       for (const record of records) {
         if (record.review?.state !== 'pending' || record.syncState || failures.has(record.entityId)) continue;
