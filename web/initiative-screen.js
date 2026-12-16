@@ -474,7 +474,15 @@ export class InitiativeScreen {
     }
   }
 
-  decisions() { return Object.fromEntries([...document.querySelectorAll('#initiative-decisions select')].map(select => [select.dataset.action, select.value])); }
+  decisions() {
+    const decisions = {};
+    for (const select of document.querySelectorAll('#initiative-decisions select:enabled')) {
+      if (!select.value) continue;
+      const [kind, target] = select.value.split(':');
+      decisions[select.dataset.action] = {kind, target, revision: select.dataset.revision};
+    }
+    return decisions;
+  }
   ending() {
     const ending = $('#initiative-status').value === 'ended' && this.previous?.status !== 'ended';
     $('#initiative-ending').open = ending;
@@ -535,10 +543,7 @@ export class InitiativeScreen {
         }
         let result;
         if (fields.status === 'ended' && this.previous?.status !== 'ended' && this.previous) {
-          const decisions = {};
-          for (const select of document.querySelectorAll('[data-action]')) {
-            const [kind, target] = select.value.split(':'); decisions[select.dataset.action] = {kind, target};
-          }
+          const decisions = this.decisions();
           // Keep the previous revision as the parent while committing the user's fields.
           if (this.drawerContext) this.drawerContext.refreshWorkspace = true;
           if (this.drawerContext?.actionId) this.drawerContext.refreshAction = this.drawerContext.actionId;
@@ -581,8 +586,17 @@ export class InitiativeScreen {
         this.retry = saved; if (saved) { this.creationUncertain = false; this.previous = saved; this.baseline = JSON.stringify(this.fields()); this.rememberCommit(saved); }
         if (error.revisionSaved && error.record?.entityType === 'action') this.endingCommitted.add(error.record.entityId);
         this.dirty = Boolean(this.retry || this.creationAttempt) || JSON.stringify(this.fields()) !== this.baseline; this.draft();
-        const endingRequired = /Choose how to handle|Actions changed|destination initiative/.test(error.message);
-        if (endingRequired) $('#initiative-ending').open = true;
+        const endingRequired = /Choose how to handle|Actions? changed|destination initiative/.test(error.message);
+        if (endingRequired) {
+          try { await this.details(); }
+          catch (refreshError) {
+            if (owns()) this.receipt.failure(refreshError.message, '行动暂不可用。草稿仍保留，请重试刷新。');
+            return false;
+          }
+          if (!owns()) return false;
+          this.draft();
+          $('#initiative-ending').open = true;
+        }
         for (const input of $('#initiative-decisions').querySelectorAll('select')) {
           if (input.disabled || !this.endingCommitted.has(input.dataset.action)) continue;
           input.disabled = true;

@@ -65,17 +65,17 @@ test('initiative assignments, multiple links, explicit ending and index/restart 
     assert.equal((await allRecords(actions)).length, 1);
     await assert.rejects(endInitiative(initiatives, actions, a, {}), /every unfinished/);
     assert.equal((await allRecords(initiatives)).find(i => i.entityId === a.entityId).status, 'active');
-    await assert.rejects(endInitiative(initiatives, actions, a, {[action.entityId]: {kind: 'move', target: a.entityId}}), /destination/);
-    a = (await endInitiative(initiatives, actions, a, {[action.entityId]: {kind: 'move', target: b.entityId}})).record;
+    await assert.rejects(endInitiative(initiatives, actions, a, {[action.entityId]: {revision: action.revision, kind: 'move', target: a.entityId}}), /destination/);
+    a = (await endInitiative(initiatives, actions, a, {[action.entityId]: {revision: action.revision, kind: 'move', target: b.entityId}})).record;
     action = (await allRecords(actions))[0]; assert.equal(action.initiativeId, b.entityId);
     a = (await initiatives.save({...a, status: 'active'}, a)).record;
     action = (await actions.save({...action, initiativeId: a.entityId}, action)).record;
-    a = (await endInitiative(initiatives, actions, a, {[action.entityId]: {kind: 'independent'}})).record;
+    a = (await endInitiative(initiatives, actions, a, {[action.entityId]: {revision: action.revision, kind: 'independent'}})).record;
     assert.equal((await allRecords(actions))[0].initiativeId, null);
     for (const kind of ['completed', 'canceled']) {
       a = (await initiatives.save({...a, status: 'active'}, a)).record;
       action = (await actions.save({...action, initiativeId: a.entityId, status: 'todo'}, (await allRecords(actions))[0])).record;
-      a = (await endInitiative(initiatives, actions, a, {[action.entityId]: {kind}})).record;
+      a = (await endInitiative(initiatives, actions, a, {[action.entityId]: {revision: action.revision, kind}})).record;
       assert.equal((await allRecords(actions))[0].status, kind);
     }
     await fixture.removeIndex();
@@ -210,7 +210,7 @@ test('ending preserves independently committed actions across a later failure, r
     const ordered = (await allRecords(actions)).filter(item=>item.initiativeId===initiative.entityId);
     const survivor = ordered[0], failing = ordered[1];
     fixture.fail((cmd,args)=>cmd==='actionWrite' && args.path.startsWith(`revisions/${failing.entityId}/`));
-    const choices = {[first.entityId]:{kind:'completed'},[second.entityId]:{kind:'independent'}};
+    const choices = {[first.entityId]:{kind:'completed', revision:first.revision},[second.entityId]:{kind:'independent', revision:second.revision}};
     await assert.rejects(endInitiative(initiatives,actions,initiative,choices), /Not saved/);
     const history = await actions.history(survivor.entityId);
     assert.equal(history.length,2);
@@ -224,5 +224,24 @@ test('ending preserves independently committed actions across a later failure, r
     assert.equal((await allRecords(reopenedInitiatives))[0].status,'ended');
     assert.equal((await reopenedActions.history(survivor.entityId)).length,2,'Retry must not revise an already handled action');
     assert.equal((await allRecords(reopenedInitiatives))[0].progress,'Keep progress');
+  } finally { await fixture.close(); }
+});
+test('ending never applies a reviewed choice to a newer Action revision', async () => {
+  const fixture = await storageFixture();
+  try {
+    const initiatives = new InitiativeRepository(fixture.adapter);
+    const actions = new ActionRepository(fixture.adapter), peer = new ActionRepository(fixture.adapter);
+    await initiatives.open(); await actions.open();
+    const initiative = (await initiatives.save({title: 'Orders', status: 'active', goal: '', progress: ''})).record;
+    const original = (await actions.save({description: 'Obsolete task', initiativeId: initiative.entityId})).record;
+    const cancel = {[original.entityId]: {kind: 'canceled', revision: original.revision}};
+    await peer.open();
+    const updated = (await peer.save({...original, description: 'Process new order', status: 'in-progress'}, original)).record;
+    const result = await endInitiative(initiatives, actions, initiative, cancel).catch(error => error);
+    await peer.open(); await initiatives.open();
+    assert.deepEqual((await allRecords(peer))[0], updated);
+    assert.equal((await peer.history(original.entityId)).length, 2);
+    assert.equal((await allRecords(initiatives))[0].status, 'active');
+    assert.match(result.message, /Actions changed/);
   } finally { await fixture.close(); }
 });

@@ -49,24 +49,27 @@ export function endInitiative(repository, actions, initiative, decisions, fields
 }
 async function finishEnding(repository, actions, initiative, decisions, fields, onActionCommitted, saveInitiative) {
   await actions.serialize(() => actions.recover());
-  // Each action is an independent commit. A retry only needs to handle those still unfinished.
-  for (const action of (await allRecords(actions)).filter(a => a.initiativeId === initiative.entityId && unfinished(a))) {
+  const remaining = () => allRecords(actions, {initiativeId: initiative.entityId}).then(records => records.filter(unfinished));
+  const reviewed = await remaining();
+  for (const action of reviewed) {
     const decision = decisions[action.entityId];
     if (!decision || !['completed', 'canceled', 'independent', 'move'].includes(decision.kind)) throw Error('Choose how to handle every unfinished action');
+    if (decision.revision !== action.revision) throw Error('Actions changed; review unfinished actions again');
     if (decision.kind === 'move') {
       const target = (await allRecords(repository)).find(item => item.entityId === decision.target && item.status !== 'ended' && item.entityId !== initiative.entityId);
       if (!target) throw Error('Choose an active or later destination initiative');
     }
   }
-  for (const action of (await allRecords(actions)).filter(a => a.initiativeId === initiative.entityId && unfinished(a))) {
+  // save rechecks this exact parent inside its queue, including membership and status.
+  for (const action of reviewed) {
     const decision = decisions[action.entityId];
-    if (!decision) throw Error('Actions changed; review unfinished actions again');
     const fields = {...action};
     if (['completed', 'canceled'].includes(decision.kind)) fields.status = decision.kind;
     else fields.initiativeId = decision.kind === 'move' ? decision.target : null;
     const result = await actions.save(fields, action); onActionCommitted(result.record);
   }
-  if ((await allRecords(actions)).some(a => a.initiativeId === initiative.entityId && unfinished(a))) throw Error('Actions changed; review unfinished actions again');
+  await actions.serialize(() => actions.recover());
+  if ((await remaining()).length) throw Error('Actions changed; review unfinished actions again');
   return saveInitiative({...fields, status: 'ended'});
 }
 export function fingerprint(text) {
