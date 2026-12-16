@@ -1,4 +1,6 @@
 import test from 'node:test';
+import {unlink} from 'node:fs/promises';
+import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import {Library} from '../web/library.js';
 import {storageFixture} from './action-adapter.js';
@@ -119,7 +121,25 @@ test('verified Topic drafts require the saved revision to represent the attempte
     const library = new Library(fixture.adapter);
     await library.open();
     const attempt = await library.saveTopic('Alpha');
-    assert.equal(await library.topics.creationCommitted(attempt, {exact: true}), true);
-    await assert.rejects(library.topics.creationCommitted({...attempt, description: 'Beta'}, {exact: true}), /does not match/);
+    assert.equal(await library.topics.creationCommitted(attempt), true);
+    await assert.rejects(library.topics.creationCommitted({...attempt, description: 'Beta'}), /does not match/);
+  } finally { await fixture.close(); }
+});
+
+test('a Topic recovered during save cannot be renamed by an edited New Topic attempt', async () => {
+  const fixture = await storageFixture();
+  try {
+    const library = new Library(fixture.adapter);
+    await library.open();
+    const alpha = await library.saveTopic('Alpha');
+    // The immutable revision can arrive or be repaired after the drawer checks it.
+    await unlink(join(fixture.root, 'LocalNotesData', 'revisions', alpha.entityId, alpha.revision + '.json'));
+    assert.equal(await library.topics.creationCommitted(alpha), false);
+    const beta = await library.saveTopic('Beta', null, alpha);
+    assert.notEqual(beta.entityId, alpha.entityId);
+    const reopened = new Library(fixture.adapter);
+    await reopened.open();
+    assert.deepEqual(reopened.records.find(record => record.entityId === alpha.entityId), alpha);
+    assert.deepEqual(reopened.records.find(record => record.entityId === beta.entityId), beta);
   } finally { await fixture.close(); }
 });

@@ -59,11 +59,6 @@ export class LibraryScreen {
       this.topicSaving = true; submit.disabled = true; this.topicFields.set('topic-name',{disabled:true});
       status.textContent = '正在保存…'; error.replaceChildren();
       try {
-        // A failed verification on open must not turn later input into an implicit rename.
-        if (this.topicAttempt && !this.topicRetry) {
-          const committed = await this.library.topics.creationCommitted(this.topicAttempt, {exact: true});
-          if (committed && input.value.trim() !== this.topicAttempt.description) this.topicAttempt = null;
-        }
         await this.library.saveTopic(input.value, this.editingTopic, this.topicAttempt || this.topicRetry, this.topicNote, rememberAttempt);
         if (this.topicRetry && this.topicAttempt) {
           // Persist the completed repair in case removing the private draft fails.
@@ -101,8 +96,10 @@ export class LibraryScreen {
     let draft;
     try { draft = JSON.parse(localStorage.getItem(key)); } catch { /* Invalid private drafts do not replace saved records. */ }
     if (!topic && draft?.attempt && !draft.retry && typeof draft.name === 'string') {
-      const committed = await this.library.topics.creationCommitted(draft.attempt, {exact: true}).catch(() => false);
-      if (opening !== this.topicOpening || workspace !== this.library.workspaceId || document.querySelector('dialog[open]')) return;
+      const owner = this.topicOwner();
+      const committed = await this.library.topics.creationCommitted(draft.attempt).catch(() => false);
+      if (opening !== this.topicOpening || owner !== this.topicOwner() ||
+          workspace !== this.library.workspaceId || document.querySelector('dialog[open]')) return;
       if (committed) draft = draft.name.trim() === draft.attempt.description ? null : {name: draft.name};
     }
     this.topicDraftKey = key;

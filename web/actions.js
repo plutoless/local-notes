@@ -148,6 +148,7 @@ export class ActionRepository {
     const records = [];
     const incomplete = id => [...damaged].some(path => this.#affectsRecord(path, id));
     if (creationAttempt && incomplete(creationAttempt.entityId)) throw Error('Revision history unavailable; retry after storage recovers');
+    if (creationAttempt) this.#verifyCreationInput(creationAttempt, revisions.get(creationAttempt.entityId)?.get(creationAttempt.revision));
     for (const [id, history] of revisions) {
       const state = revisionState(history);
       if (incomplete(id)) state.incomplete = true;
@@ -280,7 +281,13 @@ export class ActionRepository {
       (path.endsWith('/') && (revisions.startsWith(path) || current.startsWith(path)));
   }
 
-  async creationCommitted(attempt, {exact = false} = {}) {
+  #verifyCreationInput(attempt, record) {
+    if (this.entityType === 'topic' && record && canonicalRecordJSON(record) !== canonicalRecordJSON(attempt)) {
+      throw Error('Saved revision does not match the creation attempt');
+    }
+  }
+
+  async creationCommitted(attempt) {
     if (attempt.workspaceId !== this.workspaceId) throw Error('Workspace changed; reopen the draft');
     const {files, warnings = []} = await this.request('actionFiles', {workspaceId: attempt.workspaceId}, storageReceiptTimeout);
     const path = `revisions/${attempt.entityId}/${attempt.revision}.json`;
@@ -288,9 +295,7 @@ export class ActionRepository {
       const record = this.validate(JSON.parse(files[path]));
       if (record.workspaceId !== attempt.workspaceId || record.entityId !== attempt.entityId ||
           record.revision !== attempt.revision) throw Error('Unexpected record identity');
-      if (exact && canonicalRecordJSON(record) !== canonicalRecordJSON(attempt)) {
-        throw Error('Saved revision does not match the creation attempt');
-      }
+      this.#verifyCreationInput(attempt, record);
       return true;
     }
     if (warnings.some(warning => this.#affectsRecord(warning.path, attempt.entityId))) {
@@ -363,14 +368,15 @@ export class ActionRepository {
       if (!this.ready || workspace !== this.workspaceId || (attempt && attempt.workspaceId !== workspace)) {
         throw Error('Workspace changed; reopen the draft');
       }
-      if (!attempt) {
+      const create = async () => {
         if (this.needsRefresh) await this.recover({timeoutMs: storageReceiptTimeout});
         this.needsRefresh = false;
         const record = this.prepare(fields);
         if (beforeCommit) await beforeCommit(record, null);
         remember(record);
         return this.#writeRecord(record, storageReceiptTimeout);
-      }
+      };
+      if (!attempt) return create();
 
       this.validate(attempt);
       const {current, committed} = await this.recover({creationAttempt: attempt});
@@ -378,6 +384,9 @@ export class ActionRepository {
       const changed = Object.keys(fields).some(key => JSON.stringify(edited[key]) !== JSON.stringify(attempt[key]));
       if (this.conflicts.has(attempt.entityId) || current?.deleted) throw Error('Record changed; reopen it before editing');
       if (!changed && committed) return {record: current, recovered: true};
+      // Recovery can discover a completed Topic after the drawer's initial check.
+      // Only explicit Rename may change that Topic's name.
+      if (committed && this.entityType === 'topic') return create();
       const parent = committed ? attempt.revision : attempt.parents[0];
       if (current?.revision !== parent) throw Error('Record changed; reopen it before editing');
 
