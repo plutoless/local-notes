@@ -162,7 +162,7 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
     if (captured) links[record.entityType][record.entityId] = captured;
     return captured;
   };
-  const pending = [], written = new Set();
+  const confirmations = [], written = new Set();
   for (const repository of repositories) {
     try {
       const options = {readOnly: true, includeVisible: true};
@@ -177,7 +177,7 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
         if (previousToken && pendingAction(record) &&
             record.review.sourceFingerprints.some(s => s.path === from && s.moveToken !== previousToken)) continue;
         if (!capture(record)) continue;
-        if (pendingAction(record)) pending.push(record);
+        if (record.review?.target?.entityType === 'action') confirmations.push(record);
         else if (record.candidateType === 'action' && (!record.review || record.review.decision === 'later')) {
           suggestions[repository.confirmationId(record)] = record.entityId;
         }
@@ -187,12 +187,16 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
       unavailable.push(repository.entityType);
     }
   }
-  // Confirmation can commit after the snapshot and before the Note move.
-  for (const candidate of pending) {
+  // A pending write can race the move. A completed Action can be temporarily
+  // unreadable. In either case repair still requires an existing revision and
+  // an uninterrupted link back to the approved target.
+  for (const candidate of confirmations) {
     const {target} = candidate.review;
     if (written.has(target.entityId)) continue;
-    // Earlier moves may have updated only the pending evidence so far.
-    capture({...target, sources: target.sources.map((source, i) => ({...source, path: candidate.sources[i]?.path}))});
+    if (pendingAction(candidate)) {
+      // Earlier moves may have updated only the pending evidence so far.
+      capture({...target, sources: target.sources.map((source, i) => ({...source, path: candidate.sources[i]?.path}))});
+    } else capture(target);
   }
   return {workspaceId, from, to, links, unavailable, suggestions, token: newUUID(), previousToken, destinationToken,
     guardAfterRepair: Boolean(previousToken || uncertain || unavailable.includes('candidate'))};

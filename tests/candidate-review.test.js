@@ -892,14 +892,7 @@ test('a second fragment sharing the same quote and Note fingerprint is not the c
  assert.deepEqual(saved.sources, [extra, {...written.sources[0], path: intent.to}]);
 });
 
-for (const related of [true, false]) test(`a temporary read warning for ${related ? 'a captured' : 'an unrelated'} Action during repair is scoped to the affected record`, async t => {
- const {f, adapter, candidates, actions, approved, loseReceipt} = await interruptedAction(t);
- await loseReceipt();
- const other = (await actions.save({description: 'Unrelated Action'})).record;
- const intent = await captureNoteMove([actions, candidates], 'reference.md', 'moved.md', candidates.workspaceId);
- await rename(join(f.root, intent.from), join(f.root, intent.to));
- await writeFile(join(f.root, intent.from), text);
- const affected = related ? approved : other;
+function withActionReadWarning(adapter, candidates, affected) {
  const path = `revisions/${affected.entityId}/${affected.revision}.json`;
  let fail = false;
  const replay = new CandidateReview(async (cmd, args) => {
@@ -912,8 +905,20 @@ for (const related of [true, false]) test(`a temporary read warning for ${relate
   }
   return result;
  }, candidates);
+ return {replay, path, inject() { fail = true; }, verify() { assert.equal(fail, false); }};
+}
+
+for (const related of [true, false]) test(`a temporary read warning for ${related ? 'a captured' : 'an unrelated'} Action during repair is scoped to the affected record`, async t => {
+ const {f, adapter, candidates, actions, approved, loseReceipt} = await interruptedAction(t);
+ await loseReceipt();
+ const other = (await actions.save({description: 'Unrelated Action'})).record;
+ const intent = await captureNoteMove([actions, candidates], 'reference.md', 'moved.md', candidates.workspaceId);
+ await rename(join(f.root, intent.from), join(f.root, intent.to));
+ await writeFile(join(f.root, intent.from), text);
+ const affected = related ? approved : other;
+ const {replay, inject, verify} = withActionReadWarning(adapter, candidates, affected);
  await replay.open();
- fail = true;
+ inject();
  const repair = () => moveReferences([replay.targets.action, candidates], intent.from, intent.to, intent.workspaceId, JSON.parse(JSON.stringify(intent)));
  if (related) {
   await assert.rejects(repair(), /history|conflict/);
@@ -921,7 +926,7 @@ for (const related of [true, false]) test(`a temporary read warning for ${relate
   await candidates.open(); await replay.open();
  }
  await repair();
- assert.equal(fail, false);
+ verify();
  await repair();
  await f.removeIndex(); await candidates.open(); await replay.open();
  assert.equal((await replay.recover()).size, 0);
@@ -952,4 +957,44 @@ test('a confirmation queued on a suggestion saved after capture cannot outlive r
  const [saved] = await allRecords(actions);
  assert.equal(saved.sources[0].path, intent.from);
  assert.deepEqual(await actions.history(saved.entityId), [saved]);
+});
+
+for (const mode of ['original', 'edited', 'relinked', 'unrelated', 'missing']) test(`a completed confirmation survives a capture warning (Action ${mode})`, async t => {
+ const {f, adapter, candidates, review, actions, approved} = await interruptedAction(t);
+ assert.equal((await review.recover()).size, 0);
+ let latest = approved;
+ if (mode === 'edited') latest = (await actions.save({...approved, description: 'Later edit'}, approved)).record;
+ if (mode === 'relinked') {
+  const removed = (await actions.save({...approved, sources: []}, approved)).record;
+  latest = (await actions.save({...removed, sources: approved.sources}, removed)).record;
+ }
+ const other = (await actions.save({description: 'Unrelated'})).record;
+ const affected = mode === 'unrelated' ? other : latest;
+ const {replay: temporary, path, inject, verify} = withActionReadWarning(adapter, candidates, affected);
+ inject();
+ const intent = await captureNoteMove([temporary.targets.action, candidates], 'reference.md', 'moved.md', candidates.workspaceId);
+ verify();
+ const history = await actions.history(approved.entityId);
+ if (mode === 'missing') {
+  for (const file of [path, `actions/${approved.entityId}.json`]) {
+   await rename(join(f.root, 'LocalNotesData', file), join(f.root, file.split('/').at(-1)));
+  }
+ }
+ await rename(join(f.root, intent.from), join(f.root, intent.to));
+ await writeFile(join(f.root, intent.from), text);
+ for (let i = 0; i < 2; i++) await moveReferences([actions, candidates], intent.from, intent.to, intent.workspaceId, JSON.parse(JSON.stringify(intent)));
+ await f.removeIndex(); await actions.open(); await candidates.open();
+ const [card] = await allRecords(candidates);
+ assert.equal(card.review.state, 'done');
+ assert.equal(card.sources[0].path, intent.to);
+ assert.deepEqual(await actions.history(other.entityId), [other]);
+ const saved = (await allRecords(actions)).find(row => row.entityId === approved.entityId);
+ if (mode === 'missing') {
+  assert.equal(saved, undefined);
+  assert.deepEqual(await actions.history(approved.entityId), []);
+  return;
+ }
+ assert.equal(saved.sources[0].path, mode === 'relinked' ? intent.from : intent.to);
+ assert.equal(saved.description, latest.description);
+ assert.equal((await actions.history(approved.entityId)).length, history.length + (mode === 'relinked' ? 0 : 1));
 });
