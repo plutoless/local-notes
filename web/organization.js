@@ -1,5 +1,5 @@
 import {ActionRepository, validateAction, newUUID} from './actions.js';
-import {fingerprint, allRecords, InitiativeRepository, unfinished, validateInitiative, withInitiativeActionChange, withNoteLinkChange} from './initiatives.js';
+import {fingerprint, allRecords, InitiativeRepository, unfinished, validateInitiative, withInitiativeActionChange, withNoteLinkChange, pendingAction} from './initiatives.js';
 import {TopicRepository} from './library.js';
 import {safePath} from './core.js';
 export const CANDIDATE_TYPES = ['initiative', 'topic', 'relationship', 'progress', 'action'];
@@ -171,7 +171,7 @@ export class CandidateReview {
     if (!candidate.sources.length) throw Error('Missing evidence; analyze again');
     const sources = [];
     for (const [i, source] of candidate.sources.entries()) {
-      if (candidate.review?.state === 'pending' && candidate.review.target?.entityType === 'action') {
+      if (pendingAction(candidate)) {
         const token = this.moveToken(candidate.workspaceId, source.path);
         if (token && candidate.review.sourceFingerprints[i].moveToken !== token) {
           throw new CandidateSourceError('Note moved before source verification. Retry link repair or review and analyze again', source.path, true);
@@ -184,7 +184,7 @@ export class CandidateReview {
       if (fingerprint(fragment) !== source.fingerprint || !fragment.includes(source.quote)) throw new CandidateSourceError('Source changed or evidence missing; review and analyze again', source.path);
       sources.push({...source, fingerprint: fingerprint(text), role: 'reference'});
     }
-    if (candidate.review?.state === 'pending' && candidate.review.target?.entityType === 'action') {
+    if (pendingAction(candidate)) {
       verifyActionEvidence(candidate, sources);
     }
     return sources;

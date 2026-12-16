@@ -142,7 +142,7 @@ export function withNoteLinkChange(workspaceId, operation) {
   return withRecordChange(`note-links:${workspaceId}`, operation);
 }
 // Persist identities and evidence, without copying Note text into the local repair intent.
-const pendingAction = record => record.review?.state === 'pending' && record.review.target?.entityType === 'action';
+export const pendingAction = record => record.review?.state === 'pending' && record.review.target?.entityType === 'action';
 const linkIdentity = source => fingerprint(JSON.stringify([source.fingerprint, source.quote]));
 export function captureNoteMove(repositories, from, to, workspaceId, moveToken = () => null) {
   return withNoteLinkChange(workspaceId, () => captureReferences(repositories, from, to, workspaceId, moveToken));
@@ -214,8 +214,10 @@ async function repairReferences(repositories, from, to, workspaceId, intent) {
         if (pendingAction(record)) guardAfterRepair = true;
         continue;
       }
-      const sources = record.sources.map(source => {
+      const sources = record.sources.map((source, i) => {
         if (source.path !== from) return source;
+        // A suggestion may have been confirmed against the replacement after capture.
+        if (intent && record.review?.sourceFingerprints[i]?.moveToken === intent.token) return source;
         if (captured) {
           const identity = linkIdentity(source);
           const count = captured.evidence.filter(key => key === identity).length;

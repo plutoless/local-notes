@@ -812,3 +812,30 @@ test('an outstanding move never blocks receipt-only recovery', async t => {
  assert.equal((await replay.recover()).size, 0);
  assert.deepEqual(await actions.history(approved.entityId), [approved]);
 });
+
+for (const interrupted of [true, false]) test(`a suggested card freshly confirmed against an identical replacement stays at that path after ${interrupted ? 'interruption' : 'completion'}`, async t => {
+ const {f, adapter, candidates, actions, pending} = await interruptedAction(t);
+ const suggestion = (await candidates.save({...validateResponse(response('action'), batch)[0], status: 'suggested'})).record;
+ const intent = await captureNoteMove([actions, candidates], 'reference.md', 'moved.md', candidates.workspaceId);
+ await rename(join(f.root, intent.from), join(f.root, intent.to));
+ await writeFile(join(f.root, intent.from), text);
+ const replay = new CandidateReview(adapter, candidates, (_, path) => path === intent.from ? intent.token : null);
+ await replay.open();
+ if (interrupted) {
+  const destination = (await replay.targets.initiative.save({title: 'Destination', status: 'active', goal: '', progress: ''})).record;
+  interruptActionWrite(f);
+  await assert.rejects(replay.decide(suggestion, 'attach', {targetId: destination.entityId, description: 'Approved after move'}), /Not saved/);
+ } else await replay.decide(suggestion, 'confirm');
+ await moveReferences([actions, candidates], intent.from, intent.to, intent.workspaceId, intent);
+ await candidates.open();
+ assert.equal((await replay.recover()).size, 0);
+ await f.removeIndex(); await candidates.open(); await actions.open();
+ for (const card of await allRecords(candidates)) {
+  const path = card.entityId === pending.entityId ? intent.to : intent.from;
+  assert.equal(card.sources[0].path, path);
+  assert.equal(card.review.state, 'done');
+  const history = await actions.history(card.review.target.entityId);
+  assert.equal(history.length, 1);
+  assert.equal(history[0].sources[0].path, path);
+ }
+});

@@ -18,6 +18,7 @@ try {
   await recoveryJourney('move-automatic', ['A']);
   await recoveryJourney('unavailable-store', ['A']);
   await recoveryJourney('move-no-capture', ['A']);
+  await recoveryJourney('move-legacy', ['A', 'B']);
   await recoveryJourney('topics', ['Atlas', 'Harbor', 'Summit', 'Delta']);
   await recoveryJourney('manual', ['A', 'B']);
   await recoveryJourney('automatic', ['A', 'B', 'C', 'D']);
@@ -34,7 +35,8 @@ async function recoveryJourney(mode, labels) {
     const candidates = new CandidateRepository(fixture.adapter, {newId: () => ids.shift()});
     await candidates.open();
     for (const label of labels) {
-      const path = label + '.md', text = 'Original evidence for ' + label;
+      const note = mode === 'move-legacy' ? 'A' : label;
+      const path = note + '.md', text = 'Original evidence for ' + note;
       await writeFile(join(fixture.root, path), text);
       const [batch] = batchesFor([{path, text}]);
       const [fields] = validateResponse(JSON.stringify({candidates: [{type, content: label,
@@ -91,7 +93,7 @@ async function recoveryJourney(mode, labels) {
     }
     if (type === 'topic') return await topicJourney({fixture, page, candidates, organize, card, recover, receipt});
     await organize();
-    for (const label of labels.filter(label => label !== 'D')) {
+    for (const label of labels.filter(label => label !== 'D' && (mode !== 'move-legacy' || label === 'A'))) {
       fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/') && JSON.parse(args.text).entityType === 'action');
       await card(label).getByRole('button', {name: /^确认此建议/}).click();
       await receipt(label, '待恢复');
@@ -104,7 +106,7 @@ async function recoveryJourney(mode, labels) {
       assert.deepEqual(await actions.history(target.entityId), []);
       await card('A').getByRole('button', {name: /^打开来源：A.md/}).click();
       await page.locator('#reading').waitFor();
-      if (mode === 'move-manual') {
+      if (mode === 'move-manual' || mode === 'move-legacy') {
         fixture.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'pending');
       }
       if (mode === 'move-no-capture') fixture.fail((cmd, args) => args.entityType === 'candidate' && cmd === 'actionFiles');
@@ -112,7 +114,13 @@ async function recoveryJourney(mode, labels) {
       await page.waitForFunction(() => document.querySelector('#file-path').textContent === 'moved.md');
       const moved = join(fixture.root, 'moved.md'), original = 'Original evidence for A';
       assert.equal(await readFile(moved, 'utf8'), original);
-      if (mode === 'move-manual' || mode === 'move-no-capture') {
+      let laterAction;
+      if (mode === 'move-legacy') {
+        await page.evaluate(id => localStorage.setItem('pending-note-move:' + id,
+          JSON.stringify({from: 'A.md', to: 'moved.md'})), candidates.workspaceId);
+        laterAction = (await actions.save({description: 'Later Action', sources: target.sources})).record;
+      }
+      if (mode !== 'move-automatic') {
         await writeFile(join(fixture.root, 'A.md'), original);
         assert.equal((await candidates.query()).actions[0].sources[0].path, 'A.md');
         await page.reload();
@@ -123,6 +131,11 @@ async function recoveryJourney(mode, labels) {
         await card('A').locator('.candidate-error').filter({hasText: '重新分析'}).waitFor();
         await actions.open();
         assert.deepEqual(await actions.history(target.entityId), []);
+        if (mode === 'move-legacy') {
+          fixture.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).entityType === 'action');
+          await card('B').getByRole('button', {name: /^确认此建议/}).click();
+          await receipt('B', '待恢复');
+        }
         if (mode === 'move-no-capture') {
           console.log('Missing Candidate capture blocked an identical replacement across reload and manual retry');
           return;
@@ -134,6 +147,22 @@ async function recoveryJourney(mode, labels) {
         await page.locator('#repair-links').click();
         await page.waitForFunction(() => document.querySelector('#repair-links').hidden);
         await closeNoteInfo(page);
+        if (mode === 'move-legacy') {
+          await page.locator('#notice').filter({hasText: '重新分析'}).waitFor();
+          await page.reload();
+          await organize();
+          await card('A').locator('.candidate-error').filter({hasText: '重新分析'}).waitFor();
+          await actions.open();
+          await receipt('B', '已保存');
+          assert.deepEqual(await actions.history(laterAction.entityId), [laterAction]);
+          const fresh = (await actions.query()).actions.filter(row => row.entityId !== laterAction.entityId);
+          assert.equal(fresh.length, 1);
+          assert.equal(fresh[0].sources[0].path, 'A.md');
+          assert.deepEqual(await actions.history(target.entityId), []);
+          assert.equal((await candidates.query()).actions[0].sources[0].path, 'A.md');
+          console.log('Legacy path-only repair retained the replacement Action and kept the older card pending after reload');
+          return;
+        }
         assert.equal((await candidates.query()).actions[0].sources[0].path, 'moved.md');
       }
       await writeFile(join(fixture.root, 'A.md'), 'Unrelated replacement');
