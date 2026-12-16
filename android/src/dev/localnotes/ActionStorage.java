@@ -121,7 +121,8 @@ final class ActionStorage {
     // A peer can commit a revision before updating the current file or index.
     private boolean reviewedHead(String id, String expected, String workspaceId) {
         try {
-            if (!new JSONObject(read("actions/" + id + ".json")).getString("revision").equals(expected)) return false;
+            JSONObject current = new JSONObject(read("actions/" + id + ".json"));
+            if (!current.getString("revision").equals(expected)) return false;
             String directory = "revisions/" + id;
             JSONObject files = new JSONObject();
             known = new JSONObject();
@@ -144,6 +145,7 @@ final class ActionStorage {
                 JSONArray ancestors = record.getJSONArray("parents");
                 for (int i = 0; i < ancestors.length(); i++) children.merge(ancestors.getString(i), 1, Integer::sum);
             }
+            if (!current.toString().equals(String.valueOf(records.get(expected)))) return false;
             // Removing the reviewed tip must consume all history, including merge parents.
             Deque<String> tips = new ArrayDeque<>();
             for (String revision : records.keySet()) if (!children.containsKey(revision)) tips.add(revision);

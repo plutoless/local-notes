@@ -310,18 +310,19 @@ test('a peer commit at the immutable write boundary supersedes an ending choice'
     } finally { await connection.close(); await fixture.close(); }
   });
 });
+function guardedWrite(original, record) {
+  return {workspaceId: original.workspaceId, entityType: 'action', expectedRevision: original.revision,
+    path: `revisions/${record.entityId}/${record.revision}.json`, text: JSON.stringify(record)};
+}
+
 test('two guarded local revision writes have one winner and an exact retry is idempotent', async () => {
   const fixture = await storageFixture(), peer = fixture.connect();
   try {
     const actions = new ActionRepository(fixture.adapter);
     await actions.open();
     const original = (await actions.save({description: 'Reviewed'})).record;
-    const request = status => {
-      const record = actions.prepare({...original, status}, original);
-      return {workspaceId: record.workspaceId, entityType: 'action', expectedRevision: original.revision,
-        path: `revisions/${record.entityId}/${record.revision}.json`, text: JSON.stringify(record)};
-    };
-    const writes = [request('completed'), request('canceled')];
+    const writes = ['completed', 'canceled'].map(status =>
+      guardedWrite(original, actions.prepare({...original, status}, original)));
     const outcomes = await Promise.all([fixture.adapter('actionWrite', writes[0]), peer.adapter('actionWrite', writes[1])]);
     assert.equal(outcomes.filter(result => result.stale).length, 1);
     const winner = writes[outcomes.findIndex(result => !result.stale)];
@@ -341,8 +342,7 @@ test('unreadable revision history cannot authorize an ending write', async () =>
     const next = actions.prepare({...original, status: 'completed'}, original);
     const directory = `revisions/${original.entityId}`;
     await writeFile(join(fixture.root, 'LocalNotesData', directory, 'unreadable.json'), '{');
-    const result = await fixture.adapter('actionWrite', {workspaceId: original.workspaceId, entityType: 'action',
-      path: `${directory}/${next.revision}.json`, text: JSON.stringify(next), expectedRevision: original.revision});
+    const result = await fixture.adapter('actionWrite', guardedWrite(original, next));
     assert.equal(result.stale, true);
     assert.deepEqual(await actions.history(original.entityId), [original]);
   } finally { await fixture.close(); }
@@ -356,8 +356,7 @@ test('guarded ending accepts identical revision copies but rejects incompatible 
     const directory = `revisions/${original.entityId}`;
     const copy = join(fixture.root, 'LocalNotesData', directory, 'peer-copy.json');
     const next = actions.prepare({...original, status: 'completed'}, original);
-    const request = {workspaceId: original.workspaceId, entityType: 'action', expectedRevision: original.revision,
-      path: `${directory}/${next.revision}.json`, text: JSON.stringify(next)};
+    const request = guardedWrite(original, next);
     await writeFile(copy, JSON.stringify({...original, description: 'Incompatible work'}));
     assert.equal((await fixture.adapter('actionWrite', request)).stale, true);
     await writeFile(copy, JSON.stringify(original));
@@ -366,13 +365,14 @@ test('guarded ending accepts identical revision copies but rejects incompatible 
     assert.deepEqual(await allRecords(actions), [next]);
   } finally { await fixture.close(); }
 });
-test('an unresolved Action can belong to an Initiative even if its placeholder is independent', async () => {
+test('current conflict tips determine Initiative membership when the placeholder has an old assignment', async () => {
   const fixture = await storageFixture();
   try {
     const actions = new ActionRepository(fixture.adapter), initiatives = new InitiativeRepository(fixture.adapter);
     await actions.open(); await initiatives.open();
     const initiative = (await initiatives.save({title: 'Orders', goal: '', progress: '', status: 'active'})).record;
-    const base = actions.prepare({description: 'Independent'});
+    const old = (await initiatives.save({title: 'Previous', goal: '', progress: '', status: 'active'})).record;
+    const base = actions.prepare({description: 'Moved away', initiativeId: old.entityId});
     base.revision = '00000000-0000-4000-8000-000000000000';
     const branches = ['First', 'Second'].map(description =>
       actions.prepare({description, initiativeId: initiative.entityId}, base));
@@ -380,7 +380,9 @@ test('an unresolved Action can belong to an Initiative even if its placeholder i
       workspaceId: record.workspaceId, path: `revisions/${record.entityId}/${record.revision}.json`, text: JSON.stringify(record)
     });
     await assert.rejects(endInitiative(initiatives, actions, initiative, {}), /conflict/);
-    assert.equal((await allRecords(initiatives))[0].status, 'active');
+    assert.equal((await initiatives.query({entityId: initiative.entityId})).actions[0].status, 'active');
+    await endInitiative(initiatives, actions, old, {});
+    assert.equal((await initiatives.query({entityId: old.entityId})).actions[0].status, 'ended');
     assert.equal((await actions.history(base.entityId)).length, 3);
   } finally { await fixture.close(); }
 });
@@ -396,8 +398,44 @@ test('a new cycle beside the reviewed revision blocks a guarded write', async ()
     a.parents = [b.revision];
     for (const record of [a, b]) await fixture.adapter('actionWrite', request(record));
     const next = actions.prepare({...base, status: 'canceled'}, base);
-    const result = await fixture.adapter('actionWrite', {...request(next), expectedRevision: base.revision});
+    const result = await fixture.adapter('actionWrite', guardedWrite(base, next));
     assert.equal(result.stale, true);
     assert.equal((await actions.history(base.entityId)).length, 3);
+  } finally { await fixture.close(); }
+});
+test('the current file must agree with the reviewed immutable revision', async () => {
+  const fixture = await storageFixture();
+  try {
+    const actions = new ActionRepository(fixture.adapter);
+    await actions.open();
+    const original = (await actions.save({description: 'Reviewed'})).record;
+    const next = actions.prepare({...original, status: 'canceled'}, original);
+    const path = join(fixture.root, 'LocalNotesData', 'actions', original.entityId + '.json');
+    const edited = {...original, description: 'Contradictory edit'};
+    await writeFile(path, JSON.stringify(edited));
+    assert.equal((await fixture.adapter('actionWrite', guardedWrite(original, next))).stale, true);
+    assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), edited);
+    assert.deepEqual(await actions.history(original.entityId), [original]);
+  } finally { await fixture.close(); }
+});
+test('a rejected write still requests review if its follow-up recovery fails', async () => {
+  const fixture = await storageFixture();
+  try {
+    const initiatives = new InitiativeRepository(fixture.adapter);
+    await initiatives.open();
+    const initiative = (await initiatives.save({title: 'Order', goal: '', progress: '', status: 'active'})).record;
+    const actions = new ActionRepository(async (cmd, args) => {
+      if (cmd === 'actionWrite' && args.expectedRevision) {
+        fixture.fail(command => command === 'actionFiles');
+        return {stale: true};
+      }
+      return fixture.adapter(cmd, args);
+    });
+    await actions.open();
+    const task = (await actions.save({description: 'Keep', initiativeId: initiative.entityId})).record;
+    const choices = {[task.entityId]: {kind: 'canceled', revision: task.revision}};
+    await assert.rejects(endInitiative(initiatives, actions, initiative, choices), error => error.actionId === task.entityId);
+    assert.deepEqual(await actions.history(task.entityId), [task]);
+    assert.equal((await allRecords(initiatives))[0].status, 'active');
   } finally { await fixture.close(); }
 });

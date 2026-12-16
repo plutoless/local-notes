@@ -66,7 +66,8 @@ async function finishEnding(repository, actions, initiative, decisions, fields, 
         throw new EndingConflictError(id);
       }
     }
-    return (await allRecords(actions, {initiativeId: initiative.entityId})).filter(unfinished);
+    return (await allRecords(actions, {initiativeId: initiative.entityId}))
+      .filter(action => !actions.conflicts.has(action.entityId) && unfinished(action));
   }
   const reviewed = await remaining();
   for (const action of reviewed) {
@@ -86,8 +87,11 @@ async function finishEnding(repository, actions, initiative, decisions, fields, 
     else fields.initiativeId = decision.kind === 'move' ? decision.target : null;
     const result = await actions.saveReviewed(fields, action);
     if (!result) {
+      const changed = new EndingReviewError(undefined, action.entityId);
+      try { await actions.serialize(() => actions.recover()); }
+      catch (cause) { changed.cause = cause; throw changed; }
       if (actions.conflicts.has(action.entityId)) throw new EndingConflictError(action.entityId);
-      throw new EndingReviewError(undefined, action.entityId);
+      throw changed;
     }
     onActionCommitted(result.record);
   }

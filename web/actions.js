@@ -405,10 +405,7 @@ export class ActionRepository {
       const revision = {path: `revisions/${record.entityId}/${record.revision}.json`, text: JSON.stringify(record)};
       if (recoveryOptions?.guardRevision) revision.expectedRevision = record.parents[0];
       const result = await this.request('actionWrite', revision, acknowledgementTimeout);
-      if (result?.stale) {
-        await this.recover();
-        throw new RecordChangedError();
-      }
+      if (result?.stale) throw new RecordChangedError();
       revisionSaved = true;
       this.heads.set(record.entityId, record.revision);
       await this.request('actionWrite', {path: `${this.collection}/${record.entityId}.json`, text: JSON.stringify(record)}, acknowledgementTimeout);

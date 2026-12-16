@@ -597,8 +597,10 @@ export class InitiativeScreen {
             if (affected) affected.value = '';
             this.draft();
           }
-          try { await this.details(); }
-          catch (refreshError) {
+          try {
+            if (error.cause) throw error.cause;
+            await this.details();
+          } catch (refreshError) {
             if (owns()) this.receipt.failure(refreshError.message, '行动暂不可用。草稿仍保留，请重试刷新。');
             return false;
           }

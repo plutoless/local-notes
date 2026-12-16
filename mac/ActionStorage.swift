@@ -63,6 +63,7 @@ final class ActionStorage {
             parents[revision] = ancestors
             for parent in ancestors { children[parent, default: 0] += 1 }
         }
+        guard records[expected]?.isEqual(to: action) == true else { return false }
         // Remove leaves from the reviewed tip. A cycle, another tip or a
         // missing parent prevents the traversal from consuming the whole graph.
         var tips = parents.keys.filter { children[$0] == nil }
