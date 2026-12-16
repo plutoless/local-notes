@@ -1,4 +1,6 @@
 import test from 'node:test';
+import {unlink} from 'node:fs/promises';
+import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import {Library} from '../web/library.js';
 import {storageFixture} from './action-adapter.js';
@@ -110,5 +112,53 @@ test('a deliberate creation after discarding a lost receipt still rejects the co
     assert.deepEqual((await library.topics.query()).actions, []);
     await assert.rejects(library.saveTopic(' Existing title '), /同名主题/);
     assert.deepEqual((await library.topics.query()).actions, [committed]);
+  } finally { await fixture.close(); }
+});
+
+test('verified Topic drafts require the saved revision to represent the attempted input', async () => {
+  const fixture = await storageFixture();
+  try {
+    const library = new Library(fixture.adapter);
+    await library.open();
+    const attempt = await library.saveTopic('Alpha');
+    assert.equal(await library.topics.creationCommitted(attempt), true);
+    await assert.rejects(library.topics.creationCommitted({...attempt, description: 'Beta'}), /does not match/);
+  } finally { await fixture.close(); }
+});
+
+test('a Topic recovered during save cannot be renamed by an edited New Topic attempt', async () => {
+  const fixture = await storageFixture();
+  try {
+    const library = new Library(fixture.adapter);
+    await library.open();
+    const alpha = await library.saveTopic('Alpha');
+    // The immutable revision can arrive or be repaired after the drawer checks it.
+    await unlink(join(fixture.root, 'LocalNotesData', 'revisions', alpha.entityId, alpha.revision + '.json'));
+    assert.equal(await library.topics.creationCommitted(alpha), false);
+    const beta = await library.saveTopic('Beta', null, alpha);
+    assert.notEqual(beta.entityId, alpha.entityId);
+    const reopened = new Library(fixture.adapter);
+    await reopened.open();
+    assert.deepEqual(reopened.records.find(record => record.entityId === alpha.entityId), alpha);
+    assert.deepEqual(reopened.records.find(record => record.entityId === beta.entityId), beta);
+  } finally { await fixture.close(); }
+});
+
+test('a pre-upgrade New Topic draft based on Alpha keeps Beta without overwriting Alpha', async () => {
+  const fixture = await storageFixture();
+  try {
+    const library = new Library(fixture.adapter);
+    await library.open();
+    const alpha = await library.saveTopic('Alpha');
+    // Older drawers could remember an edited child of Alpha before the Beta write failed.
+    const attempt = library.topics.prepare({description: 'Beta'}, alpha);
+    assert.equal(await library.topics.creationCommitted(attempt), false);
+    const beta = await library.saveTopic('Beta', null, attempt);
+    assert.notEqual(beta.entityId, alpha.entityId);
+    assert.deepEqual(beta.parents, []);
+    const reopened = new Library(fixture.adapter);
+    await reopened.open();
+    assert.deepEqual(await reopened.topics.history(alpha.entityId), [alpha]);
+    assert.deepEqual(await reopened.topics.history(beta.entityId), [beta]);
   } finally { await fixture.close(); }
 });

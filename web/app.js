@@ -53,6 +53,7 @@ const globalSearch = new SearchScreen({
 const search = $('#search');
 
 const libraryScreen = new LibraryScreen(openNote, notice, () => ['notes', 'favorites'].includes(view), workspaceId => view === 'favorites' ? [...favoritesFor(workspaceId).paths()] : undefined);
+libraryScreen.topicOwner = () => choosingWorkspace ? null : `${workspaceGeneration}:${pageGeneration}:${noteLoadRequest}:${visibleNote() ? current : ''}`;
 const actions = new ActionScreen(notice);
 actions.owner = () => `${workspaceGeneration}:${pageGeneration}:${view}`;
 const initiatives = new InitiativeScreen(actions, notice, path => openLinkedNote(path), openCapture,

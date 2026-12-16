@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {isSavedCapture, recoverTaskDraft} from '../web/task-drafts.js';
+import {isSavedCapture, recoverTaskDraft, recoverTopicCreationDraft} from '../web/task-drafts.js';
 
 function storage(values) {
   const data = {...values};
@@ -53,4 +53,22 @@ test('Quick Capture recognizes only verified Markdown at the draft target', asyn
   assert.equal(await isSavedCapture({...draft, 'capture-path': 'Other/receipt.md'}, readNote), false);
   assert.equal(await isSavedCapture({...draft, 'capture-path': 'Missing/receipt.md'}, readNote), false);
   assert.equal(await isSavedCapture({...draft, 'capture-body': undefined}, readNote), false);
+});
+
+test('New Topic releases a verified identity and keeps only newer input', async () => {
+  const saved = {name: '  Alpha  ', attempt: {description: 'Alpha'}};
+  const verified = async () => true;
+  assert.equal(await recoverTopicCreationDraft(saved, verified), null);
+  assert.deepEqual(await recoverTopicCreationDraft({...saved, name: ' Beta '}, verified), {name: ' Beta '});
+});
+
+test('New Topic preserves unverifiable attempts and pending repairs across draft formats', async () => {
+  const attempt = {description: 'Alpha'};
+  const draft = {name: 'Alpha', attempt};
+  const unavailable = async () => { throw Error('Unreadable revision'); };
+  assert.deepEqual(await recoverTopicCreationDraft(draft, unavailable), draft);
+  assert.deepEqual(await recoverTopicCreationDraft(draft, async () => false), draft);
+  const pending = {...draft, retry: attempt};
+  assert.deepEqual(await recoverTopicCreationDraft(pending, async () => true), pending);
+  assert.deepEqual(await recoverTopicCreationDraft({name: 'Alpha', retry: attempt}, async () => true), pending);
 });

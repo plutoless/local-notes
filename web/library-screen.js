@@ -2,6 +2,7 @@ import {libraryView, libraryPage, shellUpdate, noteFieldsView, classificationVie
 import {requestTaskLeave, feedback, directoryLabel, drawer, errorFeedback} from './presentation.js';
 import {Library, archivedPath} from './library.js';
 import {native} from './bridge.js';
+import {recoverTopicCreationDraft} from './task-drafts.js';
 const $ = selector => document.querySelector(selector);
 class TopicDraftStorageError extends Error {}
 
@@ -60,6 +61,11 @@ export class LibraryScreen {
       status.textContent = '正在保存…'; error.replaceChildren();
       try {
         await this.library.saveTopic(input.value, this.editingTopic, this.topicAttempt || this.topicRetry, this.topicNote, rememberAttempt);
+        if (this.topicRetry && this.topicAttempt) {
+          // Persist the completed repair in case removing the private draft fails.
+          this.topicRetry = null;
+          rememberDraft();
+        }
         const restored = await this.closeTopic(true); if (restored) this.notice('主题已保存到本地。', true); return true;
       } catch (failure) {
         if (failure.revisionSaved) {
@@ -83,13 +89,23 @@ export class LibraryScreen {
     this.topicInput = input; this.topicSubmit = submit; this.topicStatus = status; this.topicError = error;
   }
   get topicDirty() { return this.topicDrawer.panel.open && (Boolean(this.topicRetry || this.topicAttempt) || this.topicInput.value !== (this.editingTopic?.description || '')); }
-  editTopic(topic, note = null, origin = document.activeElement) {
+  async editTopic(topic, note = null, origin = document.activeElement) {
     if (this.topicDrawer.panel.open) { this.leaveTopic(); return; }
-    this.topicBrowseScroll = $('.collection').scrollTop;
-    this.topicNote = note; this.editingTopic = topic; this.topicRetry = null; this.topicFields.set('topic-name',{disabled:false});
-    this.topicDraftKey = `topic-draft:${this.library.workspaceId}:${topic?.entityId || (note ? 'note:' + note.path : 'new')}`;
+    const owner = this.topicOwner();
+    if (!owner) return;
+    const opening = this.topicOpening = {};
+    const workspace = this.library.workspaceId;
+    const key = `topic-draft:${workspace}:${topic?.entityId || (note ? 'note:' + note.path : 'new')}`;
     let draft;
-    try { draft = JSON.parse(localStorage.getItem(this.topicDraftKey)); } catch { /* Invalid private drafts do not replace saved records. */ }
+    try { draft = JSON.parse(localStorage.getItem(key)); } catch { /* Invalid private drafts do not replace saved records. */ }
+    if (!topic && (draft?.attempt || draft?.retry)) {
+      draft = await recoverTopicCreationDraft(draft, attempt => this.library.topics.creationCommitted(attempt));
+      if (opening !== this.topicOpening || owner !== this.topicOwner() ||
+          workspace !== this.library.workspaceId || document.querySelector('dialog[open]')) return;
+    }
+    this.topicDraftKey = key;
+    this.topicBrowseScroll = $('.collection').scrollTop;
+    this.topicNote = note; this.editingTopic = topic;
     this.topicFields.set('topic-name',{value:draft?.name ?? topic?.description ?? ''});
     this.topicAttempt = draft?.attempt || null;
     this.topicRetry = draft?.retry || null; this.topicFields.set('topic-name',{disabled:Boolean(this.topicRetry)});
@@ -186,7 +202,7 @@ export class LibraryScreen {
     if (context) Object.assign(this, context);
   }
   resetCollections() { this.collectionContexts = new CollectionContexts(); this.switchCollection('notes'); }
-  release() { this.sequence++; this.ui.release(); }
+  release() { this.topicOpening = null; this.sequence++; this.ui.release(); }
   captureContext() {
     return {order: this.order, archives: this.archives, offset: this.offset, directory: this.directory, topic: this.topic, search: this.search, selectedPath: this.selectedPath, browseListScroll: $('#items').getClientRects().length ? $('#items').scrollTop : this.browseListScroll || 0, browseScroll: $('.collection').getClientRects().length ? $('.collection').scrollTop : this.browseScroll || 0};
   }

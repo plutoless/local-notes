@@ -163,6 +163,15 @@ try {
     await page.locator('#choose').evaluate(n=>n.click());
     await page.waitForFunction(()=>document.querySelector('#library-topic').options.length===2);
     await open(); assert.equal(await page.locator('#topic-name').inputValue(),''); await page.locator('#topic-cancel').click();
+    const cleanupWorkspace = await storageFixture();
+    try {
+      activeFixture = cleanupWorkspace;
+      await failTopicDraftRemoval(page, cleanupWorkspace);
+      await verifyCompletedCreation(page, cleanupWorkspace);
+      await verifyPendingClassification(page, cleanupWorkspace);
+      await verifyWorkspaceSwitch(page, cleanupWorkspace);
+    } finally { await cleanupWorkspace.close(); }
+    activeFixture = alternateFixture;
     await verifyInterruptedCreation(page, alternateFixture, fixture);
     const quotaWorkspace = await storageFixture();
     try {
@@ -183,23 +192,28 @@ async function reopenLibrary(page) {
   await page.waitForFunction(() => !document.querySelector('#library-progress').textContent);
 }
 
+async function indexedTopics(workspace) {
+  const {workspaceId} = await workspace.adapter('workspace');
+  return (await workspace.adapter('actionQuery', {workspaceId, entityType: 'topic'})).actions;
+}
+
+async function openNoteInfo(page, path) {
+  await page.locator(`#items [data-path="${path}"]`).click();
+  await showReaderDetails(page);
+  await page.locator('#note-info-open').click();
+}
+
+async function classify(page, path, topic) {
+  await openNoteInfo(page, path);
+  await page.getByRole('checkbox', {name: topic, exact: true}).check();
+  await closeNoteInfo(page);
+  await page.locator('#back').click();
+}
+
 async function verifyInterruptedCreation(page, workspace, otherWorkspace) {
   const name = page.locator('#topic-name');
   const submit = page.locator('#topic-drawer button[type=submit]');
   const filter = page.locator('#library-topic');
-  const indexedTopics = async () => {
-    const {workspaceId} = await workspace.adapter('workspace');
-    return (await workspace.adapter('actionQuery', {workspaceId, entityType: 'topic'})).actions;
-  };
-  async function classify(path, topic) {
-    await page.locator(`#items [data-path="${path}"]`).click();
-    await showReaderDetails(page);
-    await page.locator('#note-info-open').click();
-    await page.getByRole('checkbox', {name: topic, exact: true}).check();
-    await closeNoteInfo(page);
-    await page.locator('#back').click();
-  }
-
   await writeFile(join(workspace.root, 'other.md'), '# Previously classified note');
   await reopenLibrary(page);
   await page.locator('#library-create-topic').click();
@@ -209,7 +223,7 @@ async function verifyInterruptedCreation(page, workspace, otherWorkspace) {
   await page.getByRole('button', {name: '重试保存'}).waitFor();
   assert.equal(await name.inputValue(), 'Initial name');
   assert.equal(await name.isEditable(), true);
-  assert.deepEqual(await indexedTopics(), []);
+  assert.deepEqual(await indexedTopics(workspace), []);
   const allRevisions = () => readdir(join(workspace.root, 'LocalNotesData', 'revisions'), {recursive: true});
   assert.equal((await allRevisions()).filter(path => path.endsWith('.json')).length, 0);
 
@@ -222,12 +236,13 @@ async function verifyInterruptedCreation(page, workspace, otherWorkspace) {
   activeFixture = workspace;
   await reopenLibrary(page);
   await page.locator('#library-create-topic').click();
+  await name.waitFor();
   assert.equal(await name.inputValue(), 'Initial name');
   await name.fill('Existing Topic');
   await submit.click();
   await page.locator('#topic-drawer').waitFor({state: 'hidden'});
-  await classify('other.md', 'Existing Topic');
-  const [existing] = await indexedTopics();
+  await classify(page, 'other.md', 'Existing Topic');
+  const [existing] = await indexedTopics(workspace);
   assert.deepEqual(existing.sources.map(source => source.path), ['other.md']);
 
   await page.locator('#library-create-topic').click();
@@ -239,7 +254,7 @@ async function verifyInterruptedCreation(page, workspace, otherWorkspace) {
   const data = join(workspace.root, 'LocalNotesData');
   const first = join(data, 'revisions', entityId, revision + '.json');
   assert.deepEqual(JSON.parse(await readFile(first, 'utf8')), interrupted);
-  assert.deepEqual(await indexedTopics(), [existing]);
+  assert.deepEqual(await indexedTopics(workspace), [existing]);
   // Its identity is already durable: receipt recovery still works at draft quota.
   await rejectAttemptDrafts(page);
   await submit.click();
@@ -258,14 +273,15 @@ async function verifyInterruptedCreation(page, workspace, otherWorkspace) {
   await page.getByRole('alert').filter({hasText: '同名主题'}).waitFor();
   await page.locator('#topic-cancel').click();
   await page.getByRole('button', {name: '放弃更改并离开'}).click();
-  await classify('reference.md', 'Recovered Topic');
+  await classify(page, 'reference.md', 'Recovered Topic');
   await reopenLibrary(page);
   for (const [id, path] of [[entityId, 'reference.md'], [existing.entityId, 'other.md']]) {
     await filter.selectOption(id);
+    await page.waitForFunction(() => document.querySelectorAll('#items [data-path]').length === 1);
     await page.locator(`#items [data-path="${path}"]`).waitFor();
     assert.deepEqual(await page.locator('#items [data-path]').evaluateAll(rows => rows.map(row => row.dataset.path)), [path]);
   }
-  const records = await indexedTopics();
+  const records = await indexedTopics(workspace);
   assert.equal(records.length, 2);
   assert.deepEqual(records.find(record => record.entityId === existing.entityId), existing);
   assert.deepEqual(records.find(record => record.entityId === entityId).sources.map(source => source.path), ['reference.md']);
@@ -312,4 +328,209 @@ async function verifyPrivateStorageRetry(page, workspace) {
   assert.equal((await readdir(join(revisions, id))).length, 1);
   assert.equal(await page.locator('#library-topic').getByRole('option', {name: 'Private storage retry'}).getAttribute('value'), id);
   console.log('PASS private storage refused two attempts: zero revisions; after storage returned: one revision and option', id);
+}
+
+async function failTopicDraftRemoval(page, workspace) {
+  const {workspaceId} = await workspace.adapter('workspace');
+  await page.addInitScript(draftKeys => {
+    const remove = Storage.prototype.removeItem;
+    Storage.prototype.removeItem = function(key) {
+      if (draftKeys.includes(key)) throw new DOMException('Draft removal failed', 'SecurityError');
+      return remove.call(this, key);
+    };
+  }, [`topic-draft:${workspaceId}:new`, `topic-draft:${workspaceId}:note:reference.md`]);
+}
+
+async function verifyCompletedCreation(page, workspace) {
+  const {workspaceId} = await workspace.adapter('workspace');
+  const name = page.locator('#topic-name');
+  const submit = page.locator('#topic-drawer button[type=submit]');
+  const create = page.locator('#library-create-topic');
+  const filter = page.locator('#library-topic');
+  async function openNew(expected) {
+    await create.click();
+    await name.waitFor();
+    assert.equal(await name.inputValue(), expected);
+  }
+  async function save(title) {
+    await name.fill(title);
+    await submit.click();
+    await page.locator('#topic-drawer').waitFor({state: 'hidden'});
+  }
+
+  await reopenLibrary(page);
+  await openNew('');
+  await save('Alpha');
+  const [created] = await indexedTopics(workspace);
+  assert.equal(created.description, 'Alpha');
+  await reopenLibrary(page);
+  await openNew('');
+  await page.screenshot({path: join(evidence, 'after-cleanup-failure.png')});
+  assert.equal(await submit.textContent(), '创建');
+  await page.locator('#topic-cancel').click();
+  await classify(page, 'reference.md', 'Alpha');
+  const [alpha] = await indexedTopics(workspace);
+  assert.equal(alpha.entityId, created.entityId);
+  assert.deepEqual(alpha.sources.map(source => source.path), ['reference.md']);
+
+  // The creation revision remains proof of success after a classification changes the head.
+  await reopenLibrary(page);
+  await openNew('');
+  await save('Beta');
+  await reopenLibrary(page);
+  const saved = await indexedTopics(workspace);
+  assert.equal(saved.length, 2);
+  assert.deepEqual(saved.find(topic => topic.entityId === alpha.entityId), alpha);
+  const beta = saved.find(topic => topic.description === 'Beta');
+  assert.notEqual(beta.entityId, alpha.entityId);
+  assert.deepEqual(beta.sources, []);
+  const data = join(workspace.root, 'LocalNotesData');
+  const current = async id => JSON.parse(await readFile(join(data, 'topics', id + '.json'), 'utf8'));
+  assert.deepEqual(await current(alpha.entityId), alpha);
+  assert.deepEqual(await current(beta.entityId), beta);
+  await openNew('');
+  await page.locator('#topic-cancel').click();
+  await filter.selectOption(alpha.entityId);
+  await page.locator('#items [data-path="reference.md"]').waitFor();
+  await page.locator('#library-rename-topic').click();
+  assert.equal(await name.inputValue(), 'Alpha');
+  await save('Renamed Alpha');
+  await reopenLibrary(page);
+  const renamed = await current(alpha.entityId);
+  assert.equal(renamed.description, 'Renamed Alpha');
+  assert.deepEqual(renamed.sources, alpha.sources);
+  assert.deepEqual(await current(beta.entityId), beta);
+  console.log('PASS cleanup and explicit rename', {workspaceId, alpha: alpha.entityId, beta: beta.entityId, sources: renamed.sources});
+
+  const failVerification = () => workspace.fail((cmd, args) => cmd === 'actionFiles' && args.entityType === 'topic');
+  // A transient verification failure keeps the attempted input. Later edits must survive another restart.
+  failVerification();
+  await openNew('Beta');
+  await name.fill('Gamma');
+  await reopenLibrary(page);
+  await openNew('Gamma');
+  await submit.click();
+  await page.locator('#topic-drawer').waitFor({state: 'hidden'});
+  await reopenLibrary(page);
+  assert.deepEqual(await current(beta.entityId), beta);
+  assert.deepEqual((await indexedTopics(workspace)).map(topic => topic.description).sort(), ['Beta', 'Gamma', 'Renamed Alpha']);
+  console.log('PASS newer input survived a failed read and restart without renaming Beta');
+
+  // Saving a different name immediately after an uncertain read needs the same protection.
+  failVerification();
+  await openNew('Gamma');
+  await name.fill('Delta');
+  failVerification();
+  await submit.click();
+  await page.locator('#topic-error[data-state=failed]').waitFor();
+  assert.equal(await name.inputValue(), 'Delta');
+  await save('Delta');
+  await reopenLibrary(page);
+  const final = await indexedTopics(workspace);
+  assert.deepEqual(final.map(topic => topic.description).sort(), ['Beta', 'Delta', 'Gamma', 'Renamed Alpha']);
+  console.log('PASS uncertain verification and retry', final.map(topic => [topic.description, topic.entityId]));
+}
+
+async function verifyPendingClassification(page, workspace) {
+  const name = page.locator('#topic-name');
+  const submit = page.locator('#topic-drawer button[type=submit]');
+  async function reopenNoteInfo() {
+    await reopenLibrary(page);
+    await openNoteInfo(page, 'reference.md');
+    await page.locator('#note-create-topic').waitFor();
+  }
+  async function openFromNote() {
+    await reopenNoteInfo();
+    await page.locator('#note-create-topic').click();
+    await name.waitFor();
+  }
+  await openFromNote();
+  await name.fill('Linked');
+  workspace.fail(cmd => cmd === 'referenceTags');
+  await submit.click();
+  await page.getByRole('button', {name: '重试恢复'}).waitFor();
+  const linked = (await indexedTopics(workspace)).find(record => record.description === 'Linked');
+  await openFromNote();
+  assert.equal(await name.inputValue(), 'Linked');
+  assert.equal(await name.isDisabled(), true);
+  assert.equal(await submit.textContent(), '重试恢复');
+  // Before #176 a pending repair held only the retry record and the original input.
+  await page.evaluate(key => {
+    const {name, previous, retry} = JSON.parse(localStorage.getItem(key));
+    localStorage.setItem(key, JSON.stringify({name, previous, retry}));
+  }, `topic-draft:${linked.workspaceId}:note:reference.md`);
+  await openFromNote();
+  assert.equal(await name.inputValue(), 'Linked');
+  assert.equal(await submit.textContent(), '重试恢复');
+  await submit.click();
+  await page.locator('#note-info-drawer[open]').waitFor();
+  assert.ok(await page.getByRole('checkbox', {name: 'Linked', exact: true}).isChecked());
+  await openFromNote();
+  assert.equal(await name.inputValue(), '');
+  assert.deepEqual((await indexedTopics(workspace)).filter(record => record.description === 'Linked'), [linked]);
+  assert.deepEqual(await readdir(join(workspace.root, 'LocalNotesData', 'revisions', linked.entityId)), [linked.revision + '.json']);
+  console.log('PASS pending classification repaired once', {entityId: linked.entityId, revision: linked.revision});
+
+  // Returning to the Library while the private creation is being verified cancels this opening.
+  await reopenNoteInfo();
+  await holdTopicVerification(page);
+  await page.locator('#note-create-topic').click();
+  await page.waitForFunction(() => Boolean(window.releaseVerification));
+  await page.locator('#back').click();
+  await page.locator('#editor').waitFor({state: 'hidden'});
+  await page.evaluate(() => window.releaseVerification());
+  const reopened = await page.locator('#topic-drawer').isVisible();
+  console.log('Topic drawer visible after leaving Note during verification', reopened);
+  assert.equal(reopened, false);
+}
+
+async function holdTopicVerification(page) {
+  await page.evaluate(() => {
+    window.releaseVerification = null;
+    const request = window.NotesNative.request;
+    window.NotesNative.request = async message => {
+      const call = JSON.parse(message);
+      if (call.cmd !== 'actionFiles' || call.entityType !== 'topic') return request(message);
+      window.NotesNative.request = request;
+      const result = await window.bridge(call);
+      window.releaseVerification = () => window.nativeReply(call.id, result);
+    };
+  });
+}
+
+async function verifyWorkspaceSwitch(page, workspace) {
+  const create = page.locator('#library-create-topic');
+  const name = page.locator('#topic-name');
+  await reopenLibrary(page);
+  workspace.fail((cmd, args) => cmd === 'actionFiles' && args.entityType === 'topic');
+  await create.click();
+  await name.fill('Private edit in A');
+  await reopenLibrary(page);
+  await holdTopicVerification(page);
+  await create.click();
+  await page.waitForFunction(() => Boolean(window.releaseVerification));
+  // The host can deliver an old-root read while the folder picker is open.
+  await page.evaluate(() => {
+    const request = window.NotesNative.request;
+    window.NotesNative.request = message => {
+      if (JSON.parse(message).cmd !== 'choose') return request(message);
+      window.finishChoice = () => request(message);
+    };
+  });
+  await page.locator('.directory-details summary').click();
+  await page.locator('#choose').click();
+  await page.waitForFunction(() => Boolean(window.finishChoice));
+  await page.evaluate(() => window.releaseVerification());
+  await page.evaluate(() => window.finishChoice());
+  await page.waitForFunction(() => document.querySelector('#library-topic').options.length === 2);
+  assert.equal(await page.locator('#topic-drawer').isVisible(), false);
+  await create.click();
+  await name.waitFor();
+  assert.equal(await name.inputValue(), '');
+  activeFixture = workspace;
+  await reopenLibrary(page);
+  await create.click();
+  await name.waitFor();
+  assert.equal(await name.inputValue(), 'Private edit in A');
+  console.log('PASS delayed verification stayed in the originating Workspace during folder selection');
 }
