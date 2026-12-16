@@ -83,13 +83,20 @@ export class LibraryScreen {
     this.topicInput = input; this.topicSubmit = submit; this.topicStatus = status; this.topicError = error;
   }
   get topicDirty() { return this.topicDrawer.panel.open && (Boolean(this.topicRetry || this.topicAttempt) || this.topicInput.value !== (this.editingTopic?.description || '')); }
-  editTopic(topic, note = null, origin = document.activeElement) {
+  async editTopic(topic, note = null, origin = document.activeElement) {
     if (this.topicDrawer.panel.open) { this.leaveTopic(); return; }
-    this.topicBrowseScroll = $('.collection').scrollTop;
-    this.topicNote = note; this.editingTopic = topic; this.topicRetry = null; this.topicFields.set('topic-name',{disabled:false});
-    this.topicDraftKey = `topic-draft:${this.library.workspaceId}:${topic?.entityId || (note ? 'note:' + note.path : 'new')}`;
+    const opening = this.topicOpening = {};
+    const key = `topic-draft:${this.library.workspaceId}:${topic?.entityId || (note ? 'note:' + note.path : 'new')}`;
     let draft;
-    try { draft = JSON.parse(localStorage.getItem(this.topicDraftKey)); } catch { /* Invalid private drafts do not replace saved records. */ }
+    try { draft = JSON.parse(localStorage.getItem(key)); } catch { /* Invalid private drafts do not replace saved records. */ }
+    if (!topic && draft?.attempt && !draft.retry) {
+      const committed = await this.library.topics.creationCommitted(draft.attempt).catch(() => false);
+      if (opening !== this.topicOpening || document.querySelector('dialog[open]')) return;
+      if (committed) draft = draft.name.trim() === draft.attempt.description ? null : {name: draft.name};
+    }
+    this.topicDraftKey = key;
+    this.topicBrowseScroll = $('.collection').scrollTop;
+    this.topicNote = note; this.editingTopic = topic;
     this.topicFields.set('topic-name',{value:draft?.name ?? topic?.description ?? ''});
     this.topicAttempt = draft?.attempt || null;
     this.topicRetry = draft?.retry || null; this.topicFields.set('topic-name',{disabled:Boolean(this.topicRetry)});
@@ -186,7 +193,7 @@ export class LibraryScreen {
     if (context) Object.assign(this, context);
   }
   resetCollections() { this.collectionContexts = new CollectionContexts(); this.switchCollection('notes'); }
-  release() { this.sequence++; this.ui.release(); }
+  release() { this.topicOpening = null; this.sequence++; this.ui.release(); }
   captureContext() {
     return {order: this.order, archives: this.archives, offset: this.offset, directory: this.directory, topic: this.topic, search: this.search, selectedPath: this.selectedPath, browseListScroll: $('#items').getClientRects().length ? $('#items').scrollTop : this.browseListScroll || 0, browseScroll: $('.collection').getClientRects().length ? $('.collection').scrollTop : this.browseScroll || 0};
   }
