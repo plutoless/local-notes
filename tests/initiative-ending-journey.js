@@ -27,13 +27,11 @@ export async function endingJourney(page, fixture) {
     await page.locator('#initiative-save').click();
     await page.waitForFunction(() => !document.querySelector('#initiative-form').inert);
   }
-  async function start(title, reopen = false) {
+  async function start(title) {
     const initiative = (await initiatives.save({title, goal: '', progress: '', status: 'active'})).record;
     const initiativeId = initiative.entityId;
     const add = async description => (await actions.save({description, initiativeId})).record;
-    const initial = await add('Obsolete task'), sibling = await add('Keep this choice');
-    const completed = reopen && (await actions.save({...initial, status: 'completed'}, initial)).record;
-    const task = reopen ? (await actions.save({...completed, status: 'in-progress'}, completed)).record : initial;
+    const task = await add('Obsolete task'), sibling = await add('Keep this choice');
     await reload();
     await page.locator(`#items [data-initiative-id="${initiativeId}"]`).click();
     await page.locator('#workspace-overview').click();
@@ -119,8 +117,8 @@ export async function endingJourney(page, fixture) {
       console.log('PASS reopened Action and retained sibling on', restored ? 'restored retry' : 'live retry');
     }
 
-    for (const scenario of ['Incomplete move', 'Missing evidence', 'Only completed ancestor']) {
-      const missing = await start(scenario, scenario === 'Only completed ancestor');
+    for (const scenario of ['Incomplete move', 'Missing evidence']) {
+      const missing = await start(scenario);
       const data = join(fixture.root, 'LocalNotesData');
       const paths = [join(data, 'actions', missing.task.entityId + '.json'), join(data, 'revisions', missing.task.entityId, missing.task.revision + '.json')];
       if (scenario === 'Incomplete move') {
@@ -154,15 +152,17 @@ export async function endingJourney(page, fixture) {
       assert.equal((await current(initiatives, missing.initiative)).status, 'ended');
       assert.equal((await current(actions, missing.task)).initiativeId, null);
     }
-    console.log('PASS missing history, surviving ancestor and unresolved move across refresh and reload');
+    console.log('PASS missing history and unresolved move across refresh and reload');
 
     const conflict = await start('Unresolved copy');
     const conflictPath = join(fixture.root, 'LocalNotesData', 'actions', conflict.task.entityId + '.json');
     await writeFile(conflictPath, JSON.stringify({...conflict.task, description: 'Contradictory copy'}));
-    await save();
+    await restore();
     assert.equal(await choice(conflict.task).isDisabled(), true);
     assert.equal(await choice(conflict.sibling).inputValue(), 'completed');
     await writeFile(conflictPath, JSON.stringify(conflict.task));
+    await restore();
+    assert.equal(await choice(conflict.task).inputValue(), '');
     await save();
     assert.equal((await current(initiatives, conflict.initiative)).status, 'active');
     assert.equal(await choice(conflict.task).isEnabled(), true);
@@ -177,11 +177,13 @@ export async function endingJourney(page, fixture) {
     await save();
     const handledTask = await current(actions, receipt.task);
     const files = [join(fixture.root, 'LocalNotesData', 'actions', handledTask.entityId + '.json'),
-      join(fixture.root, 'LocalNotesData', 'revisions', handledTask.entityId)];
+      join(fixture.root, 'LocalNotesData', 'revisions', handledTask.entityId, handledTask.revision + '.json')];
     for (const file of files) await rename(file, join(fixture.root, basename(file) + '.unavailable'));
     await save();
     assert.equal((await current(initiatives, receipt.initiative)).status, 'active');
+    assert.equal(await choice(receipt.task).isDisabled(), true);
     await restore();
+    assert.equal(await choice(receipt.task).isDisabled(), true);
     assert.match(await panel.locator('#initiative-ending-help').innerText(), /无法核实/);
     await save();
     assert.equal((await current(initiatives, receipt.initiative)).status, 'active');

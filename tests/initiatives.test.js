@@ -536,3 +536,30 @@ test('a delayed peer index rebuild cannot hide reopened work from ending', async
     assert.deepEqual((await allRecords(actions))[0].parents, [reopened.revision]);
   } finally { await connection.close(); await fixture.close(); }
 });
+
+test('a surviving completed ancestor cannot verify removal of the reviewed reopened Action', async () => {
+  const fixture = await storageFixture();
+  try {
+    const initiatives = new InitiativeRepository(fixture.adapter), actions = new ActionRepository(fixture.adapter);
+    await initiatives.open(); await actions.open();
+    const initiative = (await initiatives.save({title: 'Orders', status: 'active', goal: '', progress: ''})).record;
+    const ancestor = (await actions.save({description: 'Old order', status: 'completed', initiativeId: initiative.entityId})).record;
+    const task = (await actions.save({...ancestor, description: 'New order', status: 'in-progress'}, ancestor)).record;
+    const data = join(fixture.root, 'LocalNotesData');
+    await unlink(join(data, 'actions', task.entityId + '.json'));
+    const path = join(data, 'revisions', task.entityId, task.revision + '.json');
+    await rename(path, path + '.unavailable');
+    const pending = {[task.entityId]: {revision: task.revision}};
+    await assert.rejects(endInitiative(initiatives, actions, initiative, pending), /Actions changed/);
+    await actions.open();
+    assert.deepEqual(await allRecords(actions), [ancestor]);
+    await assert.rejects(endInitiative(initiatives, actions, initiative, pending), /Actions changed/);
+    assert.equal((await allRecords(initiatives))[0].status, 'active');
+    await rename(path + '.unavailable', path);
+    await assert.rejects(endInitiative(initiatives, actions, initiative, pending), /Choose how/);
+    assert.deepEqual(await allRecords(actions), [task]);
+    await endInitiative(initiatives, actions, initiative, {[task.entityId]: {kind: 'independent', revision: task.revision}});
+    assert.equal((await allRecords(initiatives))[0].status, 'ended');
+    assert.deepEqual((await allRecords(actions))[0].parents, [task.revision]);
+  } finally { await fixture.close(); }
+});
