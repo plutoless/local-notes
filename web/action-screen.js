@@ -408,7 +408,7 @@ export class ActionScreen {
         if (this.dirty) localStorage.setItem(this.key(), JSON.stringify({fields: this.fields(), previous: this.previous, retry: this.retry, attempt: this.creationAttempt, uncertain: this.creationUncertain})); else localStorage.removeItem(this.key());
         const message = error instanceof InitiativeDestinationError
           ? destinationProblem(error, this.initiativeNames?.get(error.initiativeId)) +
-            '请选择「独立行动」或改选进行中、以后再做的事项。' + (error.ended ? '要保留原归属，请先重新开启该事项，再保存行动。' : '')
+            '请选择「独立行动」或改选进行中、以后再做的事项。' + (error.state === 'ended' ? '要保留原归属，请先重新开启该事项，再保存行动。' : '')
           : this.retry ? '版本已保存，恢复尚未完成。可重试恢复，或关闭并保留已保存版本。'
           : this.creationUncertain ? '保存结果尚未确认。重试会核对同一版本；关闭不会撤销可能已保存的版本。' : undefined;
         this.receipt.failure(error.message, message);

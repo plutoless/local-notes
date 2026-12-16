@@ -418,7 +418,7 @@ export class ActionRepository {
       delete record.syncState; this.resolving = null;
       this.validate(record);
       if (beforeCommit) await beforeCommit(record, previous);
-      return this.#writeRecord(record, undefined, recoveryOptions);
+      return this.#writeRecord(record, recoveryOptions?.timeoutMs, recoveryOptions);
     });
   }
 

@@ -26,8 +26,8 @@ export function feedback(target, message, diagnostic = '') {
 export function destinationProblem(error, fallback) {
   const title = error.title || fallback;
   const name = title ? `「${title}」` : '所选事项';
-  if (error.ended) return `${name}已结束。`;
-  if (error.conflicted) return `${name}暂不可用，请先在「同步检查」中核对版本。`;
+  if (error.state === 'ended') return `${name}已结束。`;
+  if (error.state === 'conflicted') return `${name}暂不可用，请先在「同步检查」中核对版本。`;
   return `${name}暂不可用，请检查目录后重试。`;
 }
 

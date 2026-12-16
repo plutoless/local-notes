@@ -204,3 +204,25 @@ test('an unwritten creation attempt still needs an eligible destination on retry
   assert.deepEqual(await allRecords(actions), [record]);
   assert.deepEqual(await actions.history(original.entityId), [record]);
 });
+
+test('a lost immutable reassignment reply leaves a receipt that survives ending', async t => {
+  const {fixture, actions, initiatives, initiative, create} = await workspace(t);
+  const previous = (await create({description: 'Independent'})).record;
+  const target = await initiative('Destination');
+  const fields = {description: 'Assign', initiativeId: target.entityId};
+  const writer = new ActionRepository(async (cmd, args) => {
+    const result = await fixture.adapter(cmd, args);
+    if (cmd === 'actionWrite' && args.path.startsWith(`revisions/${previous.entityId}/`)) throw Error('Lost revision reply');
+    return result;
+  });
+  await writer.open();
+  let attempt;
+  await assert.rejects(saveActionAssignment(writer, initiatives, fields, {previous, remember: record => { attempt = record; }}), /Lost revision reply/);
+  const [assigned] = await actions.recoverMembers(target.entityId);
+  assert.deepEqual(attempt, assigned);
+  await endInitiative(initiatives, actions, target, {[assigned.entityId]: {kind: 'completed', revision: assigned.revision}});
+  const receipt = await saveActionAssignment(actions, initiatives, fields, {previous, attempt});
+  assert.equal(receipt.recovered, true);
+  assert.equal(receipt.record.status, 'completed');
+  assert.equal((await actions.history(previous.entityId)).length, 3);
+});

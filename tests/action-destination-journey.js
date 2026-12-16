@@ -7,11 +7,12 @@ import {interruptInitiativeEnding} from './action-adapter.js';
 import {closeSavedAction} from './form-journeys.js';
 
 export async function destinationJourney(page, fixture) {
+  const evidence = `build/validation/186/${Date.now()}`;
   const initiatives = new InitiativeRepository(fixture.adapter), actions = new ActionRepository(fixture.adapter);
   await initiatives.open(); await actions.open();
   const add = async (title, status = 'active') => (await initiatives.save({title, status, goal: '', progress: ''})).record;
   const source = await add('发布准备'), later = await add('后续跟进', 'later');
-  const first = await add('旧版发布'), second = await add('文档维护'), third = await add('旧版迁移');
+  const endedOnCreate = await add('旧版发布'), removedOnReassign = await add('文档维护'), endedOnTransfer = await add('旧版迁移');
   const active = await add('发布检查'), unavailable = await add('旧版归档');
   const task = (await actions.save({description: '核对发布说明', initiativeId: source.entityId})).record;
   async function checkGuidance(message, name) {
@@ -19,7 +20,7 @@ export async function destinationJourney(page, fixture) {
       const bounds = node.getBoundingClientRect(), body = node.closest('.ui-drawer-body').getBoundingClientRect();
       return bounds.top >= body.top && bounds.bottom <= body.bottom;
     }), 'Guidance must be visible without scrolling');
-    await page.screenshot({path: `build/validation/186/${name}.png`});
+    await page.screenshot({path: `${evidence}/${name}.png`});
   }
   await page.reload();
   await page.getByRole('button', {name: '全部行动', exact: true}).click();
@@ -28,14 +29,14 @@ export async function destinationJourney(page, fixture) {
   const submit = page.locator('#action-save'), failed = page.locator('#action-save-state[data-state=failed] p');
   await input.fill('检查安装步骤');
   await page.locator('#action-options summary').click();
-  await select.selectOption(first.entityId);
+  await select.selectOption(endedOnCreate.entityId);
   await page.locator('#action-due').fill('2027-01-10');
-  await interruptInitiativeEnding(fixture, initiatives, first);
+  await interruptInitiativeEnding(fixture, initiatives, endedOnCreate);
   await submit.click(); await failed.waitFor();
   assert.match(await failed.innerText(), /已结束.*独立行动.*改选/);
   assert.equal(await input.inputValue(), '检查安装步骤');
   assert.equal(await page.locator('#action-due').inputValue(), '2027-01-10');
-  assert.equal(await select.inputValue(), first.entityId);
+  assert.equal(await select.inputValue(), endedOnCreate.entityId);
   assert.deepEqual(await allRecords(actions), [task]);
   await checkGuidance(failed, 'new-action');
   await select.selectOption(later.entityId);
@@ -43,12 +44,12 @@ export async function destinationJourney(page, fixture) {
   const [created] = await actions.recoverMembers(later.entityId);
   assert.equal(created.dueDate, '2027-01-10');
   await input.fill('核对安装步骤和示例');
-  await select.selectOption(second.entityId);
-  await initiatives.remove(second);
+  await select.selectOption(removedOnReassign.entityId);
+  await initiatives.remove(removedOnReassign);
   await submit.click(); await failed.waitFor();
   assert.match(await failed.innerText(), /不可用.*独立行动/);
   assert.equal(await input.inputValue(), '核对安装步骤和示例');
-  assert.equal(await select.inputValue(), second.entityId);
+  assert.equal(await select.inputValue(), removedOnReassign.entityId);
   assert.deepEqual(await actions.history(created.entityId), [created]);
   await checkGuidance(failed, 'reassign');
   await select.selectOption(active.entityId);
@@ -89,12 +90,12 @@ export async function destinationJourney(page, fixture) {
   assert.equal(await decision.inputValue(), 'move:' + unavailable.entityId);
   assert.equal(await other.inputValue(), 'move:' + later.entityId);
   await checkGuidance(blocked, 'missing-transfer');
-  await decision.selectOption('move:' + third.entityId);
-  await interruptInitiativeEnding(fixture, initiatives, third);
+  await decision.selectOption('move:' + endedOnTransfer.entityId);
+  await interruptInitiativeEnding(fixture, initiatives, endedOnTransfer);
   await page.locator('#initiative-save').click();
   await blocked.filter({hasText: '已结束'}).waitFor();
   assert.match(await blocked.innerText(), /尚未结束.*旧版迁移.*已结束.*改选/);
-  assert.equal(await decision.inputValue(), 'move:' + third.entityId);
+  assert.equal(await decision.inputValue(), 'move:' + endedOnTransfer.entityId);
   assert.equal(await page.locator('#initiative-progress').inputValue(), '保存迁移计划');
   assert.deepEqual(await actions.history(task.entityId), [task]);
   assert.deepEqual((await initiatives.query({entityId: source.entityId})).actions, [source]);

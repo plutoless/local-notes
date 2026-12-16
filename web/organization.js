@@ -172,7 +172,7 @@ export class CandidateReview {
     const initiatives = this.targets.initiative;
     if (initiatives.workspaceId !== candidate.workspaceId) throw Error('Workspace changed; reopen the candidate');
     const destination = await initiatives.actionDestination(target);
-    if (!destination.eligible) throw new CandidateDestinationError(candidate, destination.title, destination.ended);
+    if (destination.state !== 'eligible') throw new CandidateDestinationError(candidate, destination.title, destination.state === 'ended');
   }
   decide(candidate, decision, {description = candidate.review?.suggestion ?? candidate.description, targetId = ''} = {}) {
     return this.serialize(async () => {

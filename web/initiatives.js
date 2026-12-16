@@ -14,12 +14,9 @@ export class InitiativeRepository extends ActionRepository {
     const {current} = await this.serialize(() =>
       this.recover({repairEntityId: initiativeId, timeoutMs: storageReceiptTimeout}));
     if (this.workspaceId !== workspaceId) throw Error('Workspace changed; reopen the Action');
-    const available = current && !current.deleted && !current.syncState;
-    return {
-      title: current?.title, conflicted: Boolean(current?.syncState),
-      ended: available && current.status === 'ended',
-      eligible: available && ['active', 'later'].includes(current.status)
-    };
+    if (!current || current.deleted) return {state: 'unavailable', title: current?.title};
+    if (current.syncState) return {state: 'conflicted', title: current.title};
+    return {state: current.status === 'ended' ? 'ended' : 'eligible', title: current.title};
   }
 }
 export async function allRecords(repository, filter = {}) {
@@ -31,12 +28,11 @@ export async function allRecords(repository, filter = {}) {
 }
 export const unfinished = action => !['completed', 'canceled'].includes(action.status);
 export class InitiativeDestinationError extends Error {
-  constructor(initiativeId, {title, conflicted, ended} = {}, cause) {
-    super(ended ? 'Cannot assign to an ended Initiative' : 'Initiative destination is unavailable', {cause});
+  constructor(initiativeId, {title, state = 'unavailable'} = {}, cause) {
+    super(state === 'ended' ? 'Cannot assign to an ended Initiative' : 'Initiative destination is unavailable', {cause});
     this.initiativeId = initiativeId;
     this.title = title;
-    this.conflicted = conflicted;
-    this.ended = ended;
+    this.state = state;
   }
 }
 async function requireActionDestination(repository, fields) {
@@ -46,13 +42,15 @@ async function requireActionDestination(repository, fields) {
     if (repository.workspaceId !== fields.workspaceId) throw cause;
     throw new InitiativeDestinationError(fields.initiativeId, undefined, cause);
   }
-  if (!destination.eligible) throw new InitiativeDestinationError(fields.initiativeId, destination);
+  if (destination.state !== 'eligible') throw new InitiativeDestinationError(fields.initiativeId, destination);
+}
+function changesAssignment(fields, previous) {
+  const destination = fields.initiativeId?.trim() || null;
+  return !previous || destination !== previous.initiativeId ||
+    (destination && !unfinished(previous) && unfinished(fields));
 }
 export async function validateActionAssignment(repository, fields, previous) {
-  if (!fields.initiativeId) return;
-  const reopening = previous && !unfinished(previous) && unfinished(fields);
-  if (!reopening && fields.initiativeId === previous?.initiativeId) return;
-  await requireActionDestination(repository, fields);
+  if (fields.initiativeId && changesAssignment(fields, previous)) await requireActionDestination(repository, fields);
 }
 export function withInitiativeActionChange(workspaceId, initiativeId, operation) {
   return withRecordChange(`initiative-actions:${workspaceId}:${initiativeId}`, operation);
@@ -62,19 +60,22 @@ export function withInitiativeActionChange(workspaceId, initiativeId, operation)
 // the Action queue. Only writes need a check, never a recovered receipt.
 export function saveActionAssignment(actions, initiatives, fields, {previous, attempt, remember = () => {}, checkWorkspace} = {}) {
   const workspaceId = actions.workspaceId;
+  const destination = fields.initiativeId?.trim() || null;
+  const reassigning = previous && !attempt && changesAssignment(fields, previous);
   const beforeCommit = async (record, base) => {
     checkWorkspace?.();
     await validateActionAssignment(initiatives, record, base);
     checkWorkspace?.();
+    // The immutable write can succeed without returning its acknowledgement.
+    if (reassigning) remember(record);
   };
   const save = () => {
     checkWorkspace?.();
     if (actions.workspaceId !== workspaceId) throw Error('Workspace changed; reopen the Action');
     return attempt || !previous
       ? actions.saveCreation(fields, attempt, remember, beforeCommit)
-      : actions.save(fields, previous, null, false, beforeCommit);
+      : actions.save(fields, previous, null, false, beforeCommit, reassigning ? {timeoutMs: storageReceiptTimeout} : undefined);
   };
-  const destination = fields.initiativeId?.trim();
   return destination ? withInitiativeActionChange(workspaceId, destination, save) : save();
 }
 
