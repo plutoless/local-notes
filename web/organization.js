@@ -274,8 +274,11 @@ export class CandidateReview {
       const sources = await this.evidence(candidate);
       // Keep a competing review as a branch without overwriting the reviewed target.
       const competing = history.length && !target.parents.includes(repo.heads.get(target.entityId));
-      const save = decision => repo.save({}, null, decision.review.target, false,
-        record => this.checkTarget(decision, record), recovery);
+      const save = reviewedCandidate => repo.save({}, null, reviewedCandidate.review.target, false, async record => {
+        await this.checkTarget(reviewedCandidate, record);
+        // The Note may have changed while waiting for link repair or the write queue.
+        if (record.entityType === 'action') await this.evidence(reviewedCandidate);
+      }, recovery);
       if (target.entityType === 'action') {
         candidate = await withNoteLinkChange(candidate.workspaceId, async () => {
           const current = await this.prepareActionWrite(candidate, sources);
@@ -296,10 +299,12 @@ export class CandidateReview {
     const {target} = candidate.review;
     const scope = {repairEntityId: candidate.entityId};
     if (sources.some((source, i) => source.path !== target.sources[i].path)) {
+      // History can omit an unreadable revision. Require a reliable absence before
+      // changing the exact target that a lost receipt must match.
+      if (await this.targets.action.creationCommitted(target)) throw Error('Action history changed; retry recovery');
       // Save checks the reviewed parent and pins the exact revision for receipt recovery.
       const review = {...candidate.review, target: {...target, sources}};
       const {record} = await this.candidates.save({...candidate, review}, candidate, null, false, undefined, scope);
-      await this.evidence(record);
       return record;
     }
     // A move may have completed while the original evidence read was in flight.

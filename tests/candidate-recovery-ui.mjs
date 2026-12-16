@@ -134,7 +134,8 @@ async function recoveryJourney(mode, labels) {
       await recover('B');
       await page.waitForFunction(() => !document.querySelector('[aria-label="恢复已确认的决定：B"]').disabled);
       console.log('First B retry', {reads, actions: (await actions.query()).actions.map(r => r.description)});
-      assert.deepEqual(reads, ['B.md']);
+      // Both the initial evidence check and the queued write must stay on B.
+      assert.deepEqual(reads, ['B.md', 'B.md']);
       assert.deepEqual(await actions.history(a.review.target.entityId), []);
       assert.deepEqual(await actions.history(b.review.target.entityId), [b.review.target]);
       await recover('B');

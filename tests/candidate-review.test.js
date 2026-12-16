@@ -570,3 +570,47 @@ test('link repair completed during an evidence read prevents a stale first Actio
  assert.equal(saved.sources[0].path, 'moved.md');
  assert.equal((await adapter('read', saved.sources[0])).text, text);
 });
+
+test('a transiently unreadable Action revision cannot change the pending receipt after a move', async t => {
+ const {f, adapter, candidates, actions, review, pending, approved, move} = await interruptedAction(t);
+ f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'done');
+ assert.match((await review.recover()).get(pending.entityId).message, /Not saved/);
+ await move('reference.md', 'moved.md');
+ const [repaired] = await allRecords(actions);
+ const path = `revisions/${approved.entityId}/${approved.revision}.json`;
+ const temporaryFailure = new CandidateReview(async (cmd, args) => {
+  const result = await adapter(cmd, args);
+  if (cmd === 'actionFiles' && args.entityType === 'action' && !args.known) {
+   delete result.files[path];
+   result.warnings.push({path, message: 'Temporary read failure'});
+  }
+  return result;
+ }, candidates);
+ await temporaryFailure.open();
+ assert.ok((await temporaryFailure.recover()).has(pending.entityId));
+ assert.deepEqual((await allRecords(candidates))[0].review.target, approved);
+ assert.equal((await review.recover()).size, 0);
+ assert.equal((await allRecords(candidates))[0].review.state, 'done');
+ assert.deepEqual(await allRecords(actions), [repaired]);
+ assert.equal(repaired.sources[0].path, 'moved.md');
+ assert.equal((await actions.history(approved.entityId)).length, 2);
+});
+
+test('retry rechecks a repaired Note replaced while the first write waits', async t => {
+ const {f, adapter, candidates, actions, review, pending, approved, move} = await interruptedAction(t);
+ await move('reference.md', 'moved.md');
+ f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).entityType === 'action');
+ assert.match((await review.recover()).get(pending.entityId).message, /Not saved/);
+ const delayed = new CandidateReview(async (cmd, args) => {
+  const result = await adapter(cmd, args);
+  if (cmd === 'read') await writeFile(join(f.root, args.path), text + ' Replacement.');
+  return result;
+ }, candidates);
+ await delayed.open();
+ assert.equal((await delayed.recover()).get(pending.entityId)?.path, 'moved.md');
+ assert.deepEqual(await actions.history(approved.entityId), []);
+ assert.equal((await allRecords(candidates))[0].review.state, 'pending');
+ await writeFile(join(f.root, 'moved.md'), text);
+ assert.equal((await review.recover()).size, 0);
+ assert.equal((await allRecords(actions))[0].sources[0].path, 'moved.md');
+});
