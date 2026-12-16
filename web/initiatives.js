@@ -241,7 +241,7 @@ export function captureNoteMove(repositories, from, to, workspaceId, moveToken =
 async function captureReferences(repositories, from, to, workspaceId, moveToken) {
   const links = {action: {}, candidate: {}, initiative: {}, topic: {}}, unavailable = [], suggestions = {};
   const previousToken = moveToken(workspaceId, from), destinationToken = moveToken(workspaceId, to);
-  let uncertain = false;
+  let uncertain = false, missingApproval;
   const capture = record => {
     const captured = capturedLinks(record, from);
     if (captured) links[record.entityType][record.entityId] = captured;
@@ -251,10 +251,13 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
   for (const repository of repositories) {
     try {
       const options = {readOnly: true, includeVisible: true};
-      const {visible: records, warnings} = !repository.ready || repository.workspaceId !== workspaceId
+      const {visible: records, warnings, incomplete} = !repository.ready || repository.workspaceId !== workspaceId
         ? await repository.open(options) : await repository.serialize(() => repository.recover(options));
       if (repository.workspaceId !== workspaceId) throw Error('Workspace changed during link capture');
-      if (repository.entityType === 'candidate' && warnings.length) uncertain = true;
+      if (repository.entityType === 'candidate' && warnings.length) {
+        uncertain = true;
+        missingApproval = action => repository.approvalUnavailable(action, incomplete);
+      }
       for (const record of records) {
         if (record.syncState) continue;
         if (record.entityType === 'action') written.set(record.entityId, {record, repository});
@@ -262,7 +265,7 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
           // A later rename of a replacement cannot restore missing ownership evidence,
           // even after the original confirmation's receipt has been reconciled.
           const guarded = previousToken && record.review.sourceFingerprints.some((s, i) =>
-            record.sources[i].path === from && s.path === from && s.moveToken !== previousToken);
+            record.sources[i].path === from && (s.path !== from || s.moveToken !== previousToken));
           if (guarded || capture(record)) confirmations.push({candidate: record, repository, guarded});
           continue;
         }
@@ -311,7 +314,18 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
       capture({...record, sources: remaining});
     } else links.action[target.entityId] = approval;
   }
-  return {workspaceId, from, to, links, unavailable, suggestions, token: newUUID(), previousToken, destinationToken,
+  // Only a previously guarded path needs Candidate ownership to distinguish
+  // an older written Action from a confirmation on the replacement.
+  let unverified = false;
+  if (previousToken) {
+    for (const id of Object.keys(links.action)) {
+      if (unavailable.includes('candidate') || missingApproval?.(id)) {
+        delete links.action[id];
+        unverified = true;
+      }
+    }
+  }
+  return {workspaceId, from, to, links, unavailable, unverified, suggestions, token: newUUID(), previousToken, destinationToken,
     guardAfterRepair: Boolean(previousToken || uncertain || unavailable.includes('candidate'))};
 }
 
@@ -410,10 +424,11 @@ async function repairReferences(repositories, from, to, workspaceId, intent) {
         updated.noteMove = {token: intent.token, parent: record.revision, path: to, links};
       }
       const {review} = record;
-      if (record.entityType === 'candidate' && pendingAction(record)) {
-        // Replay checks for a written revision before changing the receipt target.
+      if (record.entityType === 'candidate' && review?.target?.entityType === 'action') {
+        // The current link tracks the destination guard even after receipt.
+        // Only first-write recovery may rebind the immutable approval target.
         const sourceFingerprints = review.sourceFingerprints.map((source, i) =>
-          source.path === from && sources[i] !== record.sources[i]
+          (source.path === from || review.state === 'done') && sources[i] !== record.sources[i]
             ? {...source, path: to, moveToken: intent?.destinationToken || undefined} : source);
         updated.review = {...review, sourceFingerprints};
       }

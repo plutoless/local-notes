@@ -860,6 +860,43 @@ for (const receipt of ['pending', 'reconciled', 'done']) test(`moving a guarded 
  assert.equal(cards.find(r => r.entityId === fresh.entityId).sources[0].path, intent.to);
 });
 
+for (const priorMove of [false, true]) for (const store of ['healthy', 'unavailable', 'partial']) {
+ test(`guarded replacement preserves the original (prior move: ${priorMove}, store: ${store})`, async t => {
+  const {f, adapter, candidates, review, actions, approved, move} = await interruptedAction(t);
+  assert.equal((await review.recover()).size, 0);
+  if (priorMove) await move('reference.md', 'second.md');
+  const from = priorMove ? 'second.md' : 'reference.md';
+  const [original] = await allRecords(actions);
+  await rename(join(f.root, from), join(f.root, 'unverified.md'));
+  await writeFile(join(f.root, from), text);
+  const guard = (_, path) => path === from ? 'legacy-move' : null;
+  const replay = new CandidateReview(adapter, candidates, guard); await replay.open();
+  const fields = actionFromNote({path: from, text});
+  const fresh = (await candidates.save({...fields, status: 'suggested'})).record;
+  const confirmed = await replay.decide(fresh, 'confirm');
+  const unavailable = store === 'unavailable';
+  if (unavailable) f.fail((cmd, args) => cmd === 'actionFiles' && args.entityType === 'candidate');
+  let capture = candidates;
+  if (store === 'partial') {
+   const card = (await allRecords(candidates)).find(r => r.entityId !== fresh.entityId);
+   const warning = withReadWarning(adapter, card);
+   warning.inject();
+   capture = new CandidateRepository(warning.adapter);
+  }
+  const intent = await captureNoteMove([actions, capture], from, 'replacement.md', candidates.workspaceId, guard);
+  await rename(join(f.root, from), join(f.root, intent.to));
+  await moveReferences(unavailable ? [actions] : [actions, candidates], from, intent.to, intent.workspaceId, intent);
+  await f.removeIndex(); await candidates.open(); await actions.open();
+  const records = await allRecords(actions);
+  assert.deepEqual(records.find(r => r.entityId === approved.entityId), original);
+  assert.equal((await actions.history(approved.entityId)).length, priorMove ? 2 : 1);
+  const card = (await allRecords(candidates)).find(r => r.entityId !== fresh.entityId);
+  assert.equal(card.sources[0].path, from);
+  assert.deepEqual(card.review.target, approved);
+  assert.equal(records.find(r => r.entityId === confirmed.review.target.entityId).sources[0].path, unavailable ? from : intent.to);
+ });
+}
+
 test('an outstanding move never blocks receipt-only recovery', async t => {
  const {adapter, candidates, actions, approved, loseReceipt} = await interruptedAction(t);
  await loseReceipt();
@@ -947,20 +984,25 @@ test('a second fragment sharing the same quote and Note fingerprint is not the c
  assert.deepEqual(saved.sources, [extra, {...written.sources[0], path: intent.to}]);
 });
 
-function withActionReadWarning(adapter, candidates, affected) {
+function withReadWarning(adapter, affected) {
  const path = `revisions/${affected.entityId}/${affected.revision}.json`;
  let fail = false;
- const replay = new CandidateReview(async (cmd, args) => {
+ const read = async (cmd, args) => {
   const result = await adapter(cmd, args);
-  if (fail && cmd === 'actionFiles' && args.entityType === 'action') {
+  if (fail && cmd === 'actionFiles' && args.entityType === affected.entityType) {
    fail = false;
    delete result.files[path];
    delete result.stamps[path];
    result.warnings.push({path, message: 'Temporary read failure'});
   }
   return result;
- }, candidates);
- return {replay, path, inject() { fail = true; }, verify() { assert.equal(fail, false); }};
+ };
+ return {adapter: read, path, inject() { fail = true; }, verify() { assert.equal(fail, false); }};
+}
+
+function withActionReadWarning(adapter, candidates, affected) {
+ const warning = withReadWarning(adapter, affected);
+ return {...warning, replay: new CandidateReview(warning.adapter, candidates)};
 }
 
 for (const related of [true, false]) test(`a temporary read warning for ${related ? 'a captured' : 'an unrelated'} Action during repair is scoped to the affected record`, async t => {

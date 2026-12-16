@@ -1285,7 +1285,7 @@ async function repairMovedLinks(workspaceId = rootKey) {
   clearRepairFallback(workspaceId);
   localStorage.removeItem(linkRepairKey(workspaceId));
   infoUI.set({repair:false});
-  if (!intent.links || intent.unavailable?.length) {
+  if (!intent.links || intent.unverified || intent.unavailable?.length) {
     notice('笔记已移动。部分来源无法核验，已保留原关联。请核对移动后的笔记并重新分析。', true);
     return false;
   }

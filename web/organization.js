@@ -59,6 +59,11 @@ export function validateCandidate(record) {
 }
 export class CandidateRepository extends ActionRepository {
   confirmationId(candidate) { return confirmationId(candidate.entityId); }
+  approvalUnavailable(actionId, incomplete) {
+    // The confirmation ID flips one bit, so reversing it locates the Candidate.
+    const id = confirmationId(actionId);
+    return incomplete(id) || this.conflicts.has(id);
+  }
   constructor(adapter, options = {}) { super(adapter, {...options, entityType: 'candidate', validate: validateCandidate}); }
 }
 export class Organization {
