@@ -168,16 +168,20 @@ export class CandidateReview {
   }
   serialize(operation) { const result = this.queue.then(operation); this.queue = result.catch(() => {}); return result; }
   async open() { for (const repo of Object.values(this.targets)) await repo.open({readOnly: true}); }
+  checkSourceMoves(candidate) {
+    if (!pendingAction(candidate)) return;
+    for (const [i, source] of candidate.sources.entries()) {
+      const token = this.moveToken(candidate.workspaceId, source.path);
+      if (token && candidate.review.sourceFingerprints[i].moveToken !== token) {
+        throw new CandidateSourceError('Note moved before source verification. Retry link repair or review and analyze again', source.path, true);
+      }
+    }
+  }
   async evidence(candidate) {
     if (!candidate.sources.length) throw Error('Missing evidence; analyze again');
+    this.checkSourceMoves(candidate);
     const sources = [];
-    for (const [i, source] of candidate.sources.entries()) {
-      if (pendingAction(candidate)) {
-        const token = this.moveToken(candidate.workspaceId, source.path);
-        if (token && candidate.review.sourceFingerprints[i].moveToken !== token) {
-          throw new CandidateSourceError('Note moved before source verification. Retry link repair or review and analyze again', source.path, true);
-        }
-      }
+    for (const source of candidate.sources) {
       let text;
       try { ({text} = await this.adapter('read', {workspaceId: candidate.workspaceId, path: source.path})); }
       catch { throw new CandidateSourceError('Source unavailable; review and analyze again', source.path); }
@@ -186,6 +190,8 @@ export class CandidateReview {
       sources.push({...source, fingerprint: fingerprint(text), role: 'reference'});
     }
     if (pendingAction(candidate)) {
+      // Any earlier source may have moved while the last read was outstanding.
+      this.checkSourceMoves(candidate);
       verifyActionEvidence(candidate, sources);
     }
     return sources;

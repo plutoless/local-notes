@@ -150,8 +150,20 @@ function capturedLinks(record, from) {
   const evidence = record.sources.filter(source => source.path === from).map(linkIdentity);
   if (evidence.length) return {revision: record.revision, evidence};
 }
-export function captureNoteMove(repositories, from, to, workspaceId, moveToken = () => null) {
-  return withNoteLinkChange(workspaceId, () => captureReferences(repositories, from, to, workspaceId, moveToken));
+function repairToken(record, identity, path) {
+  const proof = record.noteMove;
+  // Normal edits can copy fields, but cannot inherit a repair's parent revision.
+  if (record.parents.length === 1 && proof?.parent === record.parents[0] && proof.path === path &&
+      typeof proof.token === 'string' && Array.isArray(proof.links) && proof.links.includes(identity)) return proof.token;
+}
+export function captureNoteMove(repositories, from, to, workspaceId, moveToken = () => null,
+    {ownsNote = () => true, commit = intent => intent} = {}) {
+  return withNoteLinkChange(workspaceId, async () => {
+    if (!ownsNote()) return false;
+    const intent = await captureReferences(repositories, from, to, workspaceId, moveToken);
+    // Publish the acknowledged move before releasing any waiting first writes.
+    return ownsNote() && commit(intent);
+  });
 }
 async function captureReferences(repositories, from, to, workspaceId, moveToken) {
   const links = {action: {}, candidate: {}, initiative: {}, topic: {}}, unavailable = [], suggestions = {};
@@ -205,7 +217,8 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
       for (const version of repository.lineage(candidate)) {
         const link = version.sources[i];
         if (version.review?.target?.revision !== target.revision || !link || linkIdentity(link) !== identity) break;
-        if (paths.at(-1) !== link.path) paths.push(link.path);
+        if (paths.at(-1)?.path !== link.path) paths.push({path: link.path});
+        paths.at(-1).token = repairToken(version, identity, link.path);
       }
       approval.paths[linkIdentity(source)] = paths;
     }
@@ -239,14 +252,16 @@ function retainedLink(repository, record, source, captured) {
   const identity = linkIdentity(source);
   const count = captured.evidence.filter(key => key === identity).length;
   if (!count) return false;
-  const paths = captured.paths?.[identity] || [source.path];
-  let index = 0;
+  const paths = captured.paths?.[identity] || [{path: source.path}];
+  let index = 0, newerToken;
   return repository.unchangedSince(record, captured.revision, version => {
     const matches = path => version.sources.filter(s => s.path === path && linkIdentity(s) === identity).length === count;
-    if (matches(paths[index])) return true;
-    // A path change must occur in the same order on both records. A removal
-    // or a detour to an unrelated path breaks ownership even for equal bytes.
-    return ++index < paths.length && matches(paths[index]);
+    if (!matches(paths[index].path)) {
+      // Matching paths alone cannot distinguish a manual detour from a prior move.
+      if (!newerToken || newerToken !== paths[index].token || ++index >= paths.length || !matches(paths[index].path)) return false;
+    }
+    newerToken = repairToken(version, identity, paths[index].path);
+    return true;
   });
 }
 
@@ -302,6 +317,10 @@ async function repairReferences(repositories, from, to, workspaceId, intent) {
           sources.some(source => source.path === from)) guardAfterRepair = true;
       if (sources.every((source, i) => source === record.sources[i])) continue;
       const updated = {...record, sources};
+      if (intent && ['action', 'candidate'].includes(record.entityType)) {
+        const links = sources.filter((s, i) => s !== record.sources[i]).map(linkIdentity);
+        updated.noteMove = {token: intent.token, parent: record.revision, path: to, links};
+      }
       const {review} = record;
       if (record.entityType === 'candidate' && pendingAction(record)) {
         // Replay checks for a written revision before changing the receipt target.

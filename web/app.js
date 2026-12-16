@@ -1080,24 +1080,30 @@ infoUI.on('rename', async () => {
       if (!safePath(path)) { shortFields.set('note-location',{invalid:true,error:'路径无效。请填写以 .md 结尾的相对路径。'}); return false; }
       if (path === original) return;
       await repairMovedLinks(workspaceId);
-      const intent = await captureNoteMove([actions.repository, initiatives.repository, libraryScreen.library.topics, organize.repository],
-        original, path, workspaceId, sourceMoveToken);
-      if (!ownsNote()) return false;
-      let favoriteMove;
-      try { favoriteMove = favoritesFor(workspaceId).prepareMove(original, path); }
-      catch {
-        shortFields.set('note-location', {invalid:true, error:'本机没有足够空间保存收藏。笔记仍在原路径，请释放存储空间或缩短目标路径后重试。'});
-        return false;
+      const moved = await captureNoteMove([actions.repository, initiatives.repository, libraryScreen.library.topics, organize.repository],
+        original, path, workspaceId, sourceMoveToken, {ownsNote, commit: async intent => {
+          let favoriteMove;
+          try { favoriteMove = favoritesFor(workspaceId).prepareMove(original, path); }
+          catch {
+            shortFields.set('note-location', {invalid:true, error:'本机没有足够空间保存收藏。笔记仍在原路径，请释放存储空间或缩短目标路径后重试。'});
+            return false;
+          }
+          try { await note('move', {path: original, target: path, expected, workspaceId}); }
+          catch (error) {
+            try { favoriteMove?.cancel(); } catch { /* An unconfirmed reservation leaves Favorites untouched. */ }
+            throw error;
+          }
+          // Persist the acknowledged transfer before yielding to link repair or updating other hints.
+          try { favoriteMove?.commit(); }
+          catch (error) { notice('笔记已移动，但本机存储不可用。请在存储恢复后核对收藏。', true, error.message); }
+          rememberLinkRepair(workspaceId, intent);
+          return true;
+        }});
+      if (!moved) {
+        if (ownsNote()) return false;
+        notice('工作目录或笔记已切换，未移动原笔记。', true);
+        return;
       }
-      try { await note('move', {path: original, target: path, expected, workspaceId}); }
-      catch (error) {
-        try { favoriteMove?.cancel(); } catch { /* An unconfirmed reservation leaves Favorites untouched. */ }
-        throw error;
-      }
-      // Persist the acknowledged transfer before yielding to link repair or updating other hints.
-      try { favoriteMove?.commit(); }
-      catch (error) { notice('笔记已移动，但本机存储不可用。请在存储恢复后核对收藏。', true, error.message); }
-      rememberLinkRepair(workspaceId, intent);
       if (ownsNote()) rememberReading();
       try { readingHistory.moved(workspaceId, original, path); }
       catch (error) { notice('笔记已移动，阅读位置未能更新。', true, error.message); }

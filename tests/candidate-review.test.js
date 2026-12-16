@@ -1007,3 +1007,59 @@ for (const moves of [0, 1, 3]) for (const mode of ['original', 'edited', 'relink
  assert.equal(saved.description, latest.description);
  assert.equal((await actions.history(approved.entityId)).length, history.length + (changedLink ? 0 : 1));
 });
+
+for (const captured of [true, false]) test(`the last evidence read cannot miss an acknowledged move (capture ${captured})`, async t => {
+ const {f, adapter, candidates, actions, approved, pending} = await interruptedAction(t, {secondSource: true});
+ if (!captured) f.fail((cmd, args) => cmd === 'actionFiles' && args.entityType === 'candidate');
+ const intent = await captureNoteMove([actions, candidates], 'reference.md', 'moved.md', candidates.workspaceId);
+ let reads = 0, published = false;
+ const replay = new CandidateReview(async (cmd, args) => {
+  const result = await adapter(cmd, args);
+  if (cmd === 'read' && args.path === 'other.md' && ++reads === 2) {
+   await rename(join(f.root, intent.from), join(f.root, intent.to));
+   await writeFile(join(f.root, intent.from), text);
+   published = true;
+  }
+  return result;
+ }, candidates, (_, path) => published && path === intent.from ? intent.token : null);
+ await replay.open();
+ const errors = await replay.recover();
+ assert.equal(published, true);
+ assert.equal(errors.get(pending.entityId)?.path, intent.from);
+ assert.deepEqual(await actions.history(approved.entityId), []);
+ await moveReferences(captured ? [actions, candidates] : [actions], intent.from, intent.to, intent.workspaceId, intent);
+ assert.equal((await replay.recover()).size, captured ? 0 : 1);
+ const saved = await actions.history(approved.entityId);
+ assert.equal(saved.length, captured ? 1 : 0);
+ if (captured) assert.equal(saved[0].sources[0].path, intent.to);
+ else assert.equal((await allRecords(candidates))[0].review.state, 'pending');
+});
+
+for (const mode of ['manual edits', 'verified moves', 'no edits']) test(`moves before first write cannot authorize a later detour (${mode})`, async t => {
+ const {f, adapter, candidates, actions, review, move} = await interruptedAction(t);
+ await move('reference.md', 'other.md');
+ await move('other.md', 'reference.md');
+ assert.equal((await review.recover()).size, 0);
+ const [written] = await allRecords(actions);
+ if (mode === 'manual edits') {
+  const edited = (await actions.save({...written, sources: [{...written.sources[0], path: 'other.md'}]}, written)).record;
+  await actions.save({...edited, sources: written.sources}, edited);
+ } else if (mode === 'verified moves') {
+  await move('reference.md', 'other.md');
+  await move('other.md', 'reference.md');
+ }
+ await f.removeIndex(); await actions.open(); await candidates.open();
+ const [restored] = await allRecords(actions);
+ const count = (await actions.history(written.entityId)).length;
+ const {replay, inject, verify} = withActionReadWarning(adapter, candidates, restored);
+ inject();
+ const intent = await captureNoteMove([replay.targets.action, candidates], 'reference.md', 'moved.md', candidates.workspaceId);
+ verify();
+ await rename(join(f.root, intent.from), join(f.root, intent.to));
+ await writeFile(join(f.root, intent.from), text);
+ await moveReferences([actions, candidates], intent.from, intent.to, intent.workspaceId, intent);
+ await f.removeIndex(); await actions.open();
+ if (mode === 'manual edits') assert.deepEqual(await allRecords(actions), [restored]);
+ else assert.equal((await allRecords(actions))[0].sources[0].path, intent.to);
+ assert.equal((await actions.history(written.entityId)).length, count + (mode === 'manual edits' ? 0 : 1));
+});

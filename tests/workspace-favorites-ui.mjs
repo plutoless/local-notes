@@ -211,6 +211,36 @@ try {
   await unchangedLegacy();
   console.log('PASS after browser process restart with the same profile: A is starred, B stays empty, legacy bytes are unchanged');
 
+  // A queued move must recheck its owner before reserving or moving a Favorite.
+  const workspaceB = (await b.adapter('workspace')).workspaceId;
+  const lockName = 'note-links:' + workspaceB;
+  await page.evaluate(async name => {
+    const ready = Promise.withResolvers(), release = Promise.withResolvers();
+    window.releaseLinkLock = release.resolve;
+    navigator.locks.request(name, () => { ready.resolve(); return release.promise; });
+    await ready.promise;
+  }, lockName);
+  pickerGate = replyGate();
+  await openPicker();
+  await pickerGate.untilStarted();
+  await page.getByRole('heading', {name: titleB, exact: true}).click();
+  await moveNote(page, 'queued.md');
+  await page.waitForFunction(async name => (await navigator.locks.query()).pending.some(lock => lock.name === name), lockName);
+  pickerGate.release();
+  await page.getByRole('heading', {name: titleA, exact: true}).waitFor();
+  await page.evaluate(async name => {
+    window.releaseLinkLock();
+    await navigator.locks.request(name, () => {});
+  }, lockName);
+  await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
+  assert.equal(await readFile(join(b.root, renamed), 'utf8'), '# ' + titleB);
+  for (const fixture of [a, b]) await assert.rejects(access(join(fixture.root, 'queued.md')), {code: 'ENOENT'});
+  assert.equal(await page.evaluate(id => localStorage.getItem('pending-note-move:' + id), workspaceB), null);
+  await favorites([[original, titleA]]);
+  await library(titleA);
+  await choose(titleB);
+  console.log('PASS switching Workspaces before a queued rename leaves both files and Favorites unchanged');
+
   await star(titleB, renamed, {expectedStarred: false, toggle: true});
   pickerGate = replyGate();
   await openPicker();
@@ -219,6 +249,7 @@ try {
   moveGate = replyGate();
   await moveNote(page, original);
   await moveGate.untilStarted();
+  assert.equal(await page.evaluate(async name => (await navigator.locks.query()).held.some(lock => lock.name === name), lockName), true);
   pickerGate.release();
   await page.getByRole('heading', {name: titleA, exact: true}).waitFor();
   moveGate.release();
@@ -293,7 +324,6 @@ try {
   await moveNote(page, sameLengthPath);
   await repairGate.untilStarted();
   // Inspect the actual durable collection while the acknowledged move is waiting for link repair.
-  const workspaceB = (await b.adapter('workspace')).workspaceId;
   const persisted = await page.evaluate(async workspaceId => {
     const {WorkspaceFavorites} = await import('/library.js');
     return [...new WorkspaceFavorites(localStorage, workspaceId).paths()];
