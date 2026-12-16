@@ -91,13 +91,14 @@ export class LibraryScreen {
   get topicDirty() { return this.topicDrawer.panel.open && (Boolean(this.topicRetry || this.topicAttempt) || this.topicInput.value !== (this.editingTopic?.description || '')); }
   async editTopic(topic, note = null, origin = document.activeElement) {
     if (this.topicDrawer.panel.open) { this.leaveTopic(); return; }
+    const owner = this.topicOwner();
+    if (!owner) return;
     const opening = this.topicOpening = {};
     const workspace = this.library.workspaceId;
     const key = `topic-draft:${workspace}:${topic?.entityId || (note ? 'note:' + note.path : 'new')}`;
     let draft;
     try { draft = JSON.parse(localStorage.getItem(key)); } catch { /* Invalid private drafts do not replace saved records. */ }
     if (!topic && (draft?.attempt || draft?.retry)) {
-      const owner = this.topicOwner();
       draft = await recoverTopicCreationDraft(draft, attempt => this.library.topics.creationCommitted(attempt));
       if (opening !== this.topicOpening || owner !== this.topicOwner() ||
           workspace !== this.library.workspaceId || document.querySelector('dialog[open]')) return;

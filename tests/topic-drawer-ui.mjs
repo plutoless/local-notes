@@ -169,6 +169,7 @@ try {
       await failTopicDraftRemoval(page, cleanupWorkspace);
       await verifyCompletedCreation(page, cleanupWorkspace);
       await verifyPendingClassification(page, cleanupWorkspace);
+      await verifyWorkspaceSwitch(page, cleanupWorkspace);
     } finally { await cleanupWorkspace.close(); }
     activeFixture = alternateFixture;
     await verifyInterruptedCreation(page, alternateFixture, fixture);
@@ -472,7 +473,20 @@ async function verifyPendingClassification(page, workspace) {
 
   // Returning to the Library while the private creation is being verified cancels this opening.
   await reopenNoteInfo();
+  await holdTopicVerification(page);
+  await page.locator('#note-create-topic').click();
+  await page.waitForFunction(() => Boolean(window.releaseVerification));
+  await page.locator('#back').click();
+  await page.locator('#editor').waitFor({state: 'hidden'});
+  await page.evaluate(() => window.releaseVerification());
+  const reopened = await page.locator('#topic-drawer').isVisible();
+  console.log('Topic drawer visible after leaving Note during verification', reopened);
+  assert.equal(reopened, false);
+}
+
+async function holdTopicVerification(page) {
   await page.evaluate(() => {
+    window.releaseVerification = null;
     const request = window.NotesNative.request;
     window.NotesNative.request = async message => {
       const call = JSON.parse(message);
@@ -482,12 +496,41 @@ async function verifyPendingClassification(page, workspace) {
       window.releaseVerification = () => window.nativeReply(call.id, result);
     };
   });
-  await page.locator('#note-create-topic').click();
+}
+
+async function verifyWorkspaceSwitch(page, workspace) {
+  const create = page.locator('#library-create-topic');
+  const name = page.locator('#topic-name');
+  await reopenLibrary(page);
+  workspace.fail((cmd, args) => cmd === 'actionFiles' && args.entityType === 'topic');
+  await create.click();
+  await name.fill('Private edit in A');
+  await reopenLibrary(page);
+  await holdTopicVerification(page);
+  await create.click();
   await page.waitForFunction(() => Boolean(window.releaseVerification));
-  await page.locator('#back').click();
-  await page.locator('#editor').waitFor({state: 'hidden'});
+  // The host can deliver an old-root read while the folder picker is open.
+  await page.evaluate(() => {
+    const request = window.NotesNative.request;
+    window.NotesNative.request = message => {
+      if (JSON.parse(message).cmd !== 'choose') return request(message);
+      window.finishChoice = () => request(message);
+    };
+  });
+  await page.locator('.directory-details summary').click();
+  await page.locator('#choose').click();
+  await page.waitForFunction(() => Boolean(window.finishChoice));
   await page.evaluate(() => window.releaseVerification());
-  const reopened = await page.locator('#topic-drawer').isVisible();
-  console.log('Topic drawer visible after leaving Note during verification', reopened);
-  assert.equal(reopened, false);
+  await page.evaluate(() => window.finishChoice());
+  await page.waitForFunction(() => document.querySelector('#library-topic').options.length === 2);
+  assert.equal(await page.locator('#topic-drawer').isVisible(), false);
+  await create.click();
+  await name.waitFor();
+  assert.equal(await name.inputValue(), '');
+  activeFixture = workspace;
+  await reopenLibrary(page);
+  await create.click();
+  await name.waitFor();
+  assert.equal(await name.inputValue(), 'Private edit in A');
+  console.log('PASS delayed verification stayed in the originating Workspace during folder selection');
 }
