@@ -13,13 +13,17 @@ export async function endingJourney(page, fixture) {
     await page.getByRole('heading', {name: '当前重点', level: 2, exact: true}).waitFor();
     await page.locator('[data-view=initiatives]').click();
   }
+  async function restore() {
+    await reload();
+    await page.locator('#initiative-recover').click();
+    await panel.waitFor({state: 'visible'});
+  }
   async function save() {
     await page.locator('#initiative-save').click();
     await page.waitForFunction(() => !document.querySelector('#initiative-form').inert);
   }
-  try {
-    await actions.open(); await initiatives.open();
-    const initiative = (await initiatives.save({title: 'Orders', goal: '', progress: '', status: 'active'})).record;
+  async function start(title) {
+    const initiative = (await initiatives.save({title, goal: '', progress: '', status: 'active'})).record;
     const initiativeId = initiative.entityId;
     const add = async description => (await actions.save({description, initiativeId})).record;
     const task = await add('Obsolete task'), sibling = await add('Keep this choice');
@@ -29,25 +33,99 @@ export async function endingJourney(page, fixture) {
     await page.locator('#initiative-status').selectOption('ended');
     await choice(sibling).selectOption('completed');
     await choice(task).selectOption('canceled');
+    return {initiative, task, sibling, add};
+  }
+  async function checkReview(initiative, updated, revisions) {
+    await actions.open(); await initiatives.open();
+    assert.deepEqual(await current(actions, updated), updated);
+    assert.equal((await actions.history(updated.entityId)).length, revisions);
+    assert.equal((await current(initiatives, initiative)).status, 'active');
+    assert.equal(await choice(updated).inputValue(), '');
+    assert.equal(await choice(updated).isEnabled(), true);
+    assert.match(await choice(updated).locator('..').innerText(), /Process new order.*进行中/);
+  }
+  try {
+    await actions.open(); await initiatives.open();
+    const {initiative, task, sibling, add} = await start('Orders');
     const updated = (await actions.save({...task, description: 'Process new order', status: 'in-progress'}, task)).record;
     await save();
-    await actions.open(); await initiatives.open();
-    assert.deepEqual(await current(actions, task), updated);
-    assert.equal((await actions.history(task.entityId)).length, 2);
-    assert.equal((await current(initiatives, initiative)).status, 'active');
-    assert.equal(await choice(task).inputValue(), '');
+    await checkReview(initiative, updated, 2);
     assert.equal(await choice(sibling).inputValue(), 'completed');
-    assert.match(await choice(task).locator('..').innerText(), /Process new order.*进行中/);
-    await reload();
-    await page.locator('#initiative-recover').click();
-    assert.equal(await choice(task).inputValue(), '');
+    await restore();
+    await checkReview(initiative, updated, 2);
     assert.equal(await choice(sibling).inputValue(), 'completed');
     await choice(task).selectOption('independent');
+    const moved = (await actions.save({...updated, initiativeId: null}, updated)).record;
+    const added = await add('New work');
+    await save();
+    assert.equal(await choice(task).count(), 0);
+    assert.equal(await choice(added).inputValue(), '');
+    assert.equal(await choice(sibling).inputValue(), 'completed');
+    await choice(added).selectOption('independent');
     await save();
     await panel.waitFor({state: 'hidden'});
     assert.equal((await current(initiatives, initiative)).status, 'ended');
-    assert.equal((await current(actions, task)).initiativeId, null);
+    assert.deepEqual(await current(actions, task), moved);
+    assert.equal((await current(actions, added)).initiativeId, null);
     assert.equal((await current(actions, sibling)).status, 'completed');
-    console.log('PASS ending after a peer edit, draft recovery and fresh review');
+    console.log('PASS ending after peer edits, draft recovery, added and moved-away Actions');
+
+    for (const restored of [false, true]) {
+      const {initiative, task, sibling} = await start(restored ? 'Restored retry' : 'Live retry');
+      fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith(`revisions/${initiative.entityId}/`));
+      await save();
+      assert.equal(await choice(task).isDisabled(), true);
+      const canceled = await current(actions, task), completed = await current(actions, sibling);
+      assert.equal(canceled.status, 'canceled');
+      assert.equal(completed.status, 'completed');
+      assert.equal((await current(initiatives, initiative)).status, 'active');
+      const reopened = (await actions.save({...canceled, status: 'in-progress', description: 'Process new order'}, canceled)).record;
+      if (restored) await restore();
+      await save();
+      await checkReview(initiative, reopened, 3);
+      assert.match(await panel.locator('#initiative-committed-actions').innerText(), /已保存 1 项行动处理/);
+      assert.match(await panel.locator('#initiative-save-state').innerText(), /选择处理方式/);
+      await choice(task).selectOption('independent');
+      await save();
+      await panel.waitFor({state: 'hidden'});
+      await actions.open(); await initiatives.open();
+      assert.equal((await current(initiatives, initiative)).status, 'ended');
+      assert.deepEqual(await current(actions, sibling), completed);
+      assert.equal((await actions.history(sibling.entityId)).length, 2);
+      const independent = await current(actions, task);
+      assert.equal(independent.initiativeId, null);
+      assert.equal(independent.status, 'in-progress');
+      assert.deepEqual(independent.parents, [reopened.revision]);
+      console.log('PASS reopened Action and retained sibling on', restored ? 'restored retry' : 'live retry');
+    }
+
+    const legacy = await start('Legacy draft');
+    await page.evaluate(({entityId, workspaceId}) => {
+      const key = `initiative-draft:${workspaceId}:${entityId}`;
+      const draft = JSON.parse(localStorage.getItem(key));
+      for (const [id, decision] of Object.entries(draft.decisions)) draft.decisions[id] = decision.kind;
+      localStorage.setItem(key, JSON.stringify(draft));
+    }, legacy.initiative);
+    await restore();
+    assert.equal(await choice(legacy.task).inputValue(), '');
+    assert.equal(await choice(legacy.sibling).inputValue(), '');
+    await save();
+    assert.deepEqual(await current(actions, legacy.task), legacy.task);
+    assert.deepEqual(await current(actions, legacy.sibling), legacy.sibling);
+    assert.equal((await current(initiatives, legacy.initiative)).status, 'active');
+    await choice(legacy.task).selectOption('canceled');
+    await choice(legacy.sibling).selectOption('completed');
+    fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith(`revisions/${legacy.initiative.entityId}/`));
+    await save();
+    const handled = await current(actions, legacy.task);
+    assert.equal(handled.status, 'canceled');
+    assert.equal((await current(initiatives, legacy.initiative)).status, 'active');
+    await save();
+    await panel.waitFor({state: 'hidden'});
+    await actions.open(); await initiatives.open();
+    assert.equal((await current(initiatives, legacy.initiative)).status, 'ended');
+    assert.deepEqual(await current(actions, legacy.task), handled);
+    assert.equal((await actions.history(legacy.sibling.entityId)).length, 2);
+    console.log('PASS legacy choices require review and an unchanged retry only ends the Initiative');
   } finally { await peer.close(); }
 }

@@ -442,7 +442,10 @@ export class InitiativeScreen {
     this.contextViews['#initiative-actions'].render({actions: linked.filter(unfinished), open,
       empty: record.status === 'ended' ? '没有未完成行动。将状态改为「进行中」或「以后再做」并保存，即可重新开启事项。' : '没有未完成行动。可新建下一步行动。'});
     this.contextViews['#initiative-retired'].render({actions: linked.filter(action => !unfinished(action)), open, empty: '没有已完成或已取消的行动。'});
-    this.decisionsView.render(initiativeEnding(linked, initiatives, record.entityId, decisions));
+    const ending = initiativeEnding(linked, initiatives, record.entityId, decisions);
+    // A previous commit is a receipt, never permission to handle reopened work.
+    for (const {action} of ending.choices) this.endingCommitted.delete(action.entityId);
+    this.decisionsView.render(ending);
     this.pendingDecisions = null;
     this.ending(); this.selectContext(this.selectedContext);
     for (const source of record.sources) {
@@ -606,8 +609,8 @@ export class InitiativeScreen {
         }
         if (this.endingCommitted.size && !saved) this.ending();
         const partial = this.endingCommitted.size > 0;
-        const message = partial && !saved ? '事项尚未结束。已保存的行动处理仍然有效。未保存的编辑仍保留，可重试。'
-          : endingRequired ? '尚未结束事项。请为每项未完成行动选择处理方式，再保存；可选择「暂不结束」。'
+        const message = endingRequired ? '尚未结束事项。请核对最新行动。请为每项未完成行动选择处理方式，再保存；可选择「暂不结束」。'
+          : partial && !saved ? '事项尚未结束。已保存的行动处理仍然有效。未保存的编辑仍保留，可重试。'
           : saved ? '版本已保存，恢复尚未完成。可重试恢复，或关闭并保留已保存版本。'
           : this.creationUncertain ? '保存结果尚未确认。重试会核对同一版本；关闭不会撤销可能已保存的版本。' : undefined;
         this.receipt.failure(error.message, message);

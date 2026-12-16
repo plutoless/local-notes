@@ -245,3 +245,32 @@ test('ending never applies a reviewed choice to a newer Action revision', async 
     assert.match(result.message, /Actions changed/);
   } finally { await fixture.close(); }
 });
+test('ending checks each parent at write time and rechecks membership after the last commit', async () => {
+  const fixture = await storageFixture();
+  try {
+    const initiatives = new InitiativeRepository(fixture.adapter), actions = new ActionRepository(fixture.adapter);
+    await initiatives.open(); await actions.open();
+    const initiative = (await initiatives.save({title: 'Delivery', status: 'active', goal: '', progress: ''})).record;
+    const initiativeId = initiative.entityId;
+    for (const description of ['First', 'Second']) await actions.save({description, initiativeId});
+    const [first, second] = await allRecords(actions, {initiativeId});
+    const cancel = action => ({kind: 'canceled', revision: action.revision});
+    const choices = {[first.entityId]: cancel(first), [second.entityId]: cancel(second)};
+    let pending;
+    // Queue a change after preflight but ahead of the next independent commit.
+    await assert.rejects(endInitiative(initiatives, actions, initiative, choices, initiative, () => {
+      pending = actions.save({...second, status: 'waiting'}, second);
+    }), /Action changed/);
+    const updated = (await pending).record;
+    assert.deepEqual((await actions.query({entityId: second.entityId})).actions, [updated]);
+    choices[second.entityId] = cancel(updated);
+    await assert.rejects(endInitiative(initiatives, actions, initiative, choices, initiative, () => {
+      pending = actions.save({description: 'Late arrival', initiativeId});
+    }), /Actions changed/);
+    const added = (await pending).record;
+    assert.equal((await allRecords(initiatives))[0].status, 'active');
+    await endInitiative(initiatives, actions, initiative, {[added.entityId]: cancel(added)});
+    assert.equal((await allRecords(initiatives))[0].status, 'ended');
+    assert.equal((await actions.history(first.entityId)).length, 2);
+  } finally { await fixture.close(); }
+});
