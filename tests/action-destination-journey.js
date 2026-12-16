@@ -90,6 +90,17 @@ export async function destinationJourney(page, fixture) {
   assert.equal(await decision.inputValue(), 'move:' + unavailable.entityId);
   assert.equal(await other.inputValue(), 'move:' + later.entityId);
   await checkGuidance(blocked, 'missing-transfer');
+  async function restoreMove(target) {
+    await page.reload();
+    await page.locator('[data-view=initiatives]').click();
+    await page.locator('#initiative-recover').click();
+    await decision.waitFor();
+    assert.equal(await decision.inputValue(), 'move:' + target.entityId);
+    assert.equal(await decision.locator('option:checked').innerText(), `移至 ${target.title}（不可用，请改选）`);
+    assert.equal(await other.inputValue(), 'move:' + later.entityId);
+    assert.equal(await page.locator('#initiative-progress').inputValue(), '保存迁移计划');
+  }
+  await restoreMove(unavailable);
   await decision.selectOption('move:' + endedOnTransfer.entityId);
   await interruptInitiativeEnding(fixture, initiatives, endedOnTransfer);
   await page.locator('#initiative-save').click();
@@ -100,6 +111,7 @@ export async function destinationJourney(page, fixture) {
   assert.deepEqual(await actions.history(task.entityId), [task]);
   assert.deepEqual((await initiatives.query({entityId: source.entityId})).actions, [source]);
   await checkGuidance(blocked, 'transfer');
+  await restoreMove(endedOnTransfer);
   await decision.selectOption('move:' + later.entityId);
   await page.locator('#initiative-save').click();
   await page.locator('#initiative-drawer').waitFor({state: 'hidden'});

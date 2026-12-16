@@ -311,7 +311,7 @@ export class ActionRepository {
   }
 
   #verifyCreationInput(attempt, record) {
-    if (this.entityType === 'topic' && record && canonicalRecordJSON(record) !== canonicalRecordJSON(attempt)) {
+    if (['action', 'topic'].includes(this.entityType) && record && canonicalRecordJSON(record) !== canonicalRecordJSON(attempt)) {
       throw Error('Saved revision does not match the creation attempt');
     }
   }

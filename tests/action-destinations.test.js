@@ -226,3 +226,20 @@ test('a lost immutable reassignment reply leaves a receipt that survives ending'
   assert.equal(receipt.record.status, 'completed');
   assert.equal((await actions.history(previous.entityId)).length, 3);
 });
+
+test('an unrelated Action under the attempted revision ID is not an assignment receipt', async t => {
+  const {fixture, actions, initiatives, initiative, create} = await workspace(t);
+  const previous = (await create({description: 'Independent'})).record;
+  const target = await initiative('Destination');
+  const fields = {description: 'Assign', initiativeId: target.entityId};
+  let attempt;
+  fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/'));
+  await assert.rejects(saveActionAssignment(actions, initiatives, fields, {previous, remember: record => { attempt = record; }}), /Not saved/);
+  const unrelated = {...attempt, description: 'Other edit', initiativeId: null};
+  await fixture.adapter('actionWrite', {workspaceId: attempt.workspaceId, entityType: 'action',
+    path: `revisions/${attempt.entityId}/${attempt.revision}.json`, text: JSON.stringify(unrelated)});
+  await assert.rejects(saveActionAssignment(actions, initiatives, fields, {previous, attempt}), /does not match/);
+  await assert.rejects(actions.creationCommitted(attempt), /does not match/);
+  await actions.open();
+  assert.deepEqual(await allRecords(actions), [unrelated]);
+});

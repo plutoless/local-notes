@@ -476,7 +476,17 @@ export class InitiativeScreen {
       this.endingCommitted.delete(id);
       delete this.pendingEvidence[id];
     }
-    this.destinationTitles = new Map(ending.targets.map(target => [target.entityId, target.title]));
+    this.destinationTitles = new Map(initiatives.map(target => [target.entityId, target.title]));
+    // Preserve a reviewed move when the destination disappears between saves.
+    // The label is for the draft only. Every retry still checks durable state.
+    const offered = new Set(ending.targets.map(target => target.entityId));
+    for (const choice of ending.choices) {
+      if (!choice.value.startsWith('move:')) continue;
+      const {target, targetTitle} = decisions[choice.action.entityId];
+      if (offered.has(target)) continue;
+      choice.unavailableTitle = this.destinationTitles.get(target) || targetTitle || '原目标事项';
+      this.destinationTitles.set(target, choice.unavailableTitle);
+    }
     this.decisionsView.render(ending);
     this.pendingDecisions = null;
     // Persist invalidations even when the user reloads again without editing.
@@ -519,7 +529,8 @@ export class InitiativeScreen {
         continue;
       }
       const [kind, target] = select.value.split(':');
-      decisions[select.dataset.action] = {kind, target, revision: select.dataset.revision};
+      const targetTitle = kind === 'move' ? this.destinationTitles?.get(target) : undefined;
+      decisions[select.dataset.action] = {kind, target, targetTitle, revision: select.dataset.revision};
     }
     // Even before the drawer disables a saved row, its receipt can only
     // establish history. It cannot authorize another change.
