@@ -11,7 +11,7 @@ import {titleOf,withTitle,safePath,resolveWikiTarget,escapeHTML as esc,renderMar
 import {native} from './bridge.js';
 import {captureMarkdown, isSavedCapture} from './task-drafts.js';
 import {InitiativeScreen} from './initiative-screen.js';
-import {allRecords, moveReferences, fingerprint} from './initiatives.js';
+import {allRecords, captureNoteMove, moveReferences, fingerprint} from './initiatives.js';
 import {FocusScreen} from './focus-screen.js';
 import {ActionScreen} from './action-screen.js';
 mountDocument(document.querySelector('#application-root'));
@@ -1061,6 +1061,8 @@ infoUI.on('rename', async () => {
       if (!safePath(path)) { shortFields.set('note-location',{invalid:true,error:'路径无效。请填写以 .md 结尾的相对路径。'}); return false; }
       if (path === original) return;
       await repairMovedLinks(workspaceId);
+      const intent = await captureNoteMove([actions.repository, organize.repository], original, path, workspaceId);
+      if (!ownsNote()) return false;
       let favoriteMove;
       try { favoriteMove = favoritesFor(workspaceId).prepareMove(original, path); }
       catch {
@@ -1075,7 +1077,6 @@ infoUI.on('rename', async () => {
       // Persist the acknowledged transfer before yielding to link repair or updating other hints.
       try { favoriteMove?.commit(); }
       catch (error) { notice('笔记已移动，但本机存储不可用。请在存储恢复后核对收藏。', true, error.message); }
-      const intent = {from: original, to: path, fingerprint: fingerprint(expected)};
       try { localStorage.setItem(linkRepairKey(workspaceId), JSON.stringify(intent)); }
       catch { sessionLinkRepairs.set(workspaceId, intent); }
       if (ownsNote()) rememberReading();
@@ -1218,13 +1219,18 @@ async function repairMovedLinks(workspaceId = rootKey) {
   checkWorkspace();
   await libraryScreen.library.open();
   checkWorkspace();
-  if (!organize.repository.ready || organize.repository.workspaceId !== workspaceId) await organize.repository.open();
+  const repositories = [actions.repository, initiatives.repository, libraryScreen.library.topics];
+  if (!intent.unavailable?.includes('candidate')) {
+    if (!organize.repository.ready || organize.repository.workspaceId !== workspaceId) await organize.repository.open();
+    repositories.push(organize.repository);
+  }
   checkWorkspace();
-  await moveReferences([actions.repository, initiatives.repository, libraryScreen.library.topics, organize.repository], intent.from, intent.to, workspaceId, intent.fingerprint);
+  await moveReferences(repositories, intent.from, intent.to, workspaceId, intent.links ? intent : undefined);
   checkWorkspace();
   sessionLinkRepairs.delete(workspaceId);
   localStorage.removeItem(linkRepairKey(workspaceId));
   infoUI.set({repair:false});
+  if (intent.unavailable?.length) notice('笔记已移动。部分行动或建议的来源无法核验，请在整理中核对。', true);
 }
 infoUI.on('repair', async () => { try { if (await flush()) { await repairMovedLinks(); await noteInitiatives(current); notice('已更新移动后的关联。', true); } } catch (error) { notice('关联尚未更新：'+error.message); } });
 

@@ -7,7 +7,7 @@ import {interruptTopicDecision} from './topic-fixture.js';
 import {Library} from '../web/library.js';
 import {fingerprint} from '../web/initiatives.js';
 import {ActionRepository} from '../web/actions.js';
-import {moveNote} from './form-journeys.js';
+import {moveNote, showReaderDetails, closeNoteInfo} from './form-journeys.js';
 import {storageFixture} from './action-adapter.js';
 
 const assets = process.env.LIBRARY_ASSETS_DIR || 'build/web';
@@ -16,6 +16,7 @@ const browser = await chromium.launch({executablePath: process.env.CHROME_PATH})
 try {
   await recoveryJourney('move-manual', ['A']);
   await recoveryJourney('move-automatic', ['A']);
+  await recoveryJourney('unavailable-store', ['A']);
   await recoveryJourney('topics', ['Atlas', 'Harbor', 'Summit', 'Delta']);
   await recoveryJourney('manual', ['A', 'B']);
   await recoveryJourney('automatic', ['A', 'B', 'C', 'D']);
@@ -74,6 +75,19 @@ async function recoveryJourney(mode, labels) {
     const recover = label => card(label).getByRole('button', {name: /^恢复已确认的决定/}).click();
     const receipt = (label, state) => card(label).getByText('处理决定：确认，' + state, {exact: true}).waitFor();
     await page.goto('https://notes.test/');
+    if (mode === 'unavailable-store') {
+      await page.locator('[data-view=notes]').click();
+      await page.locator('#items [data-path="A.md"]').click();
+      await page.locator('#reading').waitFor();
+      fixture.fail((cmd, args) => args.entityType === 'candidate' && ['actionFiles', 'actionQuery'].includes(cmd), 10);
+      await moveNote(page, 'ordinary.md');
+      await page.waitForFunction(() => document.querySelector('#file-path').textContent === 'ordinary.md');
+      await page.locator('#notice').filter({hasText: '来源无法核验'}).waitFor();
+      assert.equal(await readFile(join(fixture.root, 'ordinary.md'), 'utf8'), 'Original evidence for A');
+      await assert.rejects(readFile(join(fixture.root, 'A.md')), {code: 'ENOENT'});
+      console.log('Unavailable Candidate store allowed the ordinary Note move and reported unverified links');
+      return;
+    }
     if (type === 'topic') return await topicJourney({fixture, page, candidates, organize, card, recover, receipt});
     await organize();
     for (const label of labels.filter(label => label !== 'D')) {
@@ -89,11 +103,26 @@ async function recoveryJourney(mode, labels) {
       assert.deepEqual(await actions.history(target.entityId), []);
       await card('A').getByRole('button', {name: /^打开来源：A.md/}).click();
       await page.locator('#reading').waitFor();
+      if (mode === 'move-manual') {
+        fixture.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'pending');
+      }
       await moveNote(page, 'moved.md');
       await page.waitForFunction(() => document.querySelector('#file-path').textContent === 'moved.md');
       const moved = join(fixture.root, 'moved.md'), original = 'Original evidence for A';
       assert.equal(await readFile(moved, 'utf8'), original);
       await writeFile(join(fixture.root, 'A.md'), 'Unrelated replacement');
+      if (mode === 'move-manual') {
+        assert.equal((await candidates.query()).actions[0].sources[0].path, 'A.md');
+        await page.reload();
+        await page.locator('[data-view=notes]').click();
+        await page.locator('#items [data-path="moved.md"]').click();
+        await showReaderDetails(page);
+        await page.locator('#note-info-open').click();
+        await page.locator('#repair-links').click();
+        await page.waitForFunction(() => document.querySelector('#repair-links').hidden);
+        await closeNoteInfo(page);
+        assert.equal((await candidates.query()).actions[0].sources[0].path, 'moved.md');
+      }
       // Keep automatic recovery pending so the manual journey must use the retry control.
       if (mode === 'move-manual') await writeFile(moved, original + ' changed');
       await page.reload();
