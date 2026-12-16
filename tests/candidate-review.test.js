@@ -444,7 +444,14 @@ async function interruptedAction(t, secondSource = false) {
   await rename(join(f.root, from), join(f.root, to));
   await moveReferences([actions, candidates], from, to);
  }
- return {f, adapter, candidates, review, actions, pending, approved, move};
+ async function verifyRestoredSource(retry) {
+  assert.deepEqual(await actions.history(approved.entityId), []);
+  assert.equal((await allRecords(candidates))[0].review.state, 'pending');
+  await writeFile(join(f.root, 'moved.md'), text);
+  assert.equal((await retry.recover()).size, 0);
+  assert.equal((await allRecords(actions))[0].sources[0].path, 'moved.md');
+ }
+ return {f, adapter, candidates, review, actions, pending, approved, move, verifyRestoredSource};
 }
 
 for (const mode of ['manual', 'automatic']) test(`${mode} recovery opens the moved Note from the saved Action after restart`, async t => {
@@ -529,7 +536,7 @@ test('a lost receipt survives another move and later edits without changing eith
 });
 
 test('a Note replaced while recording a repaired pending target blocks its first Action write', async t => {
- const {f, adapter, candidates, actions, pending, approved, move} = await interruptedAction(t);
+ const {f, adapter, pending, move, verifyRestoredSource} = await interruptedAction(t);
  await move('reference.md', 'moved.md');
  const delayed = async (cmd, args) => {
   const result = await adapter(cmd, args);
@@ -541,11 +548,7 @@ test('a Note replaced while recording a repaired pending target blocks its first
  const reopened = new CandidateRepository(delayed); await reopened.open();
  const retry = new CandidateReview(delayed, reopened); await retry.open();
  assert.equal((await retry.recover()).get(pending.entityId)?.path, 'moved.md');
- assert.deepEqual(await actions.history(approved.entityId), []);
- assert.equal((await allRecords(candidates))[0].review.state, 'pending');
- await writeFile(join(f.root, 'moved.md'), text);
- assert.equal((await retry.recover()).size, 0);
- assert.equal((await allRecords(actions))[0].sources[0].path, 'moved.md');
+ await verifyRestoredSource(retry);
 });
 
 test('link repair completed during an evidence read prevents a stale first Action write', async t => {
@@ -597,7 +600,7 @@ test('a transiently unreadable Action revision cannot change the pending receipt
 });
 
 test('retry rechecks a repaired Note replaced while the first write waits', async t => {
- const {f, adapter, candidates, actions, review, pending, approved, move} = await interruptedAction(t);
+ const {f, adapter, candidates, review, pending, move, verifyRestoredSource} = await interruptedAction(t);
  await move('reference.md', 'moved.md');
  f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).entityType === 'action');
  assert.match((await review.recover()).get(pending.entityId).message, /Not saved/);
@@ -608,9 +611,5 @@ test('retry rechecks a repaired Note replaced while the first write waits', asyn
  }, candidates);
  await delayed.open();
  assert.equal((await delayed.recover()).get(pending.entityId)?.path, 'moved.md');
- assert.deepEqual(await actions.history(approved.entityId), []);
- assert.equal((await allRecords(candidates))[0].review.state, 'pending');
- await writeFile(join(f.root, 'moved.md'), text);
- assert.equal((await review.recover()).size, 0);
- assert.equal((await allRecords(actions))[0].sources[0].path, 'moved.md');
+ await verifyRestoredSource(review);
 });
