@@ -149,7 +149,7 @@ export class CandidateReview {
     this.targets = {action: new ActionRepository(adapter), initiative: new InitiativeRepository(adapter), topic: new TopicRepository(adapter)};
   }
   serialize(operation) { const result = this.queue.then(operation); this.queue = result.catch(() => {}); return result; }
-  async open() { for (const repo of Object.values(this.targets)) await repo.open(); }
+  async open() { for (const repo of Object.values(this.targets)) await repo.open({readOnly: true}); }
   async evidence(candidate) {
     if (!candidate.sources.length) throw Error('Missing evidence; analyze again');
     const sources = [];
@@ -167,7 +167,7 @@ export class CandidateReview {
     if (!attachedUnfinishedAction(target)) return;
     const initiatives = this.targets.initiative;
     if (initiatives.workspaceId !== candidate.workspaceId) throw Error('Workspace changed; reopen the candidate');
-    const {current: destination} = await initiatives.serialize(() => initiatives.recover({entityId: target.initiativeId}));
+    const {current: destination} = await initiatives.serialize(() => initiatives.recover({repairEntityId: target.initiativeId}));
     if (initiatives.workspaceId !== candidate.workspaceId) throw Error('Workspace changed; reopen the candidate');
     if (!destination || destination.deleted || destination.syncState || destination.status === 'ended') {
       throw new CandidateDestinationError(candidate, destination?.title,
@@ -235,10 +235,12 @@ export class CandidateReview {
     if (attachedUnfinishedAction(review.target)) {
       await withInitiativeActionChange(candidate.workspaceId, review.target.initiativeId, () => this.finishTarget(candidate, review.target));
     } else if (review.target) await this.finishTarget(candidate, review.target);
-    return (await this.candidates.save({...candidate, review: {...review, state: 'done'}}, candidate)).record;
+    return (await this.candidates.save({...candidate, review: {...review, state: 'done'}}, candidate, null, false, undefined, {repairEntityId: candidate.entityId})).record;
   }
   async finishTarget(candidate, target) {
-    const repo = this.targets[target.entityType]; repo.validate(target); await repo.recover();
+    const repo = this.targets[target.entityType], recovery = {repairEntityId: target.entityId};
+    repo.validate(target);
+    await repo.recover(recovery);
     const history = await repo.history(target.entityId);
     const written = history.find(r => r.revision === target.revision);
     if (written && !sameRevisionContent(written, target)) throw Error('Target revision content conflicts with the confirmed decision');
@@ -246,13 +248,13 @@ export class CandidateReview {
       await this.evidence(candidate);
       // Keep a competing review as a branch without overwriting the reviewed target.
       const competing = history.length && !target.parents.includes(repo.heads.get(target.entityId));
-      await repo.save({}, null, target, false, record => this.checkActionDestination(candidate, record));
+      await repo.save({}, null, target, false, record => this.checkActionDestination(candidate, record), recovery);
       if (competing) {
-        await repo.recover();
+        await repo.recover(recovery);
         throw Error('Target changed; resolve synchronization conflict before finishing review');
       }
     }
-    await repo.recover();
+    await repo.recover(recovery);
     if (repo.conflicts.has(target.entityId)) throw Error('Resolve target synchronization conflict first');
   }
   recover(selected) {
@@ -264,18 +266,20 @@ export class CandidateReview {
     };
     return this.serialize(async () => {
       checkWorkspace();
+      const failures = new Map();
+      const onRepairError = (id, error) => failures.set(id, error);
       let records;
       if (selected) records = [selected];
       else {
-        await this.candidates.recover();
+        await this.candidates.recover({onRepairError});
         records = await allRecords(this.candidates);
       }
-      const failures = new Map();
       for (const record of records) {
-        if (record.review?.state !== 'pending' || record.syncState) continue;
+        if (record.review?.state !== 'pending' || record.syncState || failures.has(record.entityId)) continue;
         checkWorkspace();
-        const {current} = await this.candidates.recover({entityId: record.entityId});
+        const {current} = await this.candidates.recover({repairEntityId: record.entityId, onRepairError});
         checkWorkspace();
+        if (failures.has(record.entityId)) continue;
         try {
           if (current?.syncState) throw Error('Resolve candidate synchronization conflict first');
           if (!current || current.deleted || current.review?.state !== 'pending') continue;

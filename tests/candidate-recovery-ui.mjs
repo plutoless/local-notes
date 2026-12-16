@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {readFile, writeFile} from 'node:fs/promises';
+import {readFile, rename, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {CandidateRepository, batchesFor, validateResponse} from '../web/organization.js';
@@ -34,10 +34,8 @@ async function recoveryJourney(mode) {
       await candidates.save({...fields, status: 'suggested'});
     }
     const reads = [];
-    let unreadable = false;
     await page.exposeFunction('bridge', async request => {
       try {
-        if (unreadable && request.cmd === 'actionFiles' && request.entityType === 'candidate') throw Error('Workspace directory unavailable');
         if (request.cmd === 'read') {
           reads.push(request.path);
           return {text: await readFile(join(fixture.root, request.path), 'utf8')};
@@ -101,6 +99,9 @@ async function recoveryJourney(mode) {
     await receipt('B', '已保存');
     await recover('A');
     await card('A').locator('.candidate-error').filter({hasText: 'A.md'}).waitFor();
+    const diagnostic = card('A').locator('.candidate-error details');
+    await diagnostic.getByText('查看技术详情').click();
+    assert.match(await diagnostic.locator('pre').innerText(), /Source changed/);
     assert.equal(await page.locator('#ai-review-feedback').textContent(), '');
     await page.reload();
     await organize();
@@ -120,11 +121,14 @@ async function recoveryJourney(mode) {
         await page.screenshot({path: process.env.RECOVERY_SCREENSHOT});
       }
       await page.locator('[data-view=notes]').click();
-      unreadable = true;
+      const offlineRoot = fixture.root + '-unavailable';
+      await rename(fixture.root, offlineRoot);
       await organize();
       await page.locator('#ai-review-feedback').filter({hasText: '重新打开整理'}).waitFor();
+      await page.locator('#ai-review-feedback summary').click();
+      assert.match(await page.locator('#ai-review-feedback pre').innerText(), /Workspace directory unavailable/);
       assert.equal(await page.locator('[data-candidate]').count(), 0);
-      unreadable = false;
+      await rename(offlineRoot, fixture.root);
       await page.reload();
       await organize();
       await receipt('B', '已保存');

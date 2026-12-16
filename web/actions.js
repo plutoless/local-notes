@@ -46,7 +46,7 @@ export class ActionRepository {
   }
   request(cmd, args = {}, timeoutMs) { return this.adapter(cmd, {workspaceId: this.workspaceId, entityType: this.entityType, ...args}, timeoutMs); }
   open(options) { return this.serialize(() => this.#openWorkspace(options)); }
-  async #openWorkspace({cached = false, progress = () => {}} = {}) {
+  async #openWorkspace({cached = false, readOnly = false, progress = () => {}} = {}) {
     this.ready = false; this.indexedSnapshot = null;
     const workspace = await this.adapter('workspace');
     if (workspace.workspaceId !== this.workspaceId) {
@@ -71,7 +71,7 @@ export class ActionRepository {
         return {...workspace, warnings: []};
       }
     }
-    const recovery = await this.recover();
+    const recovery = await this.recover({readOnly});
     this.ready = true;
     return {...workspace, ...recovery};
   }
@@ -84,7 +84,7 @@ export class ActionRepository {
       return result;
     });
   }
-  async recover({readOnly = false, creationAttempt, entityId = creationAttempt?.entityId, timeoutMs = creationAttempt && storageReceiptTimeout} = {}) {
+  async recover({readOnly = false, repairEntityId, onRepairError, creationAttempt, entityId = repairEntityId ?? creationAttempt?.entityId, timeoutMs = creationAttempt && storageReceiptTimeout} = {}) {
     const workspace = this.workspaceId, generation = this.workspaceGeneration;
     const checkWorkspace = () => {
       if (generation !== this.workspaceGeneration) throw Error('Workspace changed during record recovery');
@@ -94,6 +94,8 @@ export class ActionRepository {
       try { return await this.request(cmd, {...args, workspaceId: workspace}, timeoutMs); }
       finally { checkWorkspace(); }
     };
+    // Always inspect the full revision graph for conflicts. Card recovery may repair one record's files.
+    const canRepair = id => !readOnly && (!repairEntityId || id === repairEntityId);
     this.progress?.('Reading confirmed revisions…');
     const result = await request('actionFiles', {known: this.fileStamps || {}});
     // A workspace bind can run between the adapter's guard and this continuation.
@@ -134,7 +136,7 @@ export class ActionRepository {
         const history = revisions.get(record.entityId) || new Map();
         if (history.has(record.revision) && JSON.stringify(history.get(record.revision)) !== JSON.stringify(record)) throw Error('Revision identity has incompatible content');
         // Preserve a current file or Syncthing conflict copy before any repair can replace it.
-        if (!readOnly && path !== revisionPath && !Object.hasOwn(files, revisionPath)) {
+        if (canRepair(record.entityId) && path !== revisionPath && !Object.hasOwn(files, revisionPath)) {
           await request('actionWrite', {path: revisionPath, text: JSON.stringify(record)});
           checkWorkspace();
         }
@@ -156,8 +158,14 @@ export class ActionRepository {
         continue;
       }
       const record = state.tips[0];
-      if (!readOnly && !damaged.has(`${this.collection}/${id}.json`) && (currents.get(id)?.revision !== record.revision || JSON.stringify(currents.get(id)) !== JSON.stringify(record))) {
-        await request('actionWrite', {path: `${this.collection}/${id}.json`, text: JSON.stringify(record)});
+      if (canRepair(id) && !damaged.has(`${this.collection}/${id}.json`) && (currents.get(id)?.revision !== record.revision || JSON.stringify(currents.get(id)) !== JSON.stringify(record))) {
+        try {
+          await request('actionWrite', {path: `${this.collection}/${id}.json`, text: JSON.stringify(record)});
+        } catch (error) {
+          checkWorkspace();
+          if (!onRepairError) throw error;
+          onRepairError(id, error);
+        }
         checkWorkspace();
       }
       records.push(record);
@@ -305,12 +313,12 @@ export class ActionRepository {
         sources: structuredClone(fields.sources || []), modifiedAt: this.now()
       });
   }
-  save(fields, previous = null, retry = null, resolution = false, beforeCommit) {
+  save(fields, previous = null, retry = null, resolution = false, beforeCommit, recoveryOptions) {
     const generation = this.workspaceGeneration;
     return this.serialize(async () => {
       if (!this.ready) throw Error('Workspace is not ready; reopen it');
       if (generation !== this.workspaceGeneration || (previous && previous.workspaceId !== this.workspaceId) || (retry && retry.workspaceId !== this.workspaceId)) throw Error('Workspace changed; reopen the action');
-      if (previous || this.needsRefresh) await this.recover(); this.needsRefresh = false;
+      if (previous || this.needsRefresh) await this.recover(recoveryOptions); this.needsRefresh = false;
       this.resolving = null;
       if (resolution) {
         const conflict = this.conflicts?.get(previous.entityId);
@@ -325,7 +333,7 @@ export class ActionRepository {
       delete record.syncState; this.resolving = null;
       this.validate(record);
       if (beforeCommit) await beforeCommit(record, previous);
-      return this.#writeRecord(record);
+      return this.#writeRecord(record, undefined, recoveryOptions);
     });
   }
 
@@ -361,7 +369,7 @@ export class ActionRepository {
     });
   }
 
-  async #writeRecord(record, acknowledgementTimeout) {
+  async #writeRecord(record, acknowledgementTimeout, recoveryOptions) {
     let revisionSaved = false;
     try {
       await this.request('actionWrite', {path: `revisions/${record.entityId}/${record.revision}.json`, text: JSON.stringify(record)}, acknowledgementTimeout);
@@ -378,7 +386,7 @@ export class ActionRepository {
       // A verified immutable revision is a recoverable commit. Recovery must finish before success.
       if (revisionSaved) {
         try {
-          const recovery = await this.recover(acknowledgementTimeout ? {creationAttempt: record} : undefined);
+          const recovery = await this.recover(acknowledgementTimeout ? {creationAttempt: record} : recoveryOptions);
           if (acknowledgementTimeout && (!recovery.committed || recovery.current.deleted || this.conflicts.has(record.entityId))) {
             throw Error('Creation could not be verified');
           }

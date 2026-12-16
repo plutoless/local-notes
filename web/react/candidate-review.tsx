@@ -1,6 +1,7 @@
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {Button} from './components';
+import {Feedback} from './presentation';
 import {Field, FieldError, FieldLabel} from './ui/field';
 import {Textarea} from './ui/textarea';
 import {candidateEditable, candidateDestinationMessage} from '../candidate-review-model.js';
@@ -14,7 +15,7 @@ export interface CandidateRecord {
   review?:{decision:CandidateDecision;state:'pending'|'done';suggestion:string;target?:unknown};
 }
 export interface CandidateCardModel {
-  record:CandidateRecord; error?:string; description:string; target:string; showEnded?:boolean; dirty:boolean; recovered?:boolean; stale?:boolean;
+  record:CandidateRecord; error?:{message:string;diagnostic:string}; description:string; target:string; showEnded?:boolean; dirty:boolean; recovered?:boolean; stale?:boolean;
   disclosures:Record<string,boolean>;
 }
 export interface CandidateReviewModel {
@@ -69,7 +70,7 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
     const destination = model.destinations.find(i => i.entityId === target);
     const selectedEnded = destination?.status === 'ended';
     const blockedAttachment = r.candidateType === 'action' && Boolean(target) && (!destination || selectedEnded);
-    const error = cardError || (editable && blockedAttachment && !showEnded ? candidateDestinationMessage(destination?.title, selectedEnded, false) : '');
+    const message = cardError?.message || (editable && blockedAttachment && !showEnded ? candidateDestinationMessage(destination?.title, selectedEnded, false) : '');
     return <article key={`${r.workspaceId}:${r.entityId}`} className="suggestion-card" data-candidate={r.entityId} data-workspace={r.workspaceId} tabIndex={-1} onFocus={()=>c.activate(r.entityId)} aria-label={`建议：${r.description}`}>
       <h3>{types[r.candidateType]}：{r.description}</h3>
       <div className="candidate-context">
@@ -106,7 +107,7 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
         <div className="organization-actions">{(Object.keys(decisions) as CandidateDecision[]).map(decision=><Button key={decision} className={decision==='confirm'?'primary':'quiet ui-compact'} disabled={model.busy || (decision === 'attach' && blockedAttachment)} aria-label={`${decisions[decision]}：${r.description}`} onClick={e=>c.decide(r,decision,e.currentTarget)}>{decisions[decision]}</Button>)}</div>
       </div>}
       {r.review?.state==='pending'&&!r.syncState&&<Button className="secondary" disabled={model.busy} aria-label={`恢复已确认的决定：${r.description}`} onClick={e=>c.recover(r,e.currentTarget)}>恢复已确认的决定</Button>}
-      <p className="candidate-error ui-feedback" data-state="failed" role="status">{error}</p>
+      <div className="candidate-error ui-feedback" data-state="failed" role="status"><Feedback message={message} diagnostic={cardError?.diagnostic}/></div>
       {details('建议记录详情', <>
         <ul>{r.sources.map((source,index) => <li key={`${source.fragmentId}:${index}`}>{source.path} [{source.start}–{source.end}]：{source.fingerprint}</li>)}</ul>
         <pre>{JSON.stringify({entityId:r.entityId,revision:r.revision,review:r.review||null},null,2)}</pre>

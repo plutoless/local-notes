@@ -1,10 +1,17 @@
 import {organizationView, candidateReviewView, readCandidateDraft, candidateDestinationMessage, actionControl} from './assets/react-host.js';
-import {drawer, requestTaskLeave, pageAvailability} from './presentation.js';
+import {drawer, requestTaskLeave, pageAvailability, feedback} from './presentation.js';
 import {native} from './bridge.js';
 import {CandidateRepository, Organization, CandidateReview, CandidateDestinationError, CandidateSourceError} from './organization.js';
 import {allRecords} from './initiatives.js';
 const $ = selector => document.querySelector(selector);
 const invalidSettings = '请修正服务地址或模型后再保存。';
+function candidateProblemMessage(error) {
+  if (error instanceof CandidateSourceError) return `来源已变化或无法核验。请打开「${error.path}」核对后再试。`;
+  if (error instanceof CandidateDestinationError) return candidateDestinationMessage(error.destination, error.ended, error.pending);
+  if (/conflict/i.test(error.message)) return '存在同步冲突，请打开「同步检查」核对后再试。';
+  if (/changed/i.test(error.message)) return '工作目录或内容已变化，请重新打开并核对。';
+}
+
 export class OrganizeScreen {
   constructor(openNote) {
     this.openNote = openNote; this.repository = new CandidateRepository(native); this.organization = new Organization(native, this.repository); this.offset = 0; this.review = new CandidateReview(native, this.repository); this.drafts = new Map(); this.selected = new Set();
@@ -224,10 +231,9 @@ export class OrganizeScreen {
       if (!current()) return;
       const diagnostic = error.message;
       let message = '操作未完成。请重试，已保存的建议和未保存的编辑仍保留。';
-      if (error instanceof CandidateDestinationError) {
-        candidateId = error.candidateId;
-        message = candidateDestinationMessage(error.destination, error.ended, error.pending);
-      } else if (/canceled|cancelled/i.test(diagnostic)) message = '已取消分析，已保存的建议仍保留。';
+      const cardMessage = candidateId && candidateProblemMessage(error);
+      if (cardMessage) message = cardMessage;
+      else if (/canceled|cancelled/i.test(diagnostic)) message = '已取消分析，已保存的建议仍保留。';
       else if (/configuration|HTTPS|endpoint|model/i.test(diagnostic)) message = '服务尚不可用，请检查 AI 服务地址、模型和凭证后重试。';
       else if (/offline|connection|network/i.test(diagnostic)) message = '连接失败。请检查网络和服务设置后重试，已保存的建议仍可核对。';
       else if (/timeout|rate limit|service failed/i.test(diagnostic)) message = '服务暂时未完成分析，请稍后重试。已保存的建议仍保留。';
@@ -239,11 +245,11 @@ export class OrganizeScreen {
       else if (/conflict|changed|workspace/i.test(diagnostic)) message = '工作目录或内容已变化，请重新打开并核对。';
       if (this.settingsDrawer.panel.open) this.state.settingsError = diagnostic === invalidSettings ? '' : message;
       if (candidateId) {
-        this.candidateErrors.set(candidateId, message);
+        this.candidateErrors.set(candidateId, {message, diagnostic});
         this.renderCandidates();
       }
       if (reviewSection) {
-        this.reviewSectionError = '暂无法读取工作目录中的建议。请重新打开整理后重试。';
+        this.reviewSectionError = diagnostic;
         this.candidateRecords = null;
         this.candidateLoadFailed = true;
         this.renderCandidates();
@@ -262,7 +268,7 @@ export class OrganizeScreen {
     await this.attempt(async () => {
       await this.attempt(async () => {
         const previousWorkspace = this.repository.workspaceId;
-        await this.repository.open(); if (!current()) return;
+        await this.repository.open({readOnly: true}); if (!current()) return;
         if (previousWorkspace !== this.repository.workspaceId) this.resetSelection(true);
         await this.review.open(); if (!current()) return;
         this.status('正在载入已保存的建议…');
@@ -324,19 +330,17 @@ export class OrganizeScreen {
   }
   showRecoveryErrors(failures) {
     for (const [id, error] of failures) {
-      let message = '恢复未完成，已确认的决定仍保留。请重试。';
-      if (error instanceof CandidateSourceError) message = `来源已变化或无法核验。请打开「${error.path}」核对后再试。`;
-      else if (error instanceof CandidateDestinationError) message = candidateDestinationMessage(error.destination, error.ended, error.pending);
-      else if (/conflict/i.test(error.message)) message = '存在同步冲突，请打开「同步检查」核对后再试。';
-      else if (/changed/i.test(error.message)) message = '内容已变化，请重新打开并核对。';
-      this.candidateErrors.set(id, message);
+      const message = candidateProblemMessage(error) || '恢复未完成，已确认的决定仍保留。请重新打开整理后重试。';
+      this.candidateErrors.set(id, {message, diagnostic: error.message});
     }
   }
   renderCandidates() {
     if (!this.candidateUI) return;
     const records = this.candidateRecords || [];
-    const feedback = $('#ai-review-feedback'), message = this.reviewSectionError || '';
-    if (feedback.textContent !== message) feedback.textContent = message;
+    if (this.visibleReviewError !== this.reviewSectionError) {
+      this.visibleReviewError = this.reviewSectionError;
+      feedback($('#ai-review-feedback'), this.reviewSectionError ? '暂无法读取工作目录中的建议。请重新打开整理后重试。' : '', this.reviewSectionError);
+    }
     this.candidateUI.render({cards: records.map(record => ({record, error: this.candidateErrors.get(record.entityId),
       description: this.drafts.get(record.entityId) ?? record.review?.suggestion ?? record.description,
       dirty: this.drafts.has(record.entityId), recovered: this.recoveredDrafts.has(record.entityId), stale: this.drafts.has(record.entityId) && this.draftRevisions.get(record.entityId) !== record.revision, target: this.candidateContext.get(record.entityId)?.target || '', showEnded: Boolean(this.candidateContext.get(record.entityId)?.showEnded), disclosures: this.candidateContext.get(record.entityId)?.disclosures || {}})),
