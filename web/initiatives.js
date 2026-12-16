@@ -137,8 +137,14 @@ export async function sourceState(source, read, list) {
     return unavailable;
   }
 }
-// Moving in the app updates every confirmed reference, preserving action and initiative IDs.
-export async function moveReferences(repositories, from, to, workspaceId = repositories[0]?.workspaceId) {
+// Link repair scans Actions before Candidates. A new Action must not slip between those scans.
+export function withNoteLinkChange(workspaceId, operation) {
+  return withRecordChange(`note-links:${workspaceId}`, operation);
+}
+export function moveReferences(repositories, from, to, workspaceId = repositories[0]?.workspaceId) {
+  return withNoteLinkChange(workspaceId, () => repairReferences(repositories, from, to, workspaceId));
+}
+async function repairReferences(repositories, from, to, workspaceId) {
   const moved = source => source.path === from ? {...source, path: to} : source;
   for (const repository of repositories) {
     const checkWorkspace = () => {

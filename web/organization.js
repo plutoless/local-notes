@@ -1,5 +1,5 @@
 import {ActionRepository, validateAction, newUUID} from './actions.js';
-import {fingerprint, allRecords, InitiativeRepository, unfinished, validateInitiative, withInitiativeActionChange} from './initiatives.js';
+import {fingerprint, allRecords, InitiativeRepository, unfinished, validateInitiative, withInitiativeActionChange, withNoteLinkChange} from './initiatives.js';
 import {TopicRepository} from './library.js';
 import {safePath} from './core.js';
 export const CANDIDATE_TYPES = ['initiative', 'topic', 'relationship', 'progress', 'action'];
@@ -272,19 +272,17 @@ export class CandidateReview {
     if (written && !sameRevisionContent(written, target)) throw Error('Target revision content conflicts with the confirmed decision');
     if (!written) {
       const sources = await this.evidence(candidate);
-      const moved = target.entityType === 'action' && sources.some((source, i) => source.path !== target.sources[i].path);
-      if (moved) {
-        target = {...target, sources};
-        // Record the exact revision to reconcile if the Action commits but its receipt is lost.
-        candidate = (await this.candidates.save({...candidate, review: {...candidate.review, target}}, candidate,
-          null, false, undefined, {repairEntityId: candidate.entityId})).record;
-      }
       // Keep a competing review as a branch without overwriting the reviewed target.
       const competing = history.length && !target.parents.includes(repo.heads.get(target.entityId));
-      await repo.save({}, null, target, false, async record => {
-        await this.checkTarget(candidate, record);
-        if (moved) await this.evidence(candidate);
-      }, recovery);
+      const save = decision => repo.save({}, null, decision.review.target, false,
+        record => this.checkTarget(decision, record), recovery);
+      if (target.entityType === 'action') {
+        candidate = await withNoteLinkChange(candidate.workspaceId, async () => {
+          const current = await this.prepareActionWrite(candidate, sources);
+          await save(current);
+          return current;
+        });
+      } else await save(candidate);
       if (competing) {
         await repo.recover(recovery);
         throw Error('Target changed; resolve synchronization conflict before finishing review');
@@ -292,6 +290,22 @@ export class CandidateReview {
     }
     await repo.recover(recovery);
     if (repo.conflicts.has(target.entityId)) throw Error('Resolve target synchronization conflict first');
+    return candidate;
+  }
+  async prepareActionWrite(candidate, sources) {
+    const {target} = candidate.review;
+    const scope = {repairEntityId: candidate.entityId};
+    if (sources.some((source, i) => source.path !== target.sources[i].path)) {
+      // Save checks the reviewed parent and pins the exact revision for receipt recovery.
+      const review = {...candidate.review, target: {...target, sources}};
+      const {record} = await this.candidates.save({...candidate, review}, candidate, null, false, undefined, scope);
+      await this.evidence(record);
+      return record;
+    }
+    // A move may have completed while the original evidence read was in flight.
+    const {current} = await this.candidates.serialize(() => this.candidates.recover(scope));
+    if (current?.syncState) throw Error('Resolve candidate synchronization conflict first');
+    if (current?.revision !== candidate.revision) throw Error('Candidate changed; review again');
     return candidate;
   }
   recover(selected) {
