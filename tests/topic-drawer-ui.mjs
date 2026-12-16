@@ -149,7 +149,7 @@ try {
     await page.locator('[data-view=notes]').click();await open(); assert.equal(await page.locator('#topic-name').inputValue(),'恢复的主题草稿');
     await page.locator('#topic-cancel').click();await page.getByRole('button',{name:'放弃更改并离开',exact:true}).click();
     const countBeforeRecovery=await page.locator('#library-topic option').count();
-    await open(); await page.locator('#topic-name').fill('已提交待恢复'); let recoveryQueries=0; fixture.fail(cmd=>cmd==='actionQuery' && ++recoveryQueries===2); await submit.click();
+    await open(); await page.locator('#topic-name').fill('已提交待恢复'); fixture.fail(cmd=>cmd==='actionQuery'); await submit.click();
     await page.getByText('主题版本已保存，恢复尚未完成。名称暂时锁定，请重试恢复。',{exact:true}).waitFor();
     assert.equal(await page.locator('#topic-name').isDisabled(),true);
     assert.equal(await submit.textContent(),'重试恢复');
@@ -175,6 +175,14 @@ try {
   console.log('PASS topic drawer layout, invalid input, dirty guards, focus, failed write/retry, real persistence, rename/reopen, clean cancel, recovery and unchanged Markdown');
 } finally { await browser.close(); await fixture.close(); if(alternateFixture)await alternateFixture.close(); }
 
+async function reopenLibrary(page) {
+  await page.reload();
+  await page.locator('.home-tools').waitFor();
+  await page.locator('[data-view=notes]').click();
+  await page.locator('#items [data-path]').first().waitFor();
+  await page.waitForFunction(() => !document.querySelector('#library-progress').textContent);
+}
+
 async function verifyInterruptedCreation(page, workspace, otherWorkspace) {
   const name = page.locator('#topic-name');
   const submit = page.locator('#topic-drawer button[type=submit]');
@@ -183,13 +191,6 @@ async function verifyInterruptedCreation(page, workspace, otherWorkspace) {
     const {workspaceId} = await workspace.adapter('workspace');
     return (await workspace.adapter('actionQuery', {workspaceId, entityType: 'topic'})).actions;
   };
-  async function openLibrary() {
-    await page.reload();
-    await page.locator('.home-tools').waitFor();
-    await page.locator('[data-view=notes]').click();
-    await page.locator('#items [data-path]').first().waitFor();
-    await page.waitForFunction(() => !document.querySelector('#library-progress').textContent);
-  }
   async function classify(path, topic) {
     await page.locator(`#items [data-path="${path}"]`).click();
     await showReaderDetails(page);
@@ -200,7 +201,7 @@ async function verifyInterruptedCreation(page, workspace, otherWorkspace) {
   }
 
   await writeFile(join(workspace.root, 'other.md'), '# Previously classified note');
-  await openLibrary();
+  await reopenLibrary(page);
   await page.locator('#library-create-topic').click();
   await name.fill('Initial name');
   workspace.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/'));
@@ -214,12 +215,12 @@ async function verifyInterruptedCreation(page, workspace, otherWorkspace) {
 
   // Restart in another Workspace while the original drawer has a pending attempt.
   activeFixture = otherWorkspace;
-  await openLibrary();
+  await reopenLibrary(page);
   await page.locator('#library-create-topic').click();
   assert.equal(await name.inputValue(), '');
   assert.equal(await filter.getByRole('option', {name: 'Initial name', exact: true}).count(), 0);
   activeFixture = workspace;
-  await openLibrary();
+  await reopenLibrary(page);
   await page.locator('#library-create-topic').click();
   assert.equal(await name.inputValue(), 'Initial name');
   await name.fill('Existing Topic');
@@ -243,7 +244,7 @@ async function verifyInterruptedCreation(page, workspace, otherWorkspace) {
   await rejectAttemptDrafts(page);
   await submit.click();
   await page.locator('#topic-drawer').waitFor({state: 'hidden'});
-  await openLibrary();
+  await reopenLibrary(page);
   const option = filter.getByRole('option', {name: 'Recovered Topic', exact: true});
   assert.equal(await option.count(), 1);
   assert.equal(await option.getAttribute('value'), entityId);
@@ -258,7 +259,7 @@ async function verifyInterruptedCreation(page, workspace, otherWorkspace) {
   await page.locator('#topic-cancel').click();
   await page.getByRole('button', {name: '放弃更改并离开'}).click();
   await classify('reference.md', 'Recovered Topic');
-  await openLibrary();
+  await reopenLibrary(page);
   for (const [id, path] of [[entityId, 'reference.md'], [existing.entityId, 'other.md']]) {
     await filter.selectOption(id);
     await page.locator(`#items [data-path="${path}"]`).waitFor();
@@ -284,10 +285,7 @@ async function rejectAttemptDrafts(page) {
 }
 
 async function verifyPrivateStorageRetry(page, workspace) {
-  await page.reload();
-  await page.locator('.home-tools').waitFor();
-  await page.locator('[data-view=notes]').click();
-  await page.locator('#items [data-path="reference.md"]').waitFor();
+  await reopenLibrary(page);
   await page.locator('#library-create-topic').click();
   const input = page.locator('#topic-name');
   const submit = page.locator('#topic-drawer button[type=submit]');
@@ -302,18 +300,12 @@ async function verifyPrivateStorageRetry(page, workspace) {
     assert.deepEqual(await readdir(revisions), []);
   }
   await page.evaluate(() => window.restoreDraftStorage());
-  await page.reload();
-  await page.locator('.home-tools').waitFor();
-  await page.locator('[data-view=notes]').click();
-  await page.locator('#items [data-path="reference.md"]').waitFor();
+  await reopenLibrary(page);
   await page.locator('#library-create-topic').click();
   assert.equal(await input.inputValue(), 'Private storage retry');
   await submit.click();
   await page.locator('#topic-drawer').waitFor({state: 'hidden'});
-  await page.reload();
-  await page.locator('.home-tools').waitFor();
-  await page.locator('[data-view=notes]').click();
-  await page.locator('#items [data-path="reference.md"]').waitFor();
+  await reopenLibrary(page);
   const ids = await readdir(revisions);
   assert.equal(ids.length, 1);
   const [id] = ids;

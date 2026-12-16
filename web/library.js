@@ -89,6 +89,12 @@ export class WorkspaceFavorites {
   }
 }
 
+function requireAvailableTopicName(topics, title, owner) {
+  if (topics.some(topic => topic.entityId !== owner && topic.description.trim() === title)) {
+    throw Error('已存在同名主题，请选择已有主题。');
+  }
+}
+
 export class TopicRepository extends ActionRepository {
   constructor(adapter) {
     super(adapter, {entityType: 'topic', validate(record) {
@@ -96,6 +102,14 @@ export class TopicRepository extends ActionRepository {
       if (record.entityType !== 'topic') throw Error('Invalid topic');
       return record;
     }});
+  }
+
+  createTopic(fields, attempt, remember) {
+    return this.saveCreation(fields, attempt, remember, async record => {
+      // A retry has already reconciled. A fresh creation can follow a discarded lost receipt.
+      if (!attempt) await this.recover();
+      requireAvailableTopicName(JSON.parse(this.indexedSnapshot), record.description, record.entityId);
+    });
   }
 }
 // Strip only a complete leading frontmatter block; malformed/plain text stays source text.
@@ -211,21 +225,12 @@ export class Library {
   async saveTopic(name, previous = null, retry = null, note = null, remember = () => {}) {
     const title = name?.trim();
     if (!title) throw Error('请填写主题名称');
-    const requireAvailableName = async (index, owner) => {
-      const topics = await allRecords(index, {search: title});
-      if (topics.some(topic => topic.entityId !== owner && topic.description.trim() === title)) {
-        throw Error('已存在同名主题，请选择已有主题。');
-      }
-    };
-    if (!retry) await requireAvailableName(this.topics, previous?.entityId);
+    if (previous && !retry) requireAvailableTopicName(await allRecords(this.topics), title, previous.entityId);
     const fields = {...previous, description: title};
     if (!previous && note) fields.sources = retry?.sources ?? [{path: note.path, quote: '', fingerprint: note.fingerprint}];
-    // saveCreation holds the queue and has already rebuilt the index from revisions.
-    // Only a retry that will write needs the name check; a receipt keeps its identity.
-    const checkRetryName = record => requireAvailableName({query: args => this.topics.request('actionQuery', args)}, record.entityId);
     const saved = previous
       ? await this.topics.save(fields, previous, retry)
-      : await this.topics.saveCreation(fields, retry, remember, retry ? checkRetryName : undefined);
+      : await this.topics.createTopic(fields, retry, remember);
     try {
       this.records = await allRecords(this.topics);
       if (note && (await this.request('referenceTags', {path: note.path, topics: this.records.filter(t => t.sources.some(s => s.path === note.path)).map(t => t.entityId).join(',')})).changed) this.revision++;

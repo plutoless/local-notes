@@ -7,7 +7,7 @@ test('topic list failure after commit retries the same revision without duplicat
   const fixture = await storageFixture();
   try {
     const library = new Library(fixture.adapter); await library.open();
-    let queries = 0; fixture.fail(cmd => cmd === 'actionQuery' && ++queries === 2);
+    fixture.fail(cmd => cmd === 'actionQuery');
     let failure;
     try { await library.saveTopic('保留已提交主题'); } catch (error) { failure = error; }
     assert.equal(failure?.revisionSaved, true);
@@ -49,21 +49,27 @@ test('contextual topic index failure retries the same linked immutable revision'
   } finally { await fixture.close(); }
 });
 
+function loseFirstRevisionReply(adapter) {
+  let pending = true;
+  return async (cmd, args) => {
+    const result = await adapter(cmd, args);
+    if (pending && cmd === 'actionWrite' && args.path.startsWith('revisions/')) {
+      pending = false;
+      throw Error('Acknowledgement lost');
+    }
+    return result;
+  };
+}
+
 test('retry after an error acknowledging the first Topic revision recovers its durable identity', async () => {
   const fixture = await storageFixture();
   try {
-    let committed, attempt;
-    const library = new Library(async (cmd, args) => {
-      const result = await fixture.adapter(cmd, args);
-      if (!committed && cmd === 'actionWrite' && args.path.startsWith('revisions/')) {
-        committed = JSON.parse(args.text);
-        throw Error('Acknowledgement lost');
-      }
-      return result;
-    });
+    let attempt;
+    const library = new Library(loseFirstRevisionReply(fixture.adapter));
     await library.open();
     const save = () => library.saveTopic('Retry Topic', null, attempt, null, record => { attempt = record; });
     await assert.rejects(save(), /Acknowledgement lost/);
+    const committed = attempt;
     assert.deepEqual(await library.topics.history(committed.entityId), [committed]);
     assert.deepEqual((await library.topics.query()).actions, []);
     await save();
@@ -84,16 +90,25 @@ test('a pre-write retry respects a same-name Topic recovered from another durabl
     fixture.fail(cmd => cmd === 'actionWrite');
     await assert.rejects(save(), /Injected storage failure/);
 
-    const other = new Library(async (cmd, args) => {
-      const result = await fixture.adapter(cmd, args);
-      if (cmd === 'actionWrite' && args.path.startsWith('revisions/')) throw Error('Acknowledgement lost');
-      return result;
-    });
+    const other = new Library(loseFirstRevisionReply(fixture.adapter));
     await other.open();
     await assert.rejects(other.saveTopic('Existing title'), /Acknowledgement lost/);
     assert.deepEqual((await library.topics.query()).actions, []);
     await assert.rejects(save(), /同名主题/);
     assert.equal((await library.topics.query()).actions.length, 1);
     assert.deepEqual(await library.topics.history(attempt.entityId), []);
+  } finally { await fixture.close(); }
+});
+
+test('a deliberate creation after discarding a lost receipt still rejects the committed name', async () => {
+  const fixture = await storageFixture();
+  try {
+    let committed;
+    const library = new Library(loseFirstRevisionReply(fixture.adapter));
+    await library.open();
+    await assert.rejects(library.saveTopic('Existing title', null, null, null, record => { committed = record; }), /Acknowledgement lost/);
+    assert.deepEqual((await library.topics.query()).actions, []);
+    await assert.rejects(library.saveTopic(' Existing title '), /同名主题/);
+    assert.deepEqual((await library.topics.query()).actions, [committed]);
   } finally { await fixture.close(); }
 });
