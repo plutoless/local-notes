@@ -143,3 +143,22 @@ test('a Topic recovered during save cannot be renamed by an edited New Topic att
     assert.deepEqual(reopened.records.find(record => record.entityId === beta.entityId), beta);
   } finally { await fixture.close(); }
 });
+
+test('a pre-upgrade New Topic draft based on Alpha keeps Beta without overwriting Alpha', async () => {
+  const fixture = await storageFixture();
+  try {
+    const library = new Library(fixture.adapter);
+    await library.open();
+    const alpha = await library.saveTopic('Alpha');
+    // Older drawers could remember an edited child of Alpha before the Beta write failed.
+    const attempt = library.topics.prepare({description: 'Beta'}, alpha);
+    assert.equal(await library.topics.creationCommitted(attempt), false);
+    const beta = await library.saveTopic('Beta', null, attempt);
+    assert.notEqual(beta.entityId, alpha.entityId);
+    assert.deepEqual(beta.parents, []);
+    const reopened = new Library(fixture.adapter);
+    await reopened.open();
+    assert.deepEqual(await reopened.topics.history(alpha.entityId), [alpha]);
+    assert.deepEqual(await reopened.topics.history(beta.entityId), [beta]);
+  } finally { await fixture.close(); }
+});

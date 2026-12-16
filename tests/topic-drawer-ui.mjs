@@ -195,10 +195,14 @@ async function indexedTopics(workspace) {
   return (await workspace.adapter('actionQuery', {workspaceId, entityType: 'topic'})).actions;
 }
 
-async function classify(page, path, topic) {
+async function openNoteInfo(page, path) {
   await page.locator(`#items [data-path="${path}"]`).click();
   await showReaderDetails(page);
   await page.locator('#note-info-open').click();
+}
+
+async function classify(page, path, topic) {
+  await openNoteInfo(page, path);
   await page.getByRole('checkbox', {name: topic, exact: true}).check();
   await closeNoteInfo(page);
   await page.locator('#back').click();
@@ -426,9 +430,7 @@ async function verifyPendingClassification(page, workspace) {
   const submit = page.locator('#topic-drawer button[type=submit]');
   async function reopenNoteInfo() {
     await reopenLibrary(page);
-    await page.locator('#items [data-path="reference.md"]').click();
-    await showReaderDetails(page);
-    await page.locator('#note-info-open').click();
+    await openNoteInfo(page, 'reference.md');
     await page.locator('#note-create-topic').waitFor();
   }
   async function openFromNote() {

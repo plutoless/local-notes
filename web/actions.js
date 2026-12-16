@@ -384,9 +384,9 @@ export class ActionRepository {
       const changed = Object.keys(fields).some(key => JSON.stringify(edited[key]) !== JSON.stringify(attempt[key]));
       if (this.conflicts.has(attempt.entityId) || current?.deleted) throw Error('Record changed; reopen it before editing');
       if (!changed && committed) return {record: current, recovered: true};
-      // Recovery can discover a completed Topic after the drawer's initial check.
-      // Only explicit Rename may change that Topic's name.
-      if (committed && this.entityType === 'topic') return create();
+      // An older New Topic draft may even be an unwritten child of a saved Topic.
+      // Only explicit Rename may change an existing Topic's name.
+      if (this.entityType === 'topic' && current) return create();
       const parent = committed ? attempt.revision : attempt.parents[0];
       if (current?.revision !== parent) throw Error('Record changed; reopen it before editing');
 
