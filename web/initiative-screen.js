@@ -428,7 +428,10 @@ export class InitiativeScreen {
     let linked, initiatives;
     try {
       [linked, initiatives] = await Promise.all([
-        allRecords(this.actions.repository, {initiativeId: record.entityId}), allRecords(this.repository)
+        $('#initiative-status').value === 'ended' && record.status !== 'ended'
+          ? this.actions.repository.recoverMembers(record.entityId)
+          : allRecords(this.actions.repository, {initiativeId: record.entityId}),
+        allRecords(this.repository)
       ]);
     } catch (error) {
       if (ownsDetails()) status.textContent = '行动暂不可用，请重新打开事项。';

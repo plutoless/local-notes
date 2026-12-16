@@ -58,7 +58,7 @@ export function endInitiative(repository, actions, initiative, decisions, fields
 }
 async function finishEnding(repository, actions, initiative, decisions, fields, onActionCommitted, saveInitiative) {
   async function remaining() {
-    await actions.serialize(() => actions.recover());
+    const members = await actions.recoverMembers(initiative.entityId);
     for (const {id, versions, uncertain} of actions.unresolvedVersions()) {
       if ((uncertain && Object.hasOwn(decisions, id)) || versions.some(action => !action.deleted && action.initiativeId === initiative.entityId && unfinished(action))) {
         throw new EndingConflictError(id);
@@ -67,8 +67,7 @@ async function finishEnding(repository, actions, initiative, decisions, fields, 
     for (const [id, decision] of Object.entries(decisions)) {
       if (!actions.verifiesRevision(id, decision?.revision)) throw new EndingReviewError(undefined, id);
     }
-    return (await allRecords(actions, {initiativeId: initiative.entityId}))
-      .filter(action => !actions.conflicts.has(action.entityId) && unfinished(action));
+    return members.filter(action => !action.syncState && unfinished(action));
   }
   const reviewed = await remaining();
   for (const action of reviewed) {

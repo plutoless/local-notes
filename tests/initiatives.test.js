@@ -511,3 +511,28 @@ test('a missing reviewed Action needs review unless a tombstone verifies its rem
     assert.equal((await actions.history(action.entityId)).length, 2);
   } finally { await fixture.close(); }
 });
+
+test('a delayed peer index rebuild cannot hide reopened work from ending', async () => {
+  const fixture = await storageFixture(), connection = fixture.connect();
+  try {
+    const initiatives = new InitiativeRepository(fixture.adapter), actions = new ActionRepository(fixture.adapter);
+    await initiatives.open(); await actions.open();
+    const initiative = (await initiatives.save({title: 'Orders', status: 'active', goal: '', progress: ''})).record;
+    const task = (await actions.save({description: 'Old task', status: 'canceled', initiativeId: initiative.entityId})).record;
+    let reopened;
+    const peer = new ActionRepository(async (cmd, args) => {
+      if (cmd === 'actionIndex' && args.records) {
+        reopened = (await actions.save({...task, description: 'Process new order', status: 'in-progress'}, task)).record;
+      }
+      return connection.adapter(cmd, args);
+    });
+    await peer.open();
+    assert.deepEqual(await allRecords(actions), [task]);
+    await assert.rejects(endInitiative(initiatives, actions, initiative, {}), /Choose how/);
+    assert.equal((await allRecords(initiatives))[0].status, 'active');
+    assert.equal((await actions.history(task.entityId)).length, 2);
+    await endInitiative(initiatives, actions, initiative, {[task.entityId]: {kind: 'independent', revision: reopened.revision}});
+    assert.equal((await allRecords(initiatives))[0].status, 'ended');
+    assert.deepEqual((await allRecords(actions))[0].parents, [reopened.revision]);
+  } finally { await connection.close(); await fixture.close(); }
+});

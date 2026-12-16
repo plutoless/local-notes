@@ -88,7 +88,7 @@ export class ActionRepository {
       return result;
     });
   }
-  async recover({readOnly = false, repairEntityId, onRepairError, creationAttempt, entityId = repairEntityId ?? creationAttempt?.entityId, timeoutMs = creationAttempt && storageReceiptTimeout} = {}) {
+  async recover({readOnly = false, linkedInitiativeId, repairEntityId, onRepairError, creationAttempt, entityId = repairEntityId ?? creationAttempt?.entityId, timeoutMs = creationAttempt && storageReceiptTimeout} = {}) {
     const workspace = this.workspaceId, generation = this.workspaceGeneration;
     const checkWorkspace = () => {
       if (generation !== this.workspaceGeneration) throw Error('Workspace changed during record recovery');
@@ -230,6 +230,11 @@ export class ActionRepository {
     this.recoveredHistory = revisions;
     this.heads = new Map(records.map(record => [record.entityId, record.revision]));
     this.progress?.(`${this.collection} index ready`);
+    if (linkedInitiativeId) {
+      const members = visible.filter(record => record.initiativeId === linkedInitiativeId)
+        .sort((a, b) => a.entityId.localeCompare(b.entityId));
+      return {warnings, members};
+    }
     if (entityId) {
       const current = records.find(record => record.entityId === entityId);
       if (creationAttempt) return {warnings, current, committed: revisions.get(entityId)?.has(creationAttempt.revision) || false};
@@ -323,6 +328,12 @@ export class ActionRepository {
     return Object.entries(files).filter(([path]) => path.startsWith(`revisions/${entityId}/`)).flatMap(([, text]) => {
       try { return [this.validate(JSON.parse(text))]; } catch { return []; }
     });
+  }
+  // A delayed index rebuild on another connection can hide an unfinished
+  // member. Use the records from this recovery for both review and commit.
+  async recoverMembers(linkedInitiativeId) {
+    const {members} = await this.serialize(() => this.recover({linkedInitiativeId}));
+    return members;
   }
   // A surviving ancestor alone cannot prove that reviewed work moved or ended.
   verifiesRevision(id, revision) {

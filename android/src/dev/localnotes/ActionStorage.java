@@ -118,6 +118,9 @@ final class ActionStorage {
             }
         }
     }
+    private static boolean namedActionCopy(String path, String id) {
+        return new File(path).getName().startsWith(id + ".");
+    }
     // A peer can commit a revision before updating the current file or index.
     private boolean reviewedHead(String id, String expected, String workspaceId) {
         try {
@@ -151,11 +154,11 @@ final class ActionStorage {
             if (tree == null) listLocal(new File(root, "actions"), "actions/", copies);
             else listTree(resolve("actions", false), "actions/", copies, 0);
             for (int i = 0; i < readWarnings.length(); i++) {
-                if (readWarnings.getJSONObject(i).getString("path").startsWith("actions/" + id + ".")) return false;
+                if (namedActionCopy(readWarnings.getJSONObject(i).getString("path"), id)) return false;
             }
             for (Iterator<String> paths = copies.keys(); paths.hasNext();) {
                 String path = paths.next();
-                boolean related = path.startsWith("actions/" + id + ".");
+                boolean related = namedActionCopy(path, id);
                 JSONObject copy;
                 try { copy = new JSONObject(copies.getString(path)); }
                 catch (JSONException invalid) { if (related) return false; else continue; }
