@@ -204,12 +204,8 @@ export class CandidateReview {
     if (!attachedUnfinishedAction(target)) return;
     const initiatives = this.targets.initiative;
     if (initiatives.workspaceId !== candidate.workspaceId) throw Error('Workspace changed; reopen the candidate');
-    const {current: destination} = await initiatives.serialize(() => initiatives.recover({repairEntityId: target.initiativeId}));
-    if (initiatives.workspaceId !== candidate.workspaceId) throw Error('Workspace changed; reopen the candidate');
-    if (!destination || destination.deleted || destination.syncState || destination.status === 'ended') {
-      throw new CandidateDestinationError(candidate, destination?.title,
-        destination?.status === 'ended' && !destination.syncState && !destination.deleted);
-    }
+    const destination = await initiatives.actionDestination(target);
+    if (destination.state !== 'eligible') throw new CandidateDestinationError(candidate, destination.title, destination.state === 'ended');
   }
   decide(candidate, decision, {description = candidate.review?.suggestion ?? candidate.description, targetId = ''} = {}) {
     // A queued click must never acquire a replacement Note's proof when it starts running.

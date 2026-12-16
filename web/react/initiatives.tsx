@@ -101,9 +101,9 @@ export function InitiativeLinks({sources,open,selected,empty}:{sources:ContextLi
   })}{!sources.length&&empty}</>;
 }
 export function InitiativeActions({actions,open,empty,selected}:{actions:ActionRecord[];open:(action:ActionRecord,opener:HTMLButtonElement)=>unknown;empty:string;selected?:string}){return <>{actions.map(action=><Button key={action.entityId} className={`quiet ui-row${selected===action.entityId?' selected':''}`} aria-current={selected===action.entityId?'true':'false'} data-action-id={action.entityId} onClick={event=>open(action,event.currentTarget)}><span>{action.description}</span><ActionStatus status={action.status}/></Button>)}{!actions.length&&empty}</>;}
-export interface EndingChoice {action:ActionRecord;value:string;blocked?:boolean}
+export interface EndingChoice {action:ActionRecord;value:string;blocked?:boolean;unavailableTitle?:string}
 export function InitiativeDecisions({choices, targets}: {choices: EndingChoice[]; targets: InitiativeRecord[]}) {
-  return <>{choices.map(({action, value, blocked}) =>
+  return <>{choices.map(({action, value, blocked, unavailableTitle}) =>
     <label key={`${action.entityId}:${action.revision}:${blocked || false}:${value}`} className="ui-field">
       结束时处理：{action.description}（{statusLabel(action.status)}）
       <select data-action={action.entityId} data-revision={action.revision} data-unresolved={blocked || undefined} disabled={blocked} defaultValue={value}>
@@ -111,6 +111,7 @@ export function InitiativeDecisions({choices, targets}: {choices: EndingChoice[]
         <option value="completed">完成</option>
         <option value="canceled">取消</option>
         <option value="independent">保留为独立行动</option>
+        {unavailableTitle && <option value={value} disabled>移至 {unavailableTitle}（不可用，请改选）</option>}
         {targets.map(target => <option key={target.entityId} value={`move:${target.entityId}`}>移至 {target.title}</option>)}
       </select>
     </label>

@@ -1,7 +1,7 @@
 import {revisionState, conflictView} from './revision-graph.js';
 import {safePath} from './core.js';
 // Draft-backed creation retains the Workspace, entity and revision needed to retry.
-const storageReceiptTimeout = 15_000;
+export const storageReceiptTimeout = 15_000;
 const indexNeedsRebuild = error => /INDEX_REBUILD_REQUIRED|malformed|not a database|corrupt/i.test(error.message);
 // The native index can return the same JSON object with a different key order.
 function canonicalRecordJSON(record) {
@@ -312,7 +312,7 @@ export class ActionRepository {
   }
 
   #verifyCreationInput(attempt, record) {
-    if (this.entityType === 'topic' && record && canonicalRecordJSON(record) !== canonicalRecordJSON(attempt)) {
+    if (['action', 'topic'].includes(this.entityType) && record && canonicalRecordJSON(record) !== canonicalRecordJSON(attempt)) {
       throw Error('Saved revision does not match the creation attempt');
     }
   }
@@ -405,8 +405,8 @@ export class ActionRepository {
       });
   }
   // A guarded write returns null when its reviewed parent can no longer be verified.
-  async saveReviewed(fields, previous) {
-    try { return await this.save(fields, previous, null, false, undefined, {guardRevision: true}); }
+  async saveReviewed(fields, previous, beforeCommit) {
+    try { return await this.save(fields, previous, null, false, beforeCommit, {guardRevision: true}); }
     catch (error) {
       if (error instanceof RecordChangedError) return null;
       throw error;
@@ -435,7 +435,7 @@ export class ActionRepository {
       delete record.syncState; this.resolving = null;
       this.validate(record);
       if (beforeCommit) await beforeCommit(record, previous);
-      return this.#writeRecord(record, undefined, recoveryOptions);
+      return this.#writeRecord(record, recoveryOptions?.timeoutMs, recoveryOptions);
     });
   }
 
