@@ -163,3 +163,20 @@ test('an unchanged creation receipt can recover after another writer advances th
     assert.deepEqual((await repository.query()).actions, [latest]);
   } finally { await fixture.close(); }
 });
+
+test('a reopened creation draft verifies a committed index without another index write', async () => {
+  const fixture = await storageFixture();
+  try {
+    const writer = new ActionRepository(fixture.adapter);
+    await writer.open();
+    const fields = {description: 'Already indexed'};
+    let attempt;
+    await writer.saveCreation(fields, null, record => { attempt = record; });
+    const reopened = new ActionRepository(fixture.adapter);
+    await reopened.open({cached: true});
+    fixture.fail(cmd => cmd === 'actionIndex');
+    const receipt = await reopened.saveCreation(fields, attempt, () => assert.fail('Unexpected new revision'));
+    assert.deepEqual(receipt.record, attempt);
+    assert.deepEqual((await reopened.query()).actions, [attempt]);
+  } finally { await fixture.close(); }
+});

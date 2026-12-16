@@ -127,7 +127,7 @@ async function navigate(next) {
 async function refreshBackground() {
   for (const repository of [actions.repository, initiatives.repository]) {
     if (!repository.needsRefresh) continue;
-    try { const result = await repository.serialize(() => repository.recover()); repository.needsRefresh = false; if (result.warnings.length) notice(result.warnings.join('\n')); }
+    try { const result = await repository.refreshCachedWorkspace(); if (result.warnings.length) notice(result.warnings.join('\n')); }
     catch (error) { notice('记录尚未刷新：' + error.message); }
   }
   if (view === 'focus') await focus.show();

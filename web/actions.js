@@ -1,5 +1,13 @@
 import {revisionState, conflictView} from './revision-graph.js';
 import {safePath} from './core.js';
+// Draft-backed creation retains the Workspace, entity and revision needed to retry.
+const storageReceiptTimeout = 15_000;
+const indexNeedsRebuild = error => /INDEX_REBUILD_REQUIRED|malformed|not a database|corrupt/i.test(error.message);
+// The native index can return the same JSON object with a different key order.
+function canonicalRecordJSON(record) {
+  return JSON.stringify(record, (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+}
 export const ACTION_STATES = ['todo', 'in-progress', 'waiting', 'completed', 'canceled'];
 export const newUUID = () => {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -56,7 +64,7 @@ export class ActionRepository {
     if (cached) {
       try { await this.request('actionQuery', {limit: 1}); this.ready = true; this.needsRefresh = true; return {...workspace, warnings: []}; }
       catch (error) {
-        if (!/INDEX_REBUILD_REQUIRED|malformed|not a database|corrupt/i.test(error.message)) throw error;
+        if (!indexNeedsRebuild(error)) throw error;
         await this.request('actionIndex', {records: []});
         this.ready = true; this.needsRefresh = true;
         this.progress?.(`Building ${this.collection} index in background…`);
@@ -67,14 +75,23 @@ export class ActionRepository {
     this.ready = true;
     return {...workspace, ...recovery};
   }
-  async recover({readOnly = false, creationAttempt, entityId = creationAttempt?.entityId} = {}) {
+  refreshCachedWorkspace() {
+    return this.serialize(async () => {
+      if (!this.needsRefresh) return {warnings: []};
+      // This refresh shares the save queue. A lost reply must leave it available for retries.
+      const result = await this.recover({timeoutMs: storageReceiptTimeout});
+      this.needsRefresh = false;
+      return result;
+    });
+  }
+  async recover({readOnly = false, creationAttempt, entityId = creationAttempt?.entityId, timeoutMs = creationAttempt && storageReceiptTimeout} = {}) {
     const workspace = this.workspaceId, generation = this.workspaceGeneration;
     const checkWorkspace = () => {
       if (generation !== this.workspaceGeneration) throw Error('Workspace changed during record recovery');
     };
     const request = async (cmd, args) => {
       checkWorkspace();
-      try { return await this.request(cmd, {...args, workspaceId: workspace}); }
+      try { return await this.request(cmd, {...args, workspaceId: workspace}, timeoutMs); }
       finally { checkWorkspace(); }
     };
     this.progress?.('Reading confirmed revisions…');
@@ -157,15 +174,18 @@ export class ActionRepository {
           }
           if (!page.hasMore) break;
         }
-      } catch (error) { checkWorkspace(); if (!/INDEX_REBUILD_REQUIRED|malformed|not a database|corrupt/i.test(error.message)) throw error; }
+      } catch (error) { checkWorkspace(); if (!indexNeedsRebuild(error)) throw error; }
     }
     const snapshot = JSON.stringify(records.filter(record => !record.deleted).sort((a,b) => a.entityId.localeCompare(b.entityId)));
-    if (this.indexedSnapshot !== snapshot) {
-      if (!this.indexedSnapshot) await request('actionIndex', {records: JSON.parse(snapshot)});
+    if (creationAttempt || this.indexedSnapshot !== snapshot) {
+      const previous = await this.#previousIndexRecords(creationAttempt, request);
+      if (!previous) await request('actionIndex', {records: JSON.parse(snapshot)});
       else {
-        const previous = new Map(JSON.parse(this.indexedSnapshot).map(record => [record.entityId, record]));
         for (const record of JSON.parse(snapshot)) {
-          if (JSON.stringify(previous.get(record.entityId)) !== JSON.stringify(record)) await request('actionIndex', {record});
+          const old = previous.get(record.entityId);
+          const unchanged = creationAttempt
+            ? canonicalRecordJSON(old) === canonicalRecordJSON(record) : JSON.stringify(old) === JSON.stringify(record);
+          if (!unchanged) await request('actionIndex', {record});
           previous.delete(record.entityId);
         }
         for (const entityId of previous.keys()) await request('actionIndex', {record: {entityId, deleted: true}});
@@ -182,6 +202,28 @@ export class ActionRepository {
     }
     return {warnings};
   }
+  async #previousIndexRecords(creationAttempt, request) {
+    if (!this.indexedSnapshot && !creationAttempt) return null;
+    const cached = JSON.parse(this.indexedSnapshot || '[]');
+    const previous = new Map(cached.map(record => [record.entityId, record]));
+    if (!creationAttempt) return previous;
+
+    // A lost reply can leave the cached row stale. After reopening there is no
+    // snapshot, so compare the live index before deciding which rows need repair.
+    const filter = this.indexedSnapshot ? {entityId: creationAttempt.entityId} : {};
+    previous.delete(creationAttempt.entityId);
+    try {
+      for (let offset = 0;; offset += 100) {
+        const page = await request('actionQuery', {...filter, limit: 100, offset});
+        for (const row of page.actions) previous.set(row.entityId, row);
+        if (!page.hasMore) break;
+      }
+    } catch (error) {
+      if (indexNeedsRebuild(error)) return null;
+      throw error;
+    }
+    return previous;
+  }
   async query(options = {}) {
     if (!this.ready) throw Error('Workspace is not ready; reopen it');
     const generation = this.workspaceGeneration;
@@ -196,7 +238,7 @@ export class ActionRepository {
     }
     catch (error) {
       checkWorkspace();
-      if (!/INDEX_REBUILD_REQUIRED|malformed|not a database|corrupt/i.test(error.message)) throw error;
+      if (!indexNeedsRebuild(error)) throw error;
       await this.serialize(() => {
         checkWorkspace();
         this.indexedSnapshot = null;
@@ -216,7 +258,7 @@ export class ActionRepository {
 
   async creationCommitted(attempt) {
     if (attempt.workspaceId !== this.workspaceId) throw Error('Workspace changed; reopen the draft');
-    const {files, warnings = []} = await this.request('actionFiles', {workspaceId: attempt.workspaceId});
+    const {files, warnings = []} = await this.request('actionFiles', {workspaceId: attempt.workspaceId}, storageReceiptTimeout);
     const path = `revisions/${attempt.entityId}/${attempt.revision}.json`;
     if (Object.hasOwn(files, path)) {
       const record = this.validate(JSON.parse(files[path]));
@@ -290,19 +332,17 @@ export class ActionRepository {
   // The private draft owns the revision until the form receives its successful receipt.
   saveCreation(fields, attempt, remember, beforeCommit) {
     const workspace = this.workspaceId;
-    // Only draft-backed revisions have a durable identity for retrying a missing callback.
-    const acknowledgementTimeout = 15_000;
     return this.serialize(async () => {
       if (!this.ready || workspace !== this.workspaceId || (attempt && attempt.workspaceId !== workspace)) {
         throw Error('Workspace changed; reopen the draft');
       }
       if (!attempt) {
-        if (this.needsRefresh) await this.recover();
+        if (this.needsRefresh) await this.recover({timeoutMs: storageReceiptTimeout});
         this.needsRefresh = false;
         const record = this.prepare(fields);
         if (beforeCommit) await beforeCommit(record, null);
         remember(record);
-        return this.#writeRecord(record, acknowledgementTimeout);
+        return this.#writeRecord(record, storageReceiptTimeout);
       }
 
       this.validate(attempt);
@@ -315,9 +355,9 @@ export class ActionRepository {
       if (current?.revision !== parent) throw Error('Record changed; reopen it before editing');
 
       if (beforeCommit) await beforeCommit(edited, current);
-      if (!changed) return this.#writeRecord(attempt, acknowledgementTimeout);
+      if (!changed) return this.#writeRecord(attempt, storageReceiptTimeout);
       remember(edited);
-      return this.#writeRecord(edited, acknowledgementTimeout);
+      return this.#writeRecord(edited, storageReceiptTimeout);
     });
   }
 
@@ -327,18 +367,23 @@ export class ActionRepository {
       await this.request('actionWrite', {path: `revisions/${record.entityId}/${record.revision}.json`, text: JSON.stringify(record)}, acknowledgementTimeout);
       revisionSaved = true;
       this.heads.set(record.entityId, record.revision);
-      await this.request('actionWrite', {path: `${this.collection}/${record.entityId}.json`, text: JSON.stringify(record)});
+      await this.request('actionWrite', {path: `${this.collection}/${record.entityId}.json`, text: JSON.stringify(record)}, acknowledgementTimeout);
       if (record.deleted) await this.recover();
       else {
-        await this.request('actionIndex', {record});
+        await this.request('actionIndex', {record}, acknowledgementTimeout);
         if (this.indexedSnapshot) { const rows = JSON.parse(this.indexedSnapshot).filter(row => row.entityId !== record.entityId); rows.push(record); rows.sort((a,b) => a.entityId.localeCompare(b.entityId)); this.indexedSnapshot = JSON.stringify(rows); }
       }
       return {record, recovered: false};
     } catch (cause) {
       // A verified immutable revision is a recoverable commit. Recovery must finish before success.
       if (revisionSaved) {
-        try { const recovery = await this.recover(); return {record, recovered: true, ...recovery}; }
-        catch (recoveryError) { cause = Error(`${cause.message}; recovery pending: ${recoveryError.message}`); }
+        try {
+          const recovery = await this.recover(acknowledgementTimeout ? {creationAttempt: record} : undefined);
+          if (acknowledgementTimeout && (!recovery.committed || recovery.current.deleted || this.conflicts.has(record.entityId))) {
+            throw Error('Creation could not be verified');
+          }
+          return {record: recovery.current ?? record, recovered: true, warnings: recovery.warnings};
+        } catch (recoveryError) { cause = Error(`${cause.message}; recovery pending: ${recoveryError.message}`); }
       }
       const error = Error(`${revisionSaved ? 'Revision saved; recovery pending' : 'Not saved'}: ${cause.message}`);
       error.record = record; error.revisionSaved = revisionSaved; throw error;
