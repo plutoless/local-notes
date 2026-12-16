@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CandidateRepository, CandidateReview, Organization, batchesFor, validateResponse, validateCandidate} from '../web/organization.js';
 import {allRecords, endInitiative, moveReferences} from '../web/initiatives.js';
-import {interruptTopicDecision} from './topic-fixture.js';
+import {interruptTopicDecision, isTopicRevision} from './topic-fixture.js';
 import {Library} from '../web/library.js';
 import {storageFixture} from './action-adapter.js';
 const text = 'Evidence for a real next step.';
@@ -376,8 +376,9 @@ for (const fail of [false, true]) test(`overlapping Library creation waits for a
  try {
   const candidate = await s.candidate('topic');
   const review = new CandidateReview(async (cmd, args) => {
-   if (cmd === 'actionWrite' && args.path.startsWith('revisions/') && JSON.parse(args.text).entityType === 'topic') {
+   if (isTopicRevision(cmd, args)) {
     writing.resolve(); await resume.promise;
+    if (fail) throw Error('Interrupted Topic write');
    }
    return s.adapter(cmd, args);
   }, s.candidates);
@@ -385,10 +386,10 @@ for (const fail of [false, true]) test(`overlapping Library creation waits for a
   let latest;
   const library = new Library((...args) => latest = s.adapter(...args));
   await library.open();
-  if (fail) interruptTopicDecision(s.f, 'target');
   const confirm = Promise.allSettled([review.decide(candidate, 'confirm', {description: 'Atlas'})]);
   await writing.promise;
-  const creating = Promise.allSettled([library.saveTopic(' Atlas ')]);
+  let settled = false;
+  const creating = Promise.allSettled([library.saveTopic(' Atlas ')]).finally(() => { settled = true; });
   // Drain any requests the Library can make while the first revision is paused.
   let served;
   do {
@@ -396,9 +397,13 @@ for (const fail of [false, true]) test(`overlapping Library creation waits for a
    await served;
    await new Promise(resolve => setImmediate(resolve));
   } while (served !== latest);
+  const finishedBeforeRelease = settled;
   resume.resolve();
   const [decision] = await confirm;
   const [creation] = await creating;
+  assert.equal(finishedBeforeRelease, false, 'Library must wait for the Candidate write');
+  assert.equal(decision.status, fail ? 'rejected' : 'fulfilled');
+  assert.equal(creation.status, fail ? 'fulfilled' : 'rejected');
   const reopened = new Library(s.adapter); await reopened.open();
   if (fail) {
    assert.match(decision.reason.message, /Not saved/);

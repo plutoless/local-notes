@@ -165,11 +165,14 @@ async function topicJourney({fixture, page, candidates, organize, card, recover,
     assert.equal(await page.locator('#items [data-path]').count(), 1);
   };
   await organize();
-  const collision = card('Atlas').locator('.candidate-error').filter({hasText: '请修改名称后再确认'});
+  const checkCollision = async (topic, message) => {
+    const error = card(topic.description).locator('.candidate-error').filter({hasText: message});
+    await error.getByText('查看技术详情').click();
+    assert.ok((await error.locator('pre').innerText()).includes(topic.entityId));
+    return error;
+  };
   await confirm('Atlas');
-  await collision.waitFor();
-  await collision.getByText('查看技术详情').click();
-  assert.match(await collision.locator('pre').innerText(), new RegExp(atlas.entityId));
+  const collision = await checkCollision(atlas, '请修改名称后再确认');
   const edit = card('Atlas').getByLabel('编辑建议', {exact: true});
   await card('Atlas').getByText('确认前编辑建议', {exact: true}).click();
   await edit.fill(' Atlas ');
@@ -203,10 +206,7 @@ async function topicJourney({fixture, page, candidates, organize, card, recover,
   await receipt('Harbor', '待恢复');
   await receipt('Summit', '已保存');
   await receipt('Delta', '已保存');
-  const pendingError = card('Harbor').locator('.candidate-error').filter({hasText: '名称可用后可重试'});
-  await pendingError.waitFor();
-  await pendingError.getByText('查看技术详情').click();
-  assert.match(await pendingError.locator('pre').innerText(), new RegExp(harbor.entityId));
+  await checkCollision(harbor, '名称可用后可重试');
   assert.deepEqual((await candidates.query({entityId: blocked.entityId})).actions, [blocked]);
   assert.deepEqual(await library.topics.history(blocked.review.target.entityId), []);
   for (const topic of [atlas, harbor, edited.review.target, healthy.review.target, written.review.target]) {

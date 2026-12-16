@@ -163,6 +163,9 @@ export class CandidateReview {
     }
     return sources;
   }
+  withTopicNameLock(target, operation) {
+    return target?.entityType === 'topic' ? this.targets.topic.withNameChange(operation) : operation();
+  }
   async checkTarget(candidate, target) {
     if (target?.entityType === 'topic') return this.targets.topic.checkCreationName(target);
     if (!attachedUnfinishedAction(target)) return;
@@ -226,7 +229,7 @@ export class CandidateReview {
         approvedFingerprint: fingerprint(JSON.stringify({description: description.trim(), targetId, decision})), target};
       const saveIntent = () => this.candidates.save({...current, review}, current, null, false,
         () => this.checkTarget(current, target));
-      const saved = target?.entityType === 'topic' ? await repo.withNameChange(saveIntent) : await saveIntent();
+      const saved = await this.withTopicNameLock(target, saveIntent);
       return this.finish(saved.record);
     });
   }
@@ -236,9 +239,9 @@ export class CandidateReview {
     if (candidate.syncState || this.candidates.conflicts.has(candidate.entityId)) throw Error('Resolve candidate synchronization conflict first');
     if (attachedUnfinishedAction(review.target)) {
       await withInitiativeActionChange(candidate.workspaceId, review.target.initiativeId, () => this.finishTarget(candidate, review.target));
-    } else if (review.target?.entityType === 'topic') {
-      await this.targets.topic.withNameChange(() => this.finishTarget(candidate, review.target));
-    } else if (review.target) await this.finishTarget(candidate, review.target);
+    } else if (review.target) {
+      await this.withTopicNameLock(review.target, () => this.finishTarget(candidate, review.target));
+    }
     return (await this.candidates.save({...candidate, review: {...review, state: 'done'}}, candidate, null, false, undefined, {repairEntityId: candidate.entityId})).record;
   }
   async finishTarget(candidate, target) {
