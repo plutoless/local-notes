@@ -330,7 +330,7 @@ export class OrganizeScreen {
   }
   showRecoveryErrors(failures) {
     for (const [id, error] of failures) {
-      const message = candidateProblemMessage(error) || '恢复未完成，已确认的决定仍保留。请重新打开整理后重试。';
+      const message = candidateProblemMessage(error) || '本地记录暂未恢复完整。请重新打开整理后重试。';
       this.candidateErrors.set(id, {message, diagnostic: error.message});
     }
   }

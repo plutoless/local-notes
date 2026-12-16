@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {readFile, rename, writeFile} from 'node:fs/promises';
+import {readFile, rename, unlink, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {CandidateRepository, batchesFor, validateResponse} from '../web/organization.js';
@@ -20,7 +20,7 @@ async function recoveryJourney(mode) {
   page.setDefaultTimeout(8000);
   try {
     // Use stable Candidate IDs so A is the first record in the real Workspace index.
-    const labels = mode === 'manual' ? ['A', 'B'] : ['A', 'B', 'C'];
+    const labels = mode === 'manual' ? ['A', 'B'] : ['A', 'B', 'C', 'D'];
     const ids = labels.flatMap((_, i) => ['00000000-0000-4000-8000-00000000000' + (i + 1), crypto.randomUUID()]);
     const candidates = new CandidateRepository(fixture.adapter, {newId: () => ids.shift()});
     await candidates.open();
@@ -61,12 +61,12 @@ async function recoveryJourney(mode) {
     const receipt = (label, state) => card(label).getByText('处理决定：确认，' + state, {exact: true}).waitFor();
     await page.goto('https://notes.test/');
     await organize();
-    for (const label of labels) {
+    for (const label of labels.filter(label => label !== 'D')) {
       fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/') && JSON.parse(args.text).entityType === 'action');
       await card(label).getByRole('button', {name: /^确认此建议/}).click();
       await receipt(label, '待恢复');
     }
-    const [a, b, c] = (await candidates.query()).actions;
+    const [a, b, c, d] = (await candidates.query()).actions;
     assert.deepEqual([a.description, b.description], ['A', 'B']);
     await writeFile(join(fixture.root, 'A.md'), 'Changed after confirmation');
     reads.length = 0;
@@ -89,12 +89,18 @@ async function recoveryJourney(mode) {
         await fixture.adapter('actionWrite', {workspaceId: target.workspaceId,
           path: `revisions/${target.entityId}/${branch.revision}.json`, text: JSON.stringify(branch)});
       }
+      // D has a saved suggestion and a missing current file. Repair must never confirm it.
+      const currentD = `candidates/${d.entityId}.json`;
+      await unlink(join(fixture.root, 'LocalNotesData', currentD));
+      fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path === currentD, 100);
       await page.reload();
       await organize();
       await receipt('A', '待恢复');
-      console.log('Automatic scan', {reads, receipts: (await candidates.query()).actions.map(r => [r.description, r.review.state])});
+      console.log('Automatic scan', {reads, receipts: (await candidates.query()).actions.map(r => [r.description, r.review?.state])});
       await card('A').locator('.candidate-error').filter({hasText: 'A.md'}).waitFor();
       await card('C').locator('.candidate-error').filter({hasText: '同步冲突'}).waitFor();
+      await card('D').getByText('等待你确认', {exact: true}).waitFor();
+      await card('D').locator('.candidate-error').filter({hasText: '本地记录暂未恢复完整'}).waitFor();
     }
     await receipt('B', '已保存');
     await recover('A');
@@ -111,7 +117,7 @@ async function recoveryJourney(mode) {
     assert.deepEqual(await actions.history(b.review.target.entityId), [b.review.target]);
     assert.deepEqual(await actions.history(a.review.target.entityId), []);
     const stored = (await candidates.query()).actions;
-    assert.deepEqual(stored.map(r => r.review.state), c ? ['pending', 'done', 'pending'] : ['pending', 'done']);
+    assert.deepEqual(stored.map(r => r.review?.state), c ? ['pending', 'done', 'pending', undefined] : ['pending', 'done']);
     assert.equal(await readFile(join(fixture.root, 'A.md'), 'utf8'), 'Changed after confirmation');
     if (c) {
       await card('C').locator('.candidate-error').filter({hasText: '同步冲突'}).waitFor();

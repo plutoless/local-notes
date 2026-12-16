@@ -184,22 +184,38 @@ export class ActionRepository {
         }
       } catch (error) { checkWorkspace(); if (!indexNeedsRebuild(error)) throw error; }
     }
-    const snapshot = JSON.stringify(records.filter(record => !record.deleted).sort((a,b) => a.entityId.localeCompare(b.entityId)));
-    if (creationAttempt || this.indexedSnapshot !== snapshot) {
+    const visible = records.filter(record => !record.deleted);
+    const snapshot = rows => JSON.stringify([...rows].sort((a,b) => a.entityId.localeCompare(b.entityId)));
+    const desiredSnapshot = snapshot(visible);
+    if (creationAttempt || this.indexedSnapshot !== desiredSnapshot) {
       const previous = await this.#previousIndexRecords(creationAttempt, request);
-      if (!previous) await request('actionIndex', {records: JSON.parse(snapshot)});
-      else {
-        for (const record of JSON.parse(snapshot)) {
-          const old = previous.get(record.entityId);
+      if (!previous) {
+        await request('actionIndex', {records: visible});
+        checkWorkspace();
+        this.indexedSnapshot = desiredSnapshot;
+      } else {
+        const desired = new Map(visible.map(record => [record.entityId, record]));
+        const ids = repairEntityId ? [repairEntityId] : new Set([...desired.keys(), ...previous.keys()]);
+        for (const id of ids) {
+          const old = previous.get(id), record = desired.get(id);
           const unchanged = creationAttempt
             ? canonicalRecordJSON(old) === canonicalRecordJSON(record) : JSON.stringify(old) === JSON.stringify(record);
-          if (!unchanged) await request('actionIndex', {record});
-          previous.delete(record.entityId);
+          if (unchanged) continue;
+          try {
+            await request('actionIndex', {record: record || {entityId: id, deleted: true}});
+          } catch (error) {
+            checkWorkspace();
+            if (!onRepairError || indexNeedsRebuild(error)) throw error;
+            onRepairError(id, error);
+            continue;
+          }
+          if (record) previous.set(id, record);
+          else previous.delete(id);
         }
-        for (const entityId of previous.keys()) await request('actionIndex', {record: {entityId, deleted: true}});
+        checkWorkspace();
+        // Unrelated or failed row updates remain eligible for a subsequent repair.
+        this.indexedSnapshot = repairEntityId || onRepairError ? snapshot(previous.values()) : desiredSnapshot;
       }
-      checkWorkspace();
-      this.indexedSnapshot = snapshot;
     }
     this.heads = new Map(records.map(record => [record.entityId, record.revision]));
     this.progress?.(`${this.collection} index ready`);
