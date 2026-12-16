@@ -2,6 +2,7 @@ import {libraryView, libraryPage, shellUpdate, noteFieldsView, classificationVie
 import {requestTaskLeave, feedback, directoryLabel, drawer, errorFeedback} from './presentation.js';
 import {Library, archivedPath} from './library.js';
 import {native} from './bridge.js';
+import {recoverTopicCreationDraft} from './task-drafts.js';
 const $ = selector => document.querySelector(selector);
 class TopicDraftStorageError extends Error {}
 
@@ -95,12 +96,11 @@ export class LibraryScreen {
     const key = `topic-draft:${workspace}:${topic?.entityId || (note ? 'note:' + note.path : 'new')}`;
     let draft;
     try { draft = JSON.parse(localStorage.getItem(key)); } catch { /* Invalid private drafts do not replace saved records. */ }
-    if (!topic && draft?.attempt && !draft.retry && typeof draft.name === 'string') {
+    if (!topic && (draft?.attempt || draft?.retry)) {
       const owner = this.topicOwner();
-      const committed = await this.library.topics.creationCommitted(draft.attempt).catch(() => false);
+      draft = await recoverTopicCreationDraft(draft, attempt => this.library.topics.creationCommitted(attempt));
       if (opening !== this.topicOpening || owner !== this.topicOwner() ||
           workspace !== this.library.workspaceId || document.querySelector('dialog[open]')) return;
-      if (committed) draft = draft.name.trim() === draft.attempt.description ? null : {name: draft.name};
     }
     this.topicDraftKey = key;
     this.topicBrowseScroll = $('.collection').scrollTop;

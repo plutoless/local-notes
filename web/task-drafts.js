@@ -31,3 +31,13 @@ export async function isSavedCapture(draft, readNote) {
     return existing.text === captureMarkdown(title, body).text;
   } catch { return false; }
 }
+
+export async function recoverTopicCreationDraft(draft, isCommitted) {
+  // Older drafts stored the committed record only as a pending repair.
+  if (draft?.retry) return {...draft, attempt: draft.attempt ?? draft.retry};
+  if (!draft?.attempt || typeof draft.name !== 'string') return draft;
+  try {
+    if (await isCommitted(draft.attempt)) return draft.name.trim() === draft.attempt.description ? null : {name: draft.name};
+  } catch { /* Keep an uncertain attempt available for retry. */ }
+  return draft;
+}

@@ -166,6 +166,7 @@ try {
     const cleanupWorkspace = await storageFixture();
     try {
       activeFixture = cleanupWorkspace;
+      await failTopicDraftRemoval(page, cleanupWorkspace);
       await verifyCompletedCreation(page, cleanupWorkspace);
       await verifyPendingClassification(page, cleanupWorkspace);
     } finally { await cleanupWorkspace.close(); }
@@ -328,7 +329,7 @@ async function verifyPrivateStorageRetry(page, workspace) {
   console.log('PASS private storage refused two attempts: zero revisions; after storage returned: one revision and option', id);
 }
 
-async function verifyCompletedCreation(page, workspace) {
+async function failTopicDraftRemoval(page, workspace) {
   const {workspaceId} = await workspace.adapter('workspace');
   await page.addInitScript(draftKeys => {
     const remove = Storage.prototype.removeItem;
@@ -337,6 +338,10 @@ async function verifyCompletedCreation(page, workspace) {
       return remove.call(this, key);
     };
   }, [`topic-draft:${workspaceId}:new`, `topic-draft:${workspaceId}:note:reference.md`]);
+}
+
+async function verifyCompletedCreation(page, workspace) {
+  const {workspaceId} = await workspace.adapter('workspace');
   const name = page.locator('#topic-name');
   const submit = page.locator('#topic-drawer button[type=submit]');
   const create = page.locator('#library-create-topic');
@@ -447,6 +452,14 @@ async function verifyPendingClassification(page, workspace) {
   await openFromNote();
   assert.equal(await name.inputValue(), 'Linked');
   assert.equal(await name.isDisabled(), true);
+  assert.equal(await submit.textContent(), '重试恢复');
+  // Before #176 a pending repair held only the retry record and the original input.
+  await page.evaluate(key => {
+    const {name, previous, retry} = JSON.parse(localStorage.getItem(key));
+    localStorage.setItem(key, JSON.stringify({name, previous, retry}));
+  }, `topic-draft:${linked.workspaceId}:note:reference.md`);
+  await openFromNote();
+  assert.equal(await name.inputValue(), 'Linked');
   assert.equal(await submit.textContent(), '重试恢复');
   await submit.click();
   await page.locator('#note-info-drawer[open]').waitFor();
