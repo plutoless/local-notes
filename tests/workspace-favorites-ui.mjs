@@ -119,12 +119,13 @@ async function favorites(expected) {
   if (!expected.length) await page.getByText('还没有收藏的笔记。打开笔记，在「笔记信息与整理」中收藏。', {exact: true}).waitFor();
 }
 
-async function star(title, path, {expectedStarred, toggle = false}) {
+async function star(title, path, {expectedStarred, toggle = false, expectedRepair}) {
   await page.locator('[data-view=notes]').click();
   await page.locator('#items .card[data-path="' + path + '"]').getByRole('heading', {name: title, exact: true}).click();
   await showReaderDetails(page);
   assert.equal(await page.locator('#file-path').textContent(), path);
   await page.locator('#note-info-open').click();
+  if (expectedRepair !== undefined) assert.equal(await page.locator('#repair-links').isVisible(), expectedRepair);
   const button = page.locator('#star');
   assert.equal(await button.getAttribute('aria-pressed'), String(expectedStarred));
   if (toggle) {
@@ -232,13 +233,12 @@ try {
   await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
   assert.equal(await readFile(join(b.root, renamed), 'utf8'), '# ' + titleB);
   for (const fixture of [a, b]) await assert.rejects(access(join(fixture.root, 'queued.md')), {code: 'ENOENT'});
-  assert.equal(await page.evaluate(id => localStorage.getItem('pending-note-move:' + id), workspaceB), null);
   await favorites([[original, titleA]]);
   await library(titleA);
   await choose(titleB);
   console.log('PASS switching Workspaces before a queued rename leaves both files and Favorites unchanged');
 
-  await star(titleB, renamed, {expectedStarred: false, toggle: true});
+  await star(titleB, renamed, {expectedStarred: false, toggle: true, expectedRepair: false});
   pickerGate = replyGate();
   await openPicker();
   await pickerGate.untilStarted();
@@ -249,18 +249,19 @@ try {
   // The next link change must observe the acknowledged move, even if its owner is now inactive.
   await page.evaluate(async id => {
     const {withNoteLinkChange} = await import('/initiatives.js');
-    window.nextLinkChange = withNoteLinkChange(id, () => JSON.parse(localStorage.getItem('pending-note-move:' + id))?.to);
+    const {WorkspaceFavorites} = await import('/library.js');
+    window.nextLinkChange = withNoteLinkChange(id, () => [...new WorkspaceFavorites(localStorage, id).paths()]);
   }, workspaceB);
   pickerGate.release();
   await page.getByRole('heading', {name: titleA, exact: true}).waitFor();
   moveGate.release();
-  assert.equal(await page.evaluate(() => window.nextLinkChange), original);
+  assert.deepEqual(await page.evaluate(() => window.nextLinkChange), [original]);
   await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
   await favorites([[original, titleA]]);
   await library(titleA);
   await choose(titleB);
   await favorites([[original, titleB]]);
-  await star(titleB, original, {expectedStarred: true});
+  await star(titleB, original, {expectedStarred: true, expectedRepair: true});
   await unchangedLegacy();
   console.log('PASS move reply delivered after switching B to A updates the B favorite at its new path');
 

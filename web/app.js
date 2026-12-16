@@ -22,12 +22,28 @@ let rootKey='',legacyRoot='',currentWorkspace='',workspaceGeneration=0,pageGener
 const favoritesFor = workspaceId => new WorkspaceFavorites(localStorage, workspaceId);
 const sessionLinkRepairs = new Map();
 const linkRepairKey = workspaceId => 'pending-note-move:' + workspaceId;
+function clearRepairFallback(workspaceId) {
+  sessionLinkRepairs.delete(workspaceId);
+  try { sessionStorage.removeItem(linkRepairKey(workspaceId)); } catch { /* Tab storage is optional. */ }
+}
 function rememberLinkRepair(workspaceId, intent) {
-  try { localStorage.setItem(linkRepairKey(workspaceId), JSON.stringify(intent)); }
-  catch { sessionLinkRepairs.set(workspaceId, intent); }
+  const key = linkRepairKey(workspaceId), value = JSON.stringify(intent);
+  try { localStorage.setItem(key, value); }
+  catch {
+    sessionLinkRepairs.set(workspaceId, intent);
+    try { sessionStorage.setItem(key, value); } catch { /* Keep the in-memory retry and warn before reload. */ }
+    return;
+  }
+  clearRepairFallback(workspaceId);
 }
 function pendingLinkRepair(workspaceId) {
-  const intent = sessionLinkRepairs.get(workspaceId) ?? JSON.parse(localStorage.getItem(linkRepairKey(workspaceId)));
+  const key = linkRepairKey(workspaceId);
+  let intent = sessionLinkRepairs.get(workspaceId) ?? JSON.parse(localStorage.getItem(key));
+  if (!intent) {
+    try { intent = JSON.parse(sessionStorage.getItem(key)); } catch { /* Tab storage is optional. */ }
+    // Restore a same-tab retry to durable storage once space is available.
+    if (intent) rememberLinkRepair(workspaceId, intent);
+  }
   // Older clients saved only the paths. Give new decisions a stable marker across reloads.
   if (intent && !intent.token) {
     intent.token = newUUID();
@@ -1112,11 +1128,11 @@ infoUI.on('rename', async () => {
         // The move is committed; link repair is separately retryable from note information.
         try { await repairMovedLinks(workspaceId); } catch (error) { notice('笔记已移动，关联尚未更新，请点击「重试更新关联」。' + error.message); }
       }
+      if (ownsNote()) await load(path).then(refresh).catch(error => notice('笔记已移动，请重新打开：' + error.message));
+      // Loading the moved Note can itself report a failed reading-position write.
       if (sessionLinkRepairs.has(workspaceId)) {
-        notice('笔记已移动。请在关闭应用前回到原目录，重试更新关联。', true);
+        notice('笔记已移动。请在重新加载或关闭应用前回到原目录，重试更新关联，否则可能丢失移动记录。', true);
       }
-      if (!ownsNote()) return;
-      await load(path).then(refresh).catch(error => notice('笔记已移动，请重新打开：' + error.message));
     }});
 });
 function copyConflict() {
@@ -1257,7 +1273,7 @@ async function repairMovedLinks(workspaceId = rootKey) {
   }
   // A missed snapshot cannot be reconstructed from a later occupant of this path.
   if (guardAfterRepair) localStorage.setItem(sourceGuardKey(workspaceId, intent.from), intent.token);
-  sessionLinkRepairs.delete(workspaceId);
+  clearRepairFallback(workspaceId);
   localStorage.removeItem(linkRepairKey(workspaceId));
   infoUI.set({repair:false});
   if (!intent.links || intent.unavailable?.length) {

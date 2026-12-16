@@ -18,14 +18,14 @@ try {
   await recoveryJourney('move-automatic', ['A']);
   await recoveryJourney('move-editor', ['A']);
   await recoveryJourney('unavailable-store', ['A']);
-  await recoveryJourney('move-no-capture', ['A']);
+  for (const quota of ['none', 'local', 'both']) await recoveryJourney('move-no-capture', ['A'], quota);
   await recoveryJourney('move-legacy', ['A', 'B']);
   await recoveryJourney('topics', ['Atlas', 'Harbor', 'Summit', 'Delta']);
   await recoveryJourney('manual', ['A', 'B']);
   await recoveryJourney('automatic', ['A', 'B', 'C', 'D']);
 } finally { await browser.close(); }
 
-async function recoveryJourney(mode, labels) {
+async function recoveryJourney(mode, labels, quota = 'none') {
   const fixture = await storageFixture();
   const page = await browser.newPage(mode === 'topics' ? {deviceScaleFactor: 2} : {});
   page.setDefaultTimeout(8000);
@@ -64,12 +64,21 @@ async function recoveryJourney(mode, labels) {
         return await fixture.adapter(request.cmd, request);
       } catch (error) { return {error: error.message}; }
     });
-    await page.addInitScript(() => {
+    await page.addInitScript(quota => {
       window.NotesNative = {request: async message => {
         const request = JSON.parse(message);
-        window.nativeReply(request.id, await window.bridge(request));
+        const reply = await window.bridge(request);
+        if (request.cmd === 'move' && quota !== 'none') {
+          const write = Storage.prototype.setItem;
+          Storage.prototype.setItem = function (key, value) {
+            if (quota === 'both' || this === localStorage) throw new DOMException('Full', 'QuotaExceededError');
+            return write.call(this, key, value);
+          };
+          window.restoreStorage = () => { Storage.prototype.setItem = write; };
+        }
+        window.nativeReply(request.id, reply);
       }};
-    });
+    }, quota);
     await page.route('https://notes.test/**', async route => {
       const path = new URL(route.request().url()).pathname.slice(1) || 'index.html';
       if (!Object.hasOwn(manifest, path)) return route.abort();
@@ -118,7 +127,6 @@ async function recoveryJourney(mode, labels) {
         await page.locator('#note-info-open').click();
         await page.locator('#repair-links').click();
         await page.waitForFunction(() => document.querySelector('#repair-links').hidden);
-        assert.equal(await page.evaluate(id => localStorage.getItem('pending-note-move:' + id), candidates.workspaceId), null);
         await closeNoteInfo(page);
       };
       if (mode === 'move-editor') {
@@ -194,8 +202,13 @@ async function recoveryJourney(mode, labels) {
       if (mode !== 'move-automatic') {
         await writeFile(join(fixture.root, 'A.md'), original);
         assert.equal((await candidates.query()).actions[0].sources[0].path, 'A.md');
-        await page.reload();
+        if (quota === 'both') {
+          await page.locator('#notice').filter({hasText: '重新加载'}).waitFor();
+          await page.evaluate(() => window.restoreStorage());
+        } else await page.reload();
         await organize();
+        await card('A').getByText(/处理决定：确认/).waitFor();
+        assert.deepEqual(await actions.history(target.entityId), []);
         await receipt('A', '待恢复');
         await card('A').locator('.candidate-error').filter({hasText: '重新分析'}).waitFor();
         await recover('A');
@@ -211,7 +224,19 @@ async function recoveryJourney(mode, labels) {
           await receipt('B', '待恢复');
         }
         if (mode === 'move-no-capture') {
-          console.log('Missing Candidate capture blocked an identical replacement across reload and manual retry');
+          if (quota !== 'none') {
+            await retryRepair();
+            await page.reload();
+            await organize();
+            await card('A').locator('.candidate-error').filter({hasText: '重新分析'}).waitFor();
+            assert.deepEqual(await actions.history(target.entityId), []);
+            await page.locator('[data-view=notes]').click();
+            await page.locator('#items [data-path="moved.md"]').click();
+            await showReaderDetails(page);
+            await page.locator('#note-info-open').click();
+            assert.equal(await page.locator('#repair-links').isVisible(), false);
+          }
+          console.log('Missing Candidate capture blocked identical replacement after retry, quota', quota);
           return;
         }
         await retryRepair();
@@ -257,6 +282,10 @@ async function recoveryJourney(mode, labels) {
       await page.getByRole('button', {name: '打开来源：moved.md', exact: true}).click();
       await page.locator('#reading').filter({hasText: original}).waitFor();
       assert.equal(await page.locator('#file-path').textContent(), 'moved.md');
+      await showReaderDetails(page);
+      await page.locator('#note-info-open').click();
+      assert.equal(await page.locator('#repair-links').isVisible(), false);
+      await closeNoteInfo(page);
       assert.equal(await readFile(join(fixture.root, 'A.md'), 'utf8'), 'Unrelated replacement');
       console.log(mode, 'opened moved.md with approved evidence from the single saved Action after reload', target.entityId);
       return;
