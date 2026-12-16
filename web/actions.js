@@ -112,6 +112,7 @@ export class ActionRepository {
     for (const warning of fileWarnings) if (this.fileStamps) delete this.fileStamps[warning.path];
     this.parsedFiles ||= new Map();
     this.progress?.(`Rebuilding ${this.collection}: ${Object.keys(files).length} record files…`);
+    const incompatible = new Map();
     const revisions = new Map(), currents = new Map(), warnings = fileWarnings.map(warning => `${warning.path}: ${warning.message}`);
     this.conflicts = new Map();
     const damaged = new Set(fileWarnings.map(warning => warning.path));
@@ -137,7 +138,12 @@ export class ActionRepository {
         const conflictCopy = path.endsWith('.json') && (path.startsWith(`${this.collection}/`) || path.startsWith(`revisions/${record.entityId}/`));
         if (!canonical && !conflictCopy) throw Error('Record path does not match its ID');
         const history = revisions.get(record.entityId) || new Map();
-        if (history.has(record.revision) && JSON.stringify(history.get(record.revision)) !== JSON.stringify(record)) throw Error('Revision identity has incompatible content');
+        if (history.has(record.revision) && JSON.stringify(history.get(record.revision)) !== JSON.stringify(record)) {
+          const copies = incompatible.get(record.entityId) || [];
+          copies.push(record);
+          incompatible.set(record.entityId, copies);
+          throw Error('Revision identity has incompatible content');
+        }
         // Preserve a current file or Syncthing conflict copy before any repair can replace it.
         if (canRepair(record.entityId) && path !== revisionPath && !Object.hasOwn(files, revisionPath)) {
           await request('actionWrite', {path: revisionPath, text: JSON.stringify(record)});
@@ -156,7 +162,7 @@ export class ActionRepository {
       if (incomplete(id)) state.incomplete = true;
       if (state.incomplete || state.cyclic || state.tips.length !== 1) {
         warnings.push(`${id}: ${state.incomplete ? 'Incomplete revision history' : 'Divergent or cyclic revisions retained; synchronization resolution is required'}`);
-        this.conflicts.set(id, {...state, versions: [...history.values()]});
+        this.conflicts.set(id, {...state, versions: [...history.values()], incompatible: incompatible.get(id)});
         records.push(conflictView(history, state));
         continue;
       }
@@ -315,6 +321,15 @@ export class ActionRepository {
     return Object.entries(files).filter(([path]) => path.startsWith(`revisions/${entityId}/`)).flatMap(([, text]) => {
       try { return [this.validate(JSON.parse(text))]; } catch { return []; }
     });
+  }
+  // A placeholder can inherit an old assignment. Incomplete histories must
+  // account for both sides of a contradictory revision, in either file order.
+  *unresolvedVersions() {
+    for (const [id, conflict] of this.conflicts) {
+      const uncertain = conflict.incomplete || conflict.cyclic;
+      const versions = uncertain ? [...conflict.versions, ...(conflict.incompatible || [])] : conflict.tips;
+      yield {id, versions, uncertain};
+    }
   }
   async resolve(entityId, fields, reviewedHeads = this.conflicts?.get(entityId)?.tips.map(record => record.revision)) {
     // save() owns the queue; the parent set is checked again inside its serialized operation.

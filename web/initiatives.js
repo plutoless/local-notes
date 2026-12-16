@@ -59,10 +59,8 @@ export function endInitiative(repository, actions, initiative, decisions, fields
 async function finishEnding(repository, actions, initiative, decisions, fields, onActionCommitted, saveInitiative) {
   async function remaining() {
     await actions.serialize(() => actions.recover());
-    // A conflict placeholder can inherit an old assignment from an ancestor.
-    for (const [id, conflict] of actions.conflicts) {
-      const versions = conflict.incomplete || conflict.cyclic ? conflict.versions : conflict.tips;
-      if (versions.some(action => !action.deleted && action.initiativeId === initiative.entityId && unfinished(action))) {
+    for (const {id, versions, uncertain} of actions.unresolvedVersions()) {
+      if ((uncertain && decisions[id]) || versions.some(action => !action.deleted && action.initiativeId === initiative.entityId && unfinished(action))) {
         throw new EndingConflictError(id);
       }
     }

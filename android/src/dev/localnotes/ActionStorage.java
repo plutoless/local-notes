@@ -119,6 +119,25 @@ final class ActionStorage {
         }
     }
     // A peer can commit a revision before updating the current file or index.
+    private List<String> currentCopies(String id) throws Exception {
+        List<String> names = new ArrayList<>();
+        if (tree == null) {
+            String[] files = new File(root, "actions").list();
+            if (files == null) throw new IOException("Action directory unavailable");
+            Collections.addAll(names, files);
+        } else {
+            Uri directory = resolve("actions", false);
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(directory));
+            try (Cursor cursor = activity.getContentResolver().query(children,
+                    new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+                if (cursor == null) throw new IOException("Action directory unavailable");
+                while (cursor.moveToNext()) names.add(cursor.getString(0));
+            }
+        }
+        names.removeIf(name -> !name.startsWith(id + ".") || !name.endsWith(".json") || name.equals(id + ".json"));
+        return names;
+    }
+
     private boolean reviewedHead(String id, String expected, String workspaceId) {
         try {
             JSONObject current = new JSONObject(read("actions/" + id + ".json"));
@@ -146,6 +165,10 @@ final class ActionStorage {
                 for (int i = 0; i < ancestors.length(); i++) children.merge(ancestors.getString(i), 1, Integer::sum);
             }
             if (!current.toString().equals(String.valueOf(records.get(expected)))) return false;
+            for (String name : currentCopies(id)) {
+                JSONObject copy = new JSONObject(read("actions/" + name));
+                if (!copy.toString().equals(String.valueOf(records.get(copy.getString("revision"))))) return false;
+            }
             // Removing the reviewed tip must consume all history, including merge parents.
             Deque<String> tips = new ArrayDeque<>();
             for (String revision : records.keySet()) if (!children.containsKey(revision)) tips.add(revision);

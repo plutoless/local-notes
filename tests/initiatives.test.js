@@ -439,3 +439,48 @@ test('a rejected write still requests review if its follow-up recovery fails', a
     assert.equal((await allRecords(initiatives))[0].status, 'active');
   } finally { await fixture.close(); }
 });
+test('an incoming current-file copy cannot be overtaken by a guarded write', async () => {
+  const fixture = await storageFixture();
+  try {
+    const actions = new ActionRepository(fixture.adapter);
+    await actions.open();
+    const original = (await actions.save({description: 'Reviewed'})).record;
+    const incoming = actions.prepare({...original, description: 'Peer edit'}, original);
+    const path = join(fixture.root, 'LocalNotesData', 'actions', original.entityId + '.sync-conflict-peer.json');
+    await writeFile(path, JSON.stringify(incoming));
+    const next = actions.prepare({...original, status: 'canceled'}, original);
+    assert.equal((await fixture.adapter('actionWrite', guardedWrite(original, next))).stale, true);
+    await actions.open();
+    assert.deepEqual(await allRecords(actions), [incoming]);
+    assert.equal((await actions.history(original.entityId)).length, 2);
+    const reviewed = actions.prepare({...incoming, status: 'completed'}, incoming);
+    assert.deepEqual(await fixture.adapter('actionWrite', guardedWrite(incoming, reviewed)), {});
+  } finally { await fixture.close(); }
+});
+
+test('contradictory current and immutable copies cannot hide an unfinished Action', async () => {
+  const fixture = await storageFixture();
+  try {
+    const initiatives = new InitiativeRepository(fixture.adapter);
+    await initiatives.open();
+    const initiative = (await initiatives.save({title: 'Orders', goal: '', progress: '', status: 'active'})).record;
+    const actions = new ActionRepository(fixture.adapter);
+    await actions.open();
+    const task = (await actions.save({description: 'Reviewed', initiativeId: initiative.entityId})).record;
+    await writeFile(join(fixture.root, 'LocalNotesData', 'actions', task.entityId + '.json'), JSON.stringify({...task, status: 'completed'}));
+    for (const reverse of [false, true]) {
+      const reader = new ActionRepository(async (cmd, args) => {
+        const result = await fixture.adapter(cmd, args);
+        if (cmd === 'actionFiles') {
+          const entries = Object.entries(result.files).sort(([a], [b]) => a.localeCompare(b));
+          result.files = Object.fromEntries(reverse ? entries.reverse() : entries);
+        }
+        return result;
+      });
+      await reader.open();
+      const choices = {[task.entityId]: {kind: 'canceled', revision: task.revision}};
+      await assert.rejects(endInitiative(initiatives, reader, initiative, choices), /conflict/);
+      assert.equal((await allRecords(initiatives))[0].status, 'active');
+    }
+  } finally { await fixture.close(); }
+});

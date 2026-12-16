@@ -64,6 +64,13 @@ final class ActionStorage {
             for parent in ancestors { children[parent, default: 0] += 1 }
         }
         guard records[expected]?.isEqual(to: action) == true else { return false }
+        // A newly arrived conflict copy may not have an immutable file yet.
+        for copy in try fm.contentsOfDirectory(at: current.deletingLastPathComponent(), includingPropertiesForKeys: [.isSymbolicLinkKey])
+            where copy.lastPathComponent.hasPrefix(id + ".") && copy.pathExtension == "json" && copy != current {
+            guard try copy.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true,
+                  let value = try JSONSerialization.jsonObject(with: Data(contentsOf: copy)) as? [String: Any],
+                  let revision = value["revision"] as? String, records[revision]?.isEqual(to: value) == true else { return false }
+        }
         // Remove leaves from the reviewed tip. A cycle, another tip or a
         // missing parent prevents the traversal from consuming the whole graph.
         var tips = parents.keys.filter { children[$0] == nil }
