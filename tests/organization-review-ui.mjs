@@ -220,6 +220,8 @@ try {
  assert.equal(await staleCard.getByLabel('编辑建议', {exact:true}).inputValue(), '保留核对后的文字');
  await page.reload(); await organize();
  assert.equal(await staleCard.getByLabel('编辑建议', {exact:true}).inputValue(), '保留核对后的文字');
+ assert.equal(await picker(staleCard).inputValue(), selected.entityId, 'The rejected selection survives reload with its draft');
+ await staleCard.locator('.candidate-error').filter({hasText:selected.title}).waitFor();
  await picker(staleCard).selectOption(later.entityId); await attach(staleCard);
  await staleCard.getByText('处理决定：关联事项，已保存').waitFor();
 

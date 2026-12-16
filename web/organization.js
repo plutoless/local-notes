@@ -1,5 +1,5 @@
 import {ActionRepository, validateAction, newUUID} from './actions.js';
-import {fingerprint, allRecords, InitiativeRepository, unfinished, validateInitiative} from './initiatives.js';
+import {fingerprint, allRecords, InitiativeRepository, unfinished, validateInitiative, withInitiativeActionChange} from './initiatives.js';
 import {TopicRepository} from './library.js';
 import {safePath} from './core.js';
 export const CANDIDATE_TYPES = ['initiative', 'topic', 'relationship', 'progress', 'action'];
@@ -129,10 +129,13 @@ function sameRevisionContent(left, right) {
     keys.every(key => Object.hasOwn(right, key) && sameRevisionContent(left[key], right[key]));
 }
 
+const attachedUnfinishedAction = target => target?.entityType === 'action' && target.initiativeId && unfinished(target);
+
 export class CandidateDestinationError extends Error {
-  constructor(candidateId, name, ended) {
+  constructor(candidate, name, ended) {
     super(`Initiative "${name}" is ${ended ? 'ended' : 'unavailable'}`);
-    this.candidateId = candidateId; this.destination = name; this.ended = ended;
+    this.candidateId = candidate.entityId; this.destination = name; this.ended = ended;
+    this.pending = candidate.review?.state === 'pending';
   }
 }
 
@@ -157,13 +160,13 @@ export class CandidateReview {
     return sources;
   }
   async checkActionDestination(candidate, target) {
-    if (target?.entityType !== 'action' || !target.initiativeId || !unfinished(target)) return;
+    if (!attachedUnfinishedAction(target)) return;
     const initiatives = this.targets.initiative;
     if (initiatives.workspaceId !== candidate.workspaceId) throw Error('Workspace changed; reopen the candidate');
     const {current: destination} = await initiatives.serialize(() => initiatives.recover({entityId: target.initiativeId}));
     if (initiatives.workspaceId !== candidate.workspaceId) throw Error('Workspace changed; reopen the candidate');
     if (!destination || destination.deleted || destination.syncState || destination.status === 'ended') {
-      throw new CandidateDestinationError(candidate.entityId, destination?.title || target.initiativeId,
+      throw new CandidateDestinationError(candidate, destination?.title,
         destination?.status === 'ended' && !destination.syncState && !destination.deleted);
     }
   }
@@ -225,25 +228,28 @@ export class CandidateReview {
     const review = candidate.review;
     if (!review || review.state === 'done') return candidate;
     if (candidate.syncState || this.candidates.conflicts.has(candidate.entityId)) throw Error('Resolve candidate synchronization conflict first');
-    if (review.target) {
-      const repo = this.targets[review.target.entityType]; repo.validate(review.target); await repo.recover();
-      const history = await repo.history(review.target.entityId);
-      const written = history.find(r => r.revision === review.target.revision);
-      if (written && !sameRevisionContent(written, review.target)) throw Error('Target revision content conflicts with the confirmed decision');
-      if (!written) {
-        await this.evidence(candidate);
-        // Keep a competing review as a branch without overwriting the reviewed target.
-        const competing = history.length && !review.target.parents.includes(repo.heads.get(review.target.entityId));
-        await repo.save({}, null, review.target, false, record => this.checkActionDestination(candidate, record));
-        if (competing) {
-          await repo.recover();
-          throw Error('Target changed; resolve synchronization conflict before finishing review');
-        }
-      }
-      await repo.recover();
-      if (repo.conflicts.has(review.target.entityId)) throw Error('Resolve target synchronization conflict first');
-    }
+    if (attachedUnfinishedAction(review.target)) {
+      await withInitiativeActionChange(candidate.workspaceId, review.target.initiativeId, () => this.finishTarget(candidate, review.target));
+    } else if (review.target) await this.finishTarget(candidate, review.target);
     return (await this.candidates.save({...candidate, review: {...review, state: 'done'}}, candidate)).record;
+  }
+  async finishTarget(candidate, target) {
+    const repo = this.targets[target.entityType]; repo.validate(target); await repo.recover();
+    const history = await repo.history(target.entityId);
+    const written = history.find(r => r.revision === target.revision);
+    if (written && !sameRevisionContent(written, target)) throw Error('Target revision content conflicts with the confirmed decision');
+    if (!written) {
+      await this.evidence(candidate);
+      // Keep a competing review as a branch without overwriting the reviewed target.
+      const competing = history.length && !target.parents.includes(repo.heads.get(target.entityId));
+      await repo.save({}, null, target, false, record => this.checkActionDestination(candidate, record));
+      if (competing) {
+        await repo.recover();
+        throw Error('Target changed; resolve synchronization conflict before finishing review');
+      }
+    }
+    await repo.recover();
+    if (repo.conflicts.has(target.entityId)) throw Error('Resolve target synchronization conflict first');
   }
   recover() {
     return this.serialize(async () => {

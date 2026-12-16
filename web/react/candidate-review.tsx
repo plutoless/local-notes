@@ -1,10 +1,9 @@
-import {useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {Button} from './components';
 import {Field, FieldError, FieldLabel} from './ui/field';
 import {Textarea} from './ui/textarea';
-import {candidateEditable} from '../candidate-review-model.js';
+import {candidateEditable, candidateDestinationMessage} from '../candidate-review-model.js';
 
 export type CandidateDecision = 'confirm'|'attach'|'reference'|'later'|'ignore';
 export interface CandidateRecord {
@@ -15,7 +14,7 @@ export interface CandidateRecord {
   review?:{decision:CandidateDecision;state:'pending'|'done';suggestion:string;target?:unknown};
 }
 export interface CandidateCardModel {
-  record:CandidateRecord; description:string; target:string; dirty:boolean; recovered?:boolean; stale?:boolean;
+  record:CandidateRecord; description:string; target:string; showEnded?:boolean; dirty:boolean; recovered?:boolean; stale?:boolean;
   disclosures:Record<string,boolean>;
 }
 export interface CandidateReviewModel {
@@ -24,7 +23,7 @@ export interface CandidateReviewModel {
 }
 export interface CandidateReviewCallbacks {
   activate:(id:string)=>void;
-  edit:(id:string,value:string)=>void; target:(id:string,value:string)=>void;
+  edit:(id:string,value:string)=>void; target:(id:string,value:string,showEnded?:boolean)=>void;
   disclosure:(id:string,label:string,open:boolean)=>void;
   source:(path:string,opener:HTMLButtonElement)=>void;
   decide:(record:CandidateRecord,decision:CandidateDecision,owner:HTMLButtonElement)=>unknown;
@@ -38,20 +37,18 @@ const emptyState = {
   failed: '暂无法载入已保存的建议。请重新打开整理后重试。',
   empty: '还没有保存的建议。选择笔记并分析后，在这里逐条核对。'
 };
-function DestinationPicker({action, destinations, target, busy, choose}:{
-  action:boolean; destinations:CandidateReviewModel['destinations']; target:string; busy:boolean; choose:(id:string)=>void;
+function DestinationPicker({action, destinations, target, selectedEnded, showEnded, busy, choose}:{
+  action:boolean; destinations:CandidateReviewModel['destinations']; target:string; selectedEnded:boolean; showEnded:boolean;
+  busy:boolean; choose:(id:string, showEnded?:boolean)=>void;
 }) {
-  const [showEnded, setShowEnded] = useState(false);
   const hasEnded = action && destinations.some(i => i.status === 'ended');
   return <>
-    {hasEnded && <label><input type="checkbox" checked={showEnded} disabled={busy}
-      onChange={e => {
-        setShowEnded(e.target.checked);
-        if (!e.target.checked && destinations.some(i => i.entityId === target && i.status === 'ended')) choose('');
-      }}/>显示已结束事项（仅作参考资料）</label>}
+    {hasEnded && <label className="ui-selection"><input type="checkbox" checked={showEnded} disabled={busy}
+      onChange={e => choose(!e.target.checked && selectedEnded ? '' : target, e.target.checked)}/>显示已结束事项（仅作参考资料）</label>}
     <label className="ui-field ui-field-target">已有事项<select aria-label="已有事项" value={target} disabled={busy}
       onChange={e => choose(e.target.value)}>
       <option value="">选择要关联的已有事项</option>
+      {target && !destinations.some(i => i.entityId === target) && <option value={target} disabled>原选事项暂不可用</option>}
       {destinations.map(i => {
         const endedActionTarget = action && i.status === 'ended';
         if (endedActionTarget && !showEnded && i.entityId !== target) return null;
@@ -66,10 +63,14 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
   if (!model.cards.length) {
     return <p className="candidate-empty" role="status">{emptyState[model.availability||'empty']}</p>;
   }
-  return <>{model.cards.map(({record:r,description,target,dirty,recovered,stale,disclosures})=>{
+  return <>{model.cards.map(({record:r,description,target,dirty,recovered,stale,disclosures,showEnded=false})=>{
     const editable=candidateEditable(r);
     const details=(label:string,children:React.ReactNode)=><details className="ui-disclosure" open={disclosures[label]??(label==='确认前编辑建议'&&dirty)} onToggle={e=>c.disclosure(r.entityId,label,e.currentTarget.open)}><summary>{label}</summary>{children}</details>;
-    const error=model.error?.id===r.entityId?model.error.message:'';
+    const destination = model.destinations.find(i => i.entityId === target);
+    const selectedEnded = destination?.status === 'ended';
+    const blockedAttachment = r.candidateType === 'action' && Boolean(target) && (!destination || selectedEnded);
+    const error = model.error?.id === r.entityId ? model.error.message
+      : editable && blockedAttachment && !showEnded ? candidateDestinationMessage(destination?.title, selectedEnded, false) : '';
     return <article key={`${r.workspaceId}:${r.entityId}`} className="suggestion-card" data-candidate={r.entityId} data-workspace={r.workspaceId} tabIndex={-1} onFocus={()=>c.activate(r.entityId)} aria-label={`建议：${r.description}`}>
       <h3>{types[r.candidateType]}：{r.description}</h3>
       <div className="candidate-context">
@@ -102,8 +103,8 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
             : <p id={`candidate-edit-${r.entityId}-hint`} role="status">{stale?'建议版本已变化，请重新核对并编辑，或放弃旧草稿。':recovered?'已恢复本机编辑草稿，尚未确认。':dirty?'编辑尚未保存，选择处理方式后保存。':''}</p>}
         </Field>)}
         <DestinationPicker action={r.candidateType === 'action'} destinations={model.destinations} target={target}
-          busy={model.busy} choose={value => c.target(r.entityId, value)}/>
-        <div className="organization-actions">{(Object.keys(decisions) as CandidateDecision[]).map(decision=><Button key={decision} className={decision==='confirm'?'primary':'quiet ui-compact'} disabled={model.busy || (decision === 'attach' && r.candidateType === 'action' && model.destinations.some(i => i.entityId === target && i.status === 'ended'))} aria-label={`${decisions[decision]}：${r.description}`} onClick={e=>c.decide(r,decision,e.currentTarget)}>{decisions[decision]}</Button>)}</div>
+          busy={model.busy} selectedEnded={selectedEnded} showEnded={showEnded} choose={(value, show) => c.target(r.entityId, value, show)}/>
+        <div className="organization-actions">{(Object.keys(decisions) as CandidateDecision[]).map(decision=><Button key={decision} className={decision==='confirm'?'primary':'quiet ui-compact'} disabled={model.busy || (decision === 'attach' && blockedAttachment)} aria-label={`${decisions[decision]}：${r.description}`} onClick={e=>c.decide(r,decision,e.currentTarget)}>{decisions[decision]}</Button>)}</div>
       </div>}
       {r.review?.state==='pending'&&!r.syncState&&<Button className="secondary" disabled={model.busy} aria-label={`恢复已确认的决定：${r.description}`} onClick={e=>c.recover(e.currentTarget)}>恢复已确认的决定</Button>}
       <p className="candidate-error ui-feedback" data-state="failed" role="status">{error}</p>
