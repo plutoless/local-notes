@@ -174,7 +174,7 @@ export class ActionRepository {
       else {
         for (const record of JSON.parse(snapshot)) {
           const old = previous.get(record.entityId);
-          const unchanged = record.entityId === creationAttempt?.entityId
+          const unchanged = creationAttempt
             ? canonicalRecordJSON(old) === canonicalRecordJSON(record) : JSON.stringify(old) === JSON.stringify(record);
           if (!unchanged) await request('actionIndex', {record});
           previous.delete(record.entityId);
@@ -194,19 +194,24 @@ export class ActionRepository {
     return {warnings};
   }
   async #previousIndexRecords(creationAttempt, request) {
-    if (!this.indexedSnapshot) return null;
-    const previous = new Map(JSON.parse(this.indexedSnapshot).map(record => [record.entityId, record]));
-    if (creationAttempt) {
-      // The index can be ahead of the cached snapshot after a lost reply.
-      const entityId = creationAttempt.entityId;
-      try {
-        const {actions} = await request('actionQuery', {entityId, limit: 1});
-        if (actions.length) previous.set(entityId, actions[0]);
-        else previous.delete(entityId);
-      } catch (error) {
-        if (indexNeedsRebuild(error)) return null;
-        throw error;
+    if (!this.indexedSnapshot && !creationAttempt) return null;
+    const cached = JSON.parse(this.indexedSnapshot || '[]');
+    const previous = new Map(cached.map(record => [record.entityId, record]));
+    if (!creationAttempt) return previous;
+
+    // A lost reply can leave the cached row stale. After reopening there is no
+    // snapshot, so compare the live index before deciding which rows need repair.
+    const filter = this.indexedSnapshot ? {entityId: creationAttempt.entityId} : {};
+    previous.delete(creationAttempt.entityId);
+    try {
+      for (let offset = 0;; offset += 100) {
+        const page = await request('actionQuery', {...filter, limit: 100, offset});
+        for (const row of page.actions) previous.set(row.entityId, row);
+        if (!page.hasMore) break;
       }
+    } catch (error) {
+      if (indexNeedsRebuild(error)) return null;
+      throw error;
     }
     return previous;
   }

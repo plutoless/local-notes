@@ -14,7 +14,7 @@ let workspace = fixture;
 const browser = await chromium.launch({executablePath: process.env.CHROME_PATH});
 try {
   const page = await browser.newPage();
-  let withheldIndexRevision, failure, submitted, unavailableSource = false, historyUnavailable = false;
+  let denyVerification = true, withheldIndexRevision, failure, submitted, unavailableSource = false, historyUnavailable = false;
   await page.clock.install();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -45,7 +45,7 @@ try {
         assert.deepEqual(actions, [submitted]);
         console.log('Withholding committed index row', submitted.entityId, submitted.revision);
         if (failure === 'index') {
-          historyUnavailable = true;
+          historyUnavailable = denyVerification;
           withheldIndexRevision = submitted.revision;
           failure = null;
         }
@@ -55,7 +55,7 @@ try {
         submitted = JSON.parse(request.text);
         assert.deepEqual(JSON.parse(await readFile(join(workspace.root, 'LocalNotesData', request.path), 'utf8')), submitted);
         console.log('Withholding committed current record', submitted.entityId, submitted.revision);
-        historyUnavailable = true;
+        historyUnavailable = denyVerification;
         failure = null;
         return null;
       }
@@ -71,6 +71,9 @@ try {
     window.withheldReplies = [];
     window.NotesNative = {request: async message => {
       const request = JSON.parse(message);
+      if (request.cmd === 'actionFiles' && window.repliesFromPreviousDocument?.length) {
+        for (const id of window.repliesFromPreviousDocument.splice(0)) window.nativeReply(id, {});
+      }
       const result = await window.bridge(request);
       if (result === null) window.withheldReplies.push(request.id);
       else window.nativeReply(request.id, result);
@@ -128,14 +131,18 @@ try {
       console.log('PASS', label, ids);
       return saved;
     }
-    async function failSave(stage) {
+    async function submitWithFault(stage) {
       const priorReplies = await page.evaluate(() => window.withheldReplies.length);
       failure = stage;
       await control('save').click();
       if (stage !== 'before') {
         await page.waitForFunction(count => window.withheldReplies.length > count, priorReplies);
         await page.clock.fastForward(16_000);
+        assert.equal(failure, null);
       }
+    }
+    async function failSave(stage) {
+      await submitWithFault(stage);
       await page.locator('#' + kind + '-save-state[data-state=failed]').waitFor({timeout: 5000});
       assert.equal(await control('save').isEnabled(), true);
       assert.equal(failure, null);
@@ -149,6 +156,20 @@ try {
 
     if (kind === 'action') {
       for (const stage of ['current', 'index']) {
+        // With readable storage, the missing callback alone needs no second Save.
+        const automatic = 'action ' + stage + ' automatic';
+        await openList();
+        await control('new').click();
+        await input.fill(automatic);
+        denyVerification = false;
+        await submitWithFault(stage);
+        const automaticAttempt = submitted;
+        await page.locator('#action-save-state[data-state=saved]').waitFor({timeout: 5000});
+        await deliverLateReplies();
+        assert.deepEqual(await verify(automatic, 1, automaticAttempt.entityId), [automaticAttempt]);
+        withheldIndexRevision = null;
+        denyVerification = true;
+
         for (const reopen of [false, true]) {
           const label = `action ${stage} ${reopen ? 'reopened' : 'immediate'}`;
           await openList();
@@ -161,12 +182,14 @@ try {
             await input.fill(expected);
             await control('save').click();
             await control('save-state').getByText(/History unavailable/).waitFor({state: 'attached'});
-            await deliverLateReplies();
+            const originalReplies = await page.evaluate(() => window.withheldReplies.slice());
+            assert.ok(originalReplies.length);
             assert.equal(await input.inputValue(), expected);
             historyUnavailable = false;
             await openList();
             await control('recover').click();
             assert.equal(await input.inputValue(), expected);
+            await page.evaluate(ids => { window.repliesFromPreviousDocument = ids; }, originalReplies);
           } else {
             historyUnavailable = false;
             if (stage === 'current') {
@@ -176,6 +199,7 @@ try {
             }
           }
           await save();
+          if (reopen) assert.deepEqual(await page.evaluate(() => window.repliesFromPreviousDocument), []);
           withheldIndexRevision = null;
 
           if (!reopen) {
