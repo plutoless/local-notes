@@ -1,5 +1,5 @@
 import {ActionRepository, validateAction, newUUID} from './actions.js';
-import {fingerprint, allRecords, InitiativeRepository, unfinished, validateInitiative, withInitiativeActionChange, requireActionDestination, InitiativeDestinationError} from './initiatives.js';
+import {fingerprint, allRecords, InitiativeRepository, unfinished, validateInitiative, withInitiativeActionChange} from './initiatives.js';
 import {TopicRepository} from './library.js';
 import {safePath} from './core.js';
 export const CANDIDATE_TYPES = ['initiative', 'topic', 'relationship', 'progress', 'action'];
@@ -171,12 +171,8 @@ export class CandidateReview {
     if (!attachedUnfinishedAction(target)) return;
     const initiatives = this.targets.initiative;
     if (initiatives.workspaceId !== candidate.workspaceId) throw Error('Workspace changed; reopen the candidate');
-    try { await requireActionDestination(initiatives, target); }
-    catch (error) {
-      if (!(error instanceof InitiativeDestinationError)) throw error;
-      if (error.cause) throw error.cause;
-      throw new CandidateDestinationError(candidate, error.title, error.ended);
-    }
+    const destination = await initiatives.actionDestination(target);
+    if (!destination.eligible) throw new CandidateDestinationError(candidate, destination.title, destination.ended);
   }
   decide(candidate, decision, {description = candidate.review?.suggestion ?? candidate.description, targetId = ''} = {}) {
     return this.serialize(async () => {

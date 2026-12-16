@@ -476,6 +476,7 @@ export class InitiativeScreen {
       this.endingCommitted.delete(id);
       delete this.pendingEvidence[id];
     }
+    this.destinationTitles = new Map(ending.targets.map(target => [target.entityId, target.title]));
     this.decisionsView.render(ending);
     this.pendingDecisions = null;
     // Persist invalidations even when the user reloads again without editing.
@@ -663,7 +664,7 @@ export class InitiativeScreen {
         if (this.endingCommitted.size && !saved) this.ending();
         const partial = this.endingCommitted.size > 0;
         const message = error instanceof InitiativeDestinationError
-          ? `尚未结束事项。${destinationProblem(error)}请改选进行中或以后再做的事项，或将行动保留为独立行动。`
+          ? `尚未结束事项。${destinationProblem(error, this.destinationTitles?.get(error.initiativeId))}请改选进行中或以后再做的事项，或将行动保留为独立行动。`
           : error instanceof EndingConflictError ? '尚未结束事项。请先在「同步检查」中核对行动版本，再重新选择处理方式。'
           : endingRequired ? '尚未结束事项。请核对最新行动。请为每项未完成行动选择处理方式，再保存；可选择「暂不结束」。'
           : partial && !saved ? '事项尚未结束。已保存的行动处理仍然有效。未保存的编辑仍保留，可重试。'

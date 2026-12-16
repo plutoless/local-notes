@@ -8,6 +8,19 @@ export function validateInitiative(record) {
 }
 export class InitiativeRepository extends ActionRepository {
   constructor(adapter, options = {}) { super(adapter, {...options, entityType: 'initiative', validate: validateInitiative}); }
+  async actionDestination({workspaceId, initiativeId}) {
+    if (this.workspaceId !== workspaceId) throw Error('Workspace changed; reopen the Action');
+    // A committed revision can precede both the current file and the index.
+    const {current} = await this.serialize(() =>
+      this.recover({repairEntityId: initiativeId, timeoutMs: storageReceiptTimeout}));
+    if (this.workspaceId !== workspaceId) throw Error('Workspace changed; reopen the Action');
+    const available = current && !current.deleted && !current.syncState;
+    return {
+      title: current?.title, conflicted: Boolean(current?.syncState),
+      ended: available && current.status === 'ended',
+      eligible: available && ['active', 'later'].includes(current.status)
+    };
+  }
 }
 export async function allRecords(repository, filter = {}) {
   const records = [];
@@ -18,26 +31,22 @@ export async function allRecords(repository, filter = {}) {
 }
 export const unfinished = action => !['completed', 'canceled'].includes(action.status);
 export class InitiativeDestinationError extends Error {
-  constructor(initiativeId, target, cause) {
-    const ended = target?.status === 'ended' && !target.deleted && !target.syncState;
+  constructor(initiativeId, {title, conflicted, ended} = {}, cause) {
     super(ended ? 'Cannot assign to an ended Initiative' : 'Initiative destination is unavailable', {cause});
     this.initiativeId = initiativeId;
-    this.title = target?.title;
-    this.conflicted = Boolean(target?.syncState);
+    this.title = title;
+    this.conflicted = conflicted;
     this.ended = ended;
   }
 }
-export async function requireActionDestination(repository, {workspaceId, initiativeId}) {
-  if (repository.workspaceId !== workspaceId) throw Error('Workspace changed; reopen the Action');
-  // A committed revision can precede both the current file and the index.
-  let target;
-  try {
-    ({current: target} = await repository.serialize(() => repository.recover({repairEntityId: initiativeId, timeoutMs: storageReceiptTimeout})));
-  } catch (cause) {
-    throw new InitiativeDestinationError(initiativeId, null, cause);
+async function requireActionDestination(repository, fields) {
+  let destination;
+  try { destination = await repository.actionDestination(fields); }
+  catch (cause) {
+    if (repository.workspaceId !== fields.workspaceId) throw cause;
+    throw new InitiativeDestinationError(fields.initiativeId, undefined, cause);
   }
-  if (repository.workspaceId !== workspaceId) throw Error('Workspace changed; reopen the Action');
-  if (!target || target.deleted || target.syncState || target.status === 'ended') throw new InitiativeDestinationError(initiativeId, target);
+  if (!destination.eligible) throw new InitiativeDestinationError(fields.initiativeId, destination);
 }
 export async function validateActionAssignment(repository, fields, previous) {
   if (!fields.initiativeId) return;

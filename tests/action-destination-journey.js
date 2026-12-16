@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import {appendFile, unlink} from 'node:fs/promises';
+import {join} from 'node:path';
 import {ActionRepository} from '../web/actions.js';
 import {InitiativeRepository, allRecords} from '../web/initiatives.js';
+import {interruptInitiativeEnding} from './action-adapter.js';
 import {closeSavedAction} from './form-journeys.js';
 
 export async function destinationJourney(page, fixture) {
@@ -9,12 +12,8 @@ export async function destinationJourney(page, fixture) {
   const add = async (title, status = 'active') => (await initiatives.save({title, status, goal: '', progress: ''})).record;
   const source = await add('发布准备'), later = await add('后续跟进', 'later');
   const first = await add('旧版发布'), second = await add('文档维护'), third = await add('旧版迁移');
+  const active = await add('发布检查'), unavailable = await add('旧版归档');
   const task = (await actions.save({description: '核对发布说明', initiativeId: source.entityId})).record;
-  async function endBehindIndex(target) {
-    fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path === `initiatives/${target.entityId}.json`, 2);
-    await assert.rejects(initiatives.save({...target, status: 'ended'}, target), /recovery pending/);
-    assert.equal((await initiatives.query({entityId: target.entityId})).actions[0].status, 'active');
-  }
   async function checkGuidance(message, name) {
     assert.ok(await message.evaluate(node => {
       const bounds = node.getBoundingClientRect(), body = node.closest('.ui-drawer-body').getBoundingClientRect();
@@ -31,7 +30,7 @@ export async function destinationJourney(page, fixture) {
   await page.locator('#action-options summary').click();
   await select.selectOption(first.entityId);
   await page.locator('#action-due').fill('2027-01-10');
-  await endBehindIndex(first);
+  await interruptInitiativeEnding(fixture, initiatives, first);
   await submit.click(); await failed.waitFor();
   assert.match(await failed.innerText(), /已结束.*独立行动.*改选/);
   assert.equal(await input.inputValue(), '检查安装步骤');
@@ -52,21 +51,48 @@ export async function destinationJourney(page, fixture) {
   assert.equal(await select.inputValue(), second.entityId);
   assert.deepEqual(await actions.history(created.entityId), [created]);
   await checkGuidance(failed, 'reassign');
+  await select.selectOption(active.entityId);
+  await page.locator('#action-source-options summary').click();
+  await page.locator('#action-add-source').click();
+  await page.locator('#action-sources .source-path').fill('reference.md');
+  await page.locator('#action-sources .source-quote').fill('Process checklist');
+  fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path === `actions/${created.entityId}.json`, 2);
+  await submit.click();
+  await failed.filter({hasText: '版本已保存'}).waitFor();
+  const history = await actions.history(created.entityId);
+  assert.equal(history.length, 2);
+  await appendFile(join(fixture.root, 'reference.md'), '\nChanged after commit.\n');
+  await submit.click(); await page.locator('#action-save-state[data-state=saved]').waitFor();
+  assert.deepEqual(await actions.history(created.entityId), history, 'Receipt must keep the original Note fingerprint');
+  assert.equal((await actions.recoverMembers(active.entityId))[0].entityId, created.entityId);
   await select.selectOption('');
   await submit.click(); await page.locator('#action-save-state[data-state=saved]').waitFor();
   await closeSavedAction(page);
 
+  const sibling = (await actions.save({description: '更新示例', initiativeId: source.entityId})).record;
   await page.locator('[data-view=initiatives]').click();
   await page.locator(`#items [data-initiative-id="${source.entityId}"]`).click();
   await page.locator('#workspace-overview').click();
   await page.locator('#initiative-progress').fill('保存迁移计划');
   await page.locator('#initiative-status').selectOption('ended');
   const decision = page.locator(`#initiative-decisions select[data-action="${task.entityId}"]`);
-  await decision.selectOption('move:' + third.entityId);
-  await endBehindIndex(third);
-  await page.locator('#initiative-save').click();
+  const other = page.locator(`#initiative-decisions select[data-action="${sibling.entityId}"]`);
+  await other.selectOption('move:' + later.entityId);
+  await decision.selectOption('move:' + unavailable.entityId);
   const blocked = page.locator('#initiative-save-state[data-state=failed] p');
+  const root = join(fixture.root, 'LocalNotesData');
+  await unlink(join(root, 'initiatives', unavailable.entityId + '.json'));
+  await unlink(join(root, 'revisions', unavailable.entityId, unavailable.revision + '.json'));
+  await page.locator('#initiative-save').click();
   await blocked.waitFor();
+  assert.match(await blocked.innerText(), /旧版归档.*不可用.*改选/);
+  assert.equal(await decision.inputValue(), 'move:' + unavailable.entityId);
+  assert.equal(await other.inputValue(), 'move:' + later.entityId);
+  await checkGuidance(blocked, 'missing-transfer');
+  await decision.selectOption('move:' + third.entityId);
+  await interruptInitiativeEnding(fixture, initiatives, third);
+  await page.locator('#initiative-save').click();
+  await blocked.filter({hasText: '已结束'}).waitFor();
   assert.match(await blocked.innerText(), /尚未结束.*旧版迁移.*已结束.*改选/);
   assert.equal(await decision.inputValue(), 'move:' + third.entityId);
   assert.equal(await page.locator('#initiative-progress').inputValue(), '保存迁移计划');
@@ -84,7 +110,8 @@ export async function destinationJourney(page, fixture) {
   assert.equal(ended.status, 'ended');
   assert.equal(ended.progress, '保存迁移计划');
   const records = await allRecords(actions);
-  assert.equal(records.length, 2);
+  assert.equal(records.length, 3);
+  assert.equal(records.find(item => item.entityId === sibling.entityId).initiativeId, later.entityId);
   assert.equal(records.find(item => item.entityId === task.entityId).initiativeId, later.entityId);
   const edited = records.find(item => item.entityId === created.entityId);
   assert.equal(edited.initiativeId, null);

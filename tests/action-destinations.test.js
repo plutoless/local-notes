@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ActionRepository} from '../web/actions.js';
 import {InitiativeRepository, allRecords, endInitiative, saveActionAssignment} from '../web/initiatives.js';
-import {storageFixture} from './action-adapter.js';
+import {interruptInitiativeEnding, storageFixture} from './action-adapter.js';
 
 async function workspace(t) {
   const fixture = await storageFixture();
@@ -14,12 +14,7 @@ async function workspace(t) {
     (await initiatives.save({title, status, goal: '', progress: ''})).record;
   const create = (fields, attempt, remember = () => {}) => saveActionAssignment(actions, initiatives, fields, {attempt, remember});
   const assign = (action, target) => saveActionAssignment(actions, initiatives, {...action, initiativeId: target.entityId}, {previous: action});
-  async function interruptEnding(target) {
-    fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path === `initiatives/${target.entityId}.json`, 2);
-    await assert.rejects(initiatives.save({...target, status: 'ended'}, target), /recovery pending/);
-    assert.equal((await initiatives.query({entityId: target.entityId})).actions[0].status, 'active');
-    assert.ok((await initiatives.history(target.entityId)).some(record => record.status === 'ended'));
-  }
+  const interruptEnding = target => interruptInitiativeEnding(fixture, initiatives, target);
   return {fixture, actions, initiatives, initiative, create, assign, interruptEnding};
 }
 

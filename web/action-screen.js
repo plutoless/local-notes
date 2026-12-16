@@ -356,7 +356,8 @@ export class ActionScreen {
         const fields = this.fields();
         if (!owns()) throw Error('笔记目录或页面已切换，请重新打开行动。');
         // A committed revision must be recovered even if its source later changes.
-        const attemptedCommit = await repository.restoreCreationSources(this.creationAttempt, fields.sources);
+        const attempt = this.creationAttempt || this.retry;
+        const attemptedCommit = await repository.restoreCreationSources(attempt, fields.sources);
         if (!owns()) return false;
         if (proposal && !this.retry && !attemptedCommit) await proposal.validate(fields);
         if (!owns()) throw Error('笔记目录或页面已切换，请重新打开行动。');
@@ -367,7 +368,7 @@ export class ActionScreen {
         }
         if (!owns()) throw Error('笔记目录或页面已切换，请重新打开行动。');
         const result = await saveActionAssignment(repository, this.initiatives.repository, fields, {
-          previous: this.previous, attempt: this.creationAttempt || this.retry,
+          previous: this.previous, attempt,
           checkWorkspace: () => {
             if (!owns()) throw Error('笔记目录或页面已切换，请重新打开行动。');
           },
@@ -391,7 +392,7 @@ export class ActionScreen {
         return true;
       } catch (error) {
         if (!owns()) return false;
-        this.retry = error.revisionSaved ? error.record : committed;
+        this.retry = error.revisionSaved ? error.record : committed || this.retry;
         if (this.creationAttempt && !this.retry) {
           const confirmed = await repository.creationCommitted(this.creationAttempt).catch(() => null);
           if (!owns()) return false;
