@@ -89,9 +89,16 @@ export class WorkspaceFavorites {
   }
 }
 
+export class TopicNameError extends Error {
+  constructor(title) {
+    super('已存在同名主题，请选择已有主题。');
+    this.title = title;
+  }
+}
+
 function requireAvailableTopicName(topics, title, owner) {
   if (topics.some(topic => topic.entityId !== owner && topic.description.trim() === title)) {
-    throw Error('已存在同名主题，请选择已有主题。');
+    throw new TopicNameError(title);
   }
 }
 
@@ -107,7 +114,7 @@ export class TopicRepository extends ActionRepository {
   async checkCreationName(record) {
     if (record.workspaceId !== this.workspaceId) throw Error('Workspace changed; reopen the candidate');
     const {visible} = await this.recover({readOnly: true, repairEntityId: record.entityId});
-    requireAvailableTopicName(visible, record.description, record.entityId);
+    requireAvailableTopicName(visible, record.description.trim(), record.entityId);
   }
 
   createTopic(fields, attempt, remember) {

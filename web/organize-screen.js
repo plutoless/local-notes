@@ -2,9 +2,18 @@ import {organizationView, candidateReviewView, readCandidateDraft, candidateDest
 import {drawer, requestTaskLeave, pageAvailability, feedback} from './presentation.js';
 import {native} from './bridge.js';
 import {CandidateRepository, Organization, CandidateReview, CandidateDestinationError, CandidateSourceError} from './organization.js';
+import {TopicNameError} from './library.js';
 import {allRecords} from './initiatives.js';
 const $ = selector => document.querySelector(selector);
 const invalidSettings = '请修正服务地址或模型后再保存。';
+function candidateProblem(error, pending) {
+  if (error instanceof TopicNameError) {
+    const next = pending ? '决定仍待恢复，名称可用后可重试。' : '请修改名称后再确认。';
+    return {topicName: error.title, message: `已存在同名主题「${error.title}」，未关联来源笔记。${next}`};
+  }
+  const message = candidateProblemMessage(error);
+  if (message) return {message, diagnostic: error.message};
+}
 function candidateProblemMessage(error) {
   if (error instanceof CandidateSourceError) return `来源已变化或无法核验。请打开「${error.path}」核对后再试。`;
   if (error instanceof CandidateDestinationError) return candidateDestinationMessage(error.destination, error.ended, error.pending);
@@ -66,6 +75,7 @@ export class OrganizeScreen {
       activate: id => { this.activeCandidate = id; },
       edit: (id, value) => {
         this.activeCandidate = id; this.recoveredDrafts.delete(id); this.drafts.set(id, value);
+        if (this.candidateErrors.get(id)?.topicName) this.candidateErrors.delete(id);
         const record = this.candidateRecords.find(r => r.entityId === id);
         this.draftRevisions.set(id, record.revision); this.saveCandidateDraft(record); this.renderCandidates();
       },
@@ -231,8 +241,9 @@ export class OrganizeScreen {
       if (!current()) return;
       const diagnostic = error.message;
       let message = '操作未完成。请重试，已保存的建议和未保存的编辑仍保留。';
-      const cardMessage = candidateId && candidateProblemMessage(error);
-      if (cardMessage) message = cardMessage;
+      const card = candidateId && this.candidateRecords?.find(record => record.entityId === candidateId);
+      const problem = candidateId && candidateProblem(error, card?.review?.state === 'pending');
+      if (problem) message = problem.message;
       else if (/canceled|cancelled/i.test(diagnostic)) message = '已取消分析，已保存的建议仍保留。';
       else if (/configuration|HTTPS|endpoint|model/i.test(diagnostic)) message = '服务尚不可用，请检查 AI 服务地址、模型和凭证后重试。';
       else if (/offline|connection|network/i.test(diagnostic)) message = '连接失败。请检查网络和服务设置后重试，已保存的建议仍可核对。';
@@ -245,7 +256,7 @@ export class OrganizeScreen {
       else if (/conflict|changed|workspace/i.test(diagnostic)) message = '工作目录或内容已变化，请重新打开并核对。';
       if (this.settingsDrawer.panel.open) this.state.settingsError = diagnostic === invalidSettings ? '' : message;
       if (candidateId) {
-        this.candidateErrors.set(candidateId, {message, diagnostic});
+        this.candidateErrors.set(candidateId, problem || {message, diagnostic});
         this.renderCandidates();
       }
       if (reviewSection) {
@@ -330,8 +341,9 @@ export class OrganizeScreen {
   }
   showRecoveryErrors(failures) {
     for (const [id, error] of failures) {
-      const message = candidateProblemMessage(error) || '本地记录暂未恢复完整。请重新打开整理后重试。';
-      this.candidateErrors.set(id, {message, diagnostic: error.message});
+      this.candidateErrors.set(id, candidateProblem(error, true) || {
+        message: '本地记录暂未恢复完整。请重新打开整理后重试。', diagnostic: error.message
+      });
     }
   }
   renderCandidates() {

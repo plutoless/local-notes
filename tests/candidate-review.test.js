@@ -285,7 +285,6 @@ test('an isolated Candidate repair failure leaves the next decision recoverable'
  }
 });
 
-
 test('a Topic Candidate respects the Library name even before the durable Topic reaches the index', async () => {
  const s = await setup();
  try {
@@ -344,4 +343,29 @@ test('a competing Topic blocks only the pending first write, while a saved Topic
    assert.deepEqual(await topics.history(record.review.target.entityId), [record.review.target]);
   }
  } finally { await s.f.close(); }
+});
+
+test('a Topic name belongs to its Workspace and a matching receipt survives later reuse of the name', async () => {
+ const s = await setup(), other = await storageFixture();
+ try {
+  const separate = new Library(other.adapter); await separate.open();
+  const separateAtlas = await separate.saveTopic('Atlas');
+  const candidate = await s.candidate('topic');
+  assert.notEqual(candidate.workspaceId, separateAtlas.workspaceId);
+  s.f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'done');
+  await assert.rejects(s.review.decide(candidate, 'confirm', {description: 'Atlas'}), /Not saved/);
+  const [pending] = await allRecords(s.candidates);
+  const original = pending.review.target;
+  const library = new Library(s.adapter); await library.open();
+  const renamed = await library.saveTopic('Orion', original);
+  const replacement = await library.saveTopic('Atlas');
+  await s.review.open();
+  assert.equal((await s.review.recover()).size, 0);
+  const [saved] = await allRecords(s.candidates);
+  assert.deepEqual(saved.review, {...pending.review, state: 'done'});
+  assert.deepEqual(await library.topics.history(replacement.entityId), [replacement]);
+  assert.deepEqual((await library.topics.query({entityId: original.entityId})).actions, [renamed]);
+  assert.equal((await library.topics.history(original.entityId)).length, 2);
+  assert.deepEqual(await separate.topics.history(separateAtlas.entityId), [separateAtlas]);
+ } finally { await s.f.close(); await other.close(); }
 });

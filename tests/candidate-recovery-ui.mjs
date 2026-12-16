@@ -3,6 +3,8 @@ import {readFile, rename, unlink, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {CandidateRepository, batchesFor, validateResponse} from '../web/organization.js';
+import {Library} from '../web/library.js';
+import {fingerprint} from '../web/initiatives.js';
 import {ActionRepository} from '../web/actions.js';
 import {storageFixture} from './action-adapter.js';
 
@@ -10,17 +12,18 @@ const assets = process.env.LIBRARY_ASSETS_DIR || 'build/web';
 const manifest = JSON.parse(await readFile(join(assets, 'asset-manifest.json'), 'utf8'));
 const browser = await chromium.launch({executablePath: process.env.CHROME_PATH});
 try {
-  await recoveryJourney('manual');
-  await recoveryJourney('automatic');
+  await recoveryJourney('topics', ['Atlas', 'Harbor', 'Summit', 'Delta']);
+  await recoveryJourney('manual', ['A', 'B']);
+  await recoveryJourney('automatic', ['A', 'B', 'C', 'D']);
 } finally { await browser.close(); }
 
-async function recoveryJourney(mode) {
+async function recoveryJourney(mode, labels) {
   const fixture = await storageFixture();
-  const page = await browser.newPage();
+  const page = await browser.newPage(mode === 'topics' ? {deviceScaleFactor: 2} : {});
   page.setDefaultTimeout(8000);
   try {
-    // Use stable Candidate IDs so A is the first record in the real Workspace index.
-    const labels = mode === 'manual' ? ['A', 'B'] : ['A', 'B', 'C', 'D'];
+    // Stable Candidate IDs keep the supplied order in the real Workspace index.
+    const type = mode === 'topics' ? 'topic' : 'action';
     const ids = labels.flatMap((_, i) => ['00000000-0000-4000-8000-00000000000' + (i + 1), crypto.randomUUID()]);
     const candidates = new CandidateRepository(fixture.adapter, {newId: () => ids.shift()});
     await candidates.open();
@@ -28,8 +31,8 @@ async function recoveryJourney(mode) {
       const path = label + '.md', text = 'Original evidence for ' + label;
       await writeFile(join(fixture.root, path), text);
       const [batch] = batchesFor([{path, text}]);
-      const [fields] = validateResponse(JSON.stringify({candidates: [{type: 'action', content: label,
-        placement: 'Actions', reasoning: 'Explicit source', relevance: 'Under review',
+      const [fields] = validateResponse(JSON.stringify({candidates: [{type, content: label,
+        placement: type === 'topic' ? 'Topics' : 'Actions', reasoning: 'Explicit source', relevance: 'Under review',
         sources: [{fragmentId: batch.fragmentId, quote: text}]}]}), batch);
       await candidates.save({...fields, status: 'suggested'});
     }
@@ -60,6 +63,7 @@ async function recoveryJourney(mode) {
     const recover = label => card(label).getByRole('button', {name: /^恢复已确认的决定/}).click();
     const receipt = (label, state) => card(label).getByText('处理决定：确认，' + state, {exact: true}).waitFor();
     await page.goto('https://notes.test/');
+    if (type === 'topic') return await topicJourney({fixture, page, candidates, organize, card, recover, receipt});
     await organize();
     for (const label of labels.filter(label => label !== 'D')) {
       fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/') && JSON.parse(args.text).entityType === 'action');
@@ -141,4 +145,78 @@ async function recoveryJourney(mode) {
     }
     console.log(mode, 'A pending, zero A revisions. B done, one exact Action revision after retry and reload.');
   } finally { await page.close(); await fixture.close(); }
+}
+
+async function topicJourney({fixture, page, candidates, organize, card, recover, receipt}) {
+  const library = new Library(fixture.adapter);
+  await library.open();
+  const original = await readFile(join(fixture.root, 'reference.md'), 'utf8');
+  const atlas = await library.saveTopic('Atlas', null, null, {path: 'reference.md', fingerprint: fingerprint(original)});
+  const confirm = label => card(label).getByRole('button', {name: /^确认此建议/}).click();
+  const filter = async (topic, path) => {
+    const select = page.locator('#library-topic');
+    await select.selectOption({label: topic.description});
+    await page.waitForFunction(id => document.querySelector('#library-topic').value === id, topic.entityId);
+    const labels = await select.locator('option').allTextContents();
+    assert.equal(labels.filter(label => label === topic.description).length, 1);
+    await page.locator('#library-page').filter({hasText: '已索引：1；'}).waitFor();
+    await page.locator(`#items [data-path="${path}"]`).waitFor();
+    assert.equal(await page.locator('#items [data-path]').count(), 1);
+  };
+  await organize();
+  const collision = card('Atlas').locator('.candidate-error').filter({hasText: '请修改名称后再确认'});
+  await confirm('Atlas');
+  await collision.waitFor();
+  const edit = card('Atlas').getByLabel('编辑建议', {exact: true});
+  await card('Atlas').getByText('确认前编辑建议', {exact: true}).click();
+  await edit.fill(' Atlas ');
+  await collision.waitFor({state: 'hidden'});
+  await confirm('Atlas');
+  await collision.waitFor();
+  assert.equal(await edit.inputValue(), ' Atlas ');
+  assert.equal((await candidates.query()).actions[0].review, undefined);
+  if (process.env.TOPIC_SCREENSHOT) {
+    await card('Atlas').locator('.candidate-error').scrollIntoViewIfNeeded();
+    await page.screenshot({path: process.env.TOPIC_SCREENSHOT});
+  }
+  await page.reload();
+  await page.locator('[data-view=notes]').click();
+  await filter(atlas, 'reference.md');
+  await organize();
+  await edit.waitFor();
+  assert.equal(await edit.inputValue(), ' Atlas ');
+  await edit.fill('Orion');
+  await confirm('Atlas');
+  await receipt('Atlas', '已保存');
+  for (const label of ['Harbor', 'Summit', 'Delta']) {
+    fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/') &&
+      (label === 'Delta' ? JSON.parse(args.text).review?.state === 'done' : JSON.parse(args.text).entityType === 'topic'));
+    await confirm(label);
+    await receipt(label, '待恢复');
+  }
+  const [edited, blocked, healthy, written] = (await candidates.query()).actions;
+  const harbor = await library.saveTopic('Harbor');
+  await page.reload();
+  await organize();
+  await receipt('Harbor', '待恢复');
+  await receipt('Summit', '已保存');
+  await receipt('Delta', '已保存');
+  const pendingError = card('Harbor').locator('.candidate-error').filter({hasText: '名称可用后可重试'});
+  await pendingError.waitFor();
+  await recover('Harbor');
+  await receipt('Harbor', '待恢复');
+  await pendingError.waitFor();
+  assert.deepEqual((await candidates.query({entityId: blocked.entityId})).actions, [blocked]);
+  assert.deepEqual(await library.topics.history(blocked.review.target.entityId), []);
+  for (const topic of [atlas, harbor, edited.review.target, healthy.review.target, written.review.target]) {
+    assert.deepEqual(await library.topics.history(topic.entityId), [topic]);
+  }
+  await page.reload();
+  await page.locator('[data-view=notes]').click();
+  await filter(atlas, 'reference.md');
+  await filter(edited.review.target, 'Atlas.md');
+  assert.equal(await readFile(join(fixture.root, 'reference.md'), 'utf8'), original);
+  assert.equal(await readFile(join(fixture.root, 'Atlas.md'), 'utf8'), 'Original evidence for Atlas');
+  console.log('Topics after reload', {atlas: atlas.entityId, orion: edited.review.target.entityId,
+    pending: blocked.review.target.entityId, healthy: healthy.review.target.entityId, receipt: written.review.target.revision});
 }
