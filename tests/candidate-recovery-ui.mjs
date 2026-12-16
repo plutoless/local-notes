@@ -3,6 +3,7 @@ import {readFile, rename, unlink, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {CandidateRepository, batchesFor, validateResponse} from '../web/organization.js';
+import {interruptTopicDecision} from './topic-fixture.js';
 import {Library} from '../web/library.js';
 import {fingerprint} from '../web/initiatives.js';
 import {ActionRepository} from '../web/actions.js';
@@ -167,6 +168,8 @@ async function topicJourney({fixture, page, candidates, organize, card, recover,
   const collision = card('Atlas').locator('.candidate-error').filter({hasText: '请修改名称后再确认'});
   await confirm('Atlas');
   await collision.waitFor();
+  await collision.getByText('查看技术详情').click();
+  assert.match(await collision.locator('pre').innerText(), new RegExp(atlas.entityId));
   const edit = card('Atlas').getByLabel('编辑建议', {exact: true});
   await card('Atlas').getByText('确认前编辑建议', {exact: true}).click();
   await edit.fill(' Atlas ');
@@ -188,9 +191,8 @@ async function topicJourney({fixture, page, candidates, organize, card, recover,
   await edit.fill('Orion');
   await confirm('Atlas');
   await receipt('Atlas', '已保存');
-  for (const label of ['Harbor', 'Summit', 'Delta']) {
-    fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/') &&
-      (label === 'Delta' ? JSON.parse(args.text).review?.state === 'done' : JSON.parse(args.text).entityType === 'topic'));
+  for (const [label, stage] of [['Harbor', 'target'], ['Summit', 'target'], ['Delta', 'receipt']]) {
+    interruptTopicDecision(fixture, stage);
     await confirm(label);
     await receipt(label, '待恢复');
   }
@@ -203,20 +205,24 @@ async function topicJourney({fixture, page, candidates, organize, card, recover,
   await receipt('Delta', '已保存');
   const pendingError = card('Harbor').locator('.candidate-error').filter({hasText: '名称可用后可重试'});
   await pendingError.waitFor();
-  await recover('Harbor');
-  await receipt('Harbor', '待恢复');
-  await pendingError.waitFor();
+  await pendingError.getByText('查看技术详情').click();
+  assert.match(await pendingError.locator('pre').innerText(), new RegExp(harbor.entityId));
   assert.deepEqual((await candidates.query({entityId: blocked.entityId})).actions, [blocked]);
   assert.deepEqual(await library.topics.history(blocked.review.target.entityId), []);
   for (const topic of [atlas, harbor, edited.review.target, healthy.review.target, written.review.target]) {
     assert.deepEqual(await library.topics.history(topic.entityId), [topic]);
   }
+  await library.saveTopic('Dock', harbor);
+  await recover('Harbor');
+  await receipt('Harbor', '已保存');
+  assert.deepEqual(await library.topics.history(blocked.review.target.entityId), [blocked.review.target]);
   await page.reload();
   await page.locator('[data-view=notes]').click();
   await filter(atlas, 'reference.md');
   await filter(edited.review.target, 'Atlas.md');
+  await filter(blocked.review.target, 'Harbor.md');
   assert.equal(await readFile(join(fixture.root, 'reference.md'), 'utf8'), original);
   assert.equal(await readFile(join(fixture.root, 'Atlas.md'), 'utf8'), 'Original evidence for Atlas');
   console.log('Topics after reload', {atlas: atlas.entityId, orion: edited.review.target.entityId,
-    pending: blocked.review.target.entityId, healthy: healthy.review.target.entityId, receipt: written.review.target.revision});
+    recovered: blocked.review.target.entityId, healthy: healthy.review.target.entityId, receipt: written.review.target.revision});
 }

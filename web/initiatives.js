@@ -1,4 +1,4 @@
-import {ActionRepository, validateAction} from './actions.js';
+import {ActionRepository, validateAction, withRecordChange} from './actions.js';
 export const INITIATIVE_STATES = ['active', 'later', 'ended'];
 export function validateInitiative(record) {
   validateAction({...record, entityType: 'action', status: 'todo'});
@@ -30,16 +30,8 @@ export async function validateActionAssignment(repository, fields, previous) {
   if (reopening && target?.status === 'ended') throw new EndedInitiativeError('Cannot reopen an Action in an ended Initiative');
   if (!target || target.status === 'ended' || (reopening && target.syncState)) throw Error('请选择进行中或以后再做的事项。');
 }
-// The Organize and Initiative screens have separate repository instances for the same Workspace.
-const initiativeOperations = new Map();
-export async function withInitiativeActionChange(workspaceId, initiativeId, operation) {
-  const key = `initiative-actions:${workspaceId}:${initiativeId}`;
-  if (globalThis.navigator?.locks) return navigator.locks.request(key, operation);
-  const previous = initiativeOperations.get(key) || Promise.resolve();
-  const next = previous.catch(() => {}).then(operation);
-  initiativeOperations.set(key, next);
-  try { return await next; }
-  finally { if (initiativeOperations.get(key) === next) initiativeOperations.delete(key); }
+export function withInitiativeActionChange(workspaceId, initiativeId, operation) {
+  return withRecordChange(`initiative-actions:${workspaceId}:${initiativeId}`, operation);
 }
 
 export function endInitiative(repository, actions, initiative, decisions, fields = initiative, onActionCommitted = () => {},

@@ -9,7 +9,7 @@ const invalidSettings = '请修正服务地址或模型后再保存。';
 function candidateProblem(error, pending) {
   if (error instanceof TopicNameError) {
     const next = pending ? '决定仍待恢复，名称可用后可重试。' : '请修改名称后再确认。';
-    return {topicName: error.title, message: `已存在同名主题「${error.title}」，未关联来源笔记。${next}`};
+    return {topicName: error.title, diagnostic: `已有主题 ID：${error.existingId}`, message: `已存在同名主题「${error.title}」，未关联来源笔记。${next}`};
   }
   const message = candidateProblemMessage(error);
   if (message) return {message, diagnostic: error.message};

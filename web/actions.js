@@ -34,6 +34,18 @@ export function isOverdue(action, today = new Date().toLocaleDateString('en-CA')
   return Boolean(action.dueDate && action.dueDate < today && !['completed', 'canceled'].includes(action.status));
 }
 
+// Screens can have separate repositories for the same Workspace. Acquire this
+// lock before entering any repository queue involved in the change.
+const recordOperations = new Map();
+export async function withRecordChange(key, operation) {
+  if (globalThis.navigator?.locks) return navigator.locks.request(key, operation);
+  const previous = recordOperations.get(key) || Promise.resolve();
+  const next = previous.catch(() => {}).then(operation);
+  recordOperations.set(key, next);
+  try { return await next; }
+  finally { if (recordOperations.get(key) === next) recordOperations.delete(key); }
+}
+
 // The adapter is the file/index boundary. All commits on this device are serialized here.
 export class ActionRepository {
   constructor(adapter, {newId = newUUID, now = () => new Date().toISOString(), entityType = 'action', validate = validateAction} = {}) {

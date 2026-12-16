@@ -224,9 +224,10 @@ export class CandidateReview {
         sourceFingerprints: current.sources.map(s => ({path: s.path, fingerprint: s.fingerprint, quote: s.quote})),
         targetFingerprint: fingerprint(JSON.stringify({description: current.description, placement: current.placement})),
         approvedFingerprint: fingerprint(JSON.stringify({description: description.trim(), targetId, decision})), target};
-      const saved = (await this.candidates.save({...current, review}, current, null, false,
-        () => this.checkTarget(current, target))).record;
-      return this.finish(saved);
+      const saveIntent = () => this.candidates.save({...current, review}, current, null, false,
+        () => this.checkTarget(current, target));
+      const saved = target?.entityType === 'topic' ? await repo.withNameChange(saveIntent) : await saveIntent();
+      return this.finish(saved.record);
     });
   }
   async finish(candidate) {
@@ -235,6 +236,8 @@ export class CandidateReview {
     if (candidate.syncState || this.candidates.conflicts.has(candidate.entityId)) throw Error('Resolve candidate synchronization conflict first');
     if (attachedUnfinishedAction(review.target)) {
       await withInitiativeActionChange(candidate.workspaceId, review.target.initiativeId, () => this.finishTarget(candidate, review.target));
+    } else if (review.target?.entityType === 'topic') {
+      await this.targets.topic.withNameChange(() => this.finishTarget(candidate, review.target));
     } else if (review.target) await this.finishTarget(candidate, review.target);
     return (await this.candidates.save({...candidate, review: {...review, state: 'done'}}, candidate, null, false, undefined, {repairEntityId: candidate.entityId})).record;
   }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CandidateRepository, CandidateReview, Organization, batchesFor, validateResponse, validateCandidate} from '../web/organization.js';
 import {allRecords, endInitiative, moveReferences} from '../web/initiatives.js';
+import {interruptTopicDecision} from './topic-fixture.js';
 import {Library} from '../web/library.js';
 import {storageFixture} from './action-adapter.js';
 const text = 'Evidence for a real next step.';
@@ -285,14 +286,19 @@ test('an isolated Candidate repair failure leaves the next decision recoverable'
  }
 });
 
+async function stageTopicRevision(topics, description) {
+ const record = topics.prepare({description, sources: []});
+ await topics.request('actionWrite', {
+  path: `revisions/${record.entityId}/${record.revision}.json`, text: JSON.stringify(record)});
+ return record;
+}
+
 test('a Topic Candidate respects the Library name even before the durable Topic reaches the index', async () => {
  const s = await setup();
  try {
   const candidate = await s.candidate('topic');
   const library = new Library(s.adapter); await library.open();
-  const atlas = library.topics.prepare({description: 'Atlas', sources: []});
-  await s.adapter('actionWrite', {workspaceId: atlas.workspaceId,
-   path: `revisions/${atlas.entityId}/${atlas.revision}.json`, text: JSON.stringify(atlas)});
+  const atlas = await stageTopicRevision(library.topics, 'Atlas');
   assert.deepEqual(await allRecords(library.topics), []);
   await assert.rejects(s.review.decide(candidate, 'confirm', {description: ' Atlas '}), /同名主题/);
   assert.deepEqual(await s.candidates.history(candidate.entityId), [candidate]);
@@ -312,21 +318,15 @@ test('a competing Topic blocks only the pending first write, while a saved Topic
  const s = await setup();
  try {
   const pending = [];
-  for (const name of ['Atlas', 'Harbor', 'Summit']) {
+  for (const [name, stage] of [['Atlas', 'target'], ['Harbor', 'receipt'], ['Summit', 'target']]) {
    const candidate = await s.candidate('topic');
-   s.f.fail((cmd, args) => {
-    if (cmd !== 'actionWrite' || !args.path.startsWith('revisions/')) return false;
-    const record = JSON.parse(args.text);
-    return name === 'Harbor' ? record.review?.state === 'done' : record.entityType === 'topic';
-   });
+   interruptTopicDecision(s.f, stage);
    await assert.rejects(s.review.decide(candidate, 'confirm', {description: name}), /Not saved/);
    pending.push((await s.candidates.query({entityId: candidate.entityId})).actions[0]);
   }
   const [blocked, written, healthy] = pending;
   const topics = s.review.targets.topic;
-  const peer = topics.prepare({description: 'Atlas', sources: []});
-  await s.adapter('actionWrite', {workspaceId: peer.workspaceId,
-   path: `revisions/${peer.entityId}/${peer.revision}.json`, text: JSON.stringify(peer)});
+  const peer = await stageTopicRevision(topics, 'Atlas');
   assert.deepEqual(await allRecords(topics), [written.review.target]);
 
   const failures = await s.review.recover();
@@ -352,7 +352,7 @@ test('a Topic name belongs to its Workspace and a matching receipt survives late
   const separateAtlas = await separate.saveTopic('Atlas');
   const candidate = await s.candidate('topic');
   assert.notEqual(candidate.workspaceId, separateAtlas.workspaceId);
-  s.f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'done');
+  interruptTopicDecision(s.f, 'receipt');
   await assert.rejects(s.review.decide(candidate, 'confirm', {description: 'Atlas'}), /Not saved/);
   const [pending] = await allRecords(s.candidates);
   const original = pending.review.target;
@@ -368,4 +368,45 @@ test('a Topic name belongs to its Workspace and a matching receipt survives late
   assert.equal((await library.topics.history(original.entityId)).length, 2);
   assert.deepEqual(await separate.topics.history(separateAtlas.entityId), [separateAtlas]);
  } finally { await s.f.close(); await other.close(); }
+});
+
+for (const fail of [false, true]) test(`overlapping Library creation waits for a Candidate Topic write to ${fail ? 'fail' : 'commit'}`, async () => {
+ const s = await setup();
+ const writing = Promise.withResolvers(), resume = Promise.withResolvers();
+ try {
+  const candidate = await s.candidate('topic');
+  const review = new CandidateReview(async (cmd, args) => {
+   if (cmd === 'actionWrite' && args.path.startsWith('revisions/') && JSON.parse(args.text).entityType === 'topic') {
+    writing.resolve(); await resume.promise;
+   }
+   return s.adapter(cmd, args);
+  }, s.candidates);
+  await review.open();
+  let latest;
+  const library = new Library((...args) => latest = s.adapter(...args));
+  await library.open();
+  if (fail) interruptTopicDecision(s.f, 'target');
+  const confirm = Promise.allSettled([review.decide(candidate, 'confirm', {description: 'Atlas'})]);
+  await writing.promise;
+  const creating = Promise.allSettled([library.saveTopic(' Atlas ')]);
+  // Drain any requests the Library can make while the first revision is paused.
+  let served;
+  do {
+   served = latest;
+   await served;
+   await new Promise(resolve => setImmediate(resolve));
+  } while (served !== latest);
+  resume.resolve();
+  const [decision] = await confirm;
+  const [creation] = await creating;
+  const reopened = new Library(s.adapter); await reopened.open();
+  if (fail) {
+   assert.match(decision.reason.message, /Not saved/);
+   assert.deepEqual(reopened.records, [creation.value]);
+   assert.match((await review.recover()).get(candidate.entityId).message, /同名主题/);
+  } else {
+   assert.match(creation.reason.message, /同名主题/);
+   assert.deepEqual(reopened.records, [decision.value.review.target]);
+  }
+ } finally { resume.resolve(); await s.f.close(); }
 });
