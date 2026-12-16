@@ -16,6 +16,7 @@ const browser = await chromium.launch({executablePath: process.env.CHROME_PATH})
 try {
   await recoveryJourney('move-manual', ['A']);
   await recoveryJourney('move-automatic', ['A']);
+  await recoveryJourney('move-editor', ['A']);
   await recoveryJourney('unavailable-store', ['A']);
   await recoveryJourney('move-no-capture', ['A']);
   await recoveryJourney('move-legacy', ['A', 'B']);
@@ -42,6 +43,7 @@ async function recoveryJourney(mode, labels) {
       const [fields] = validateResponse(JSON.stringify({candidates: [{type, content: label,
         placement: type === 'topic' ? 'Topics' : 'Actions', reasoning: 'Explicit source', relevance: 'Under review',
         sources: [{fragmentId: batch.fragmentId, quote: text}]}]}), batch);
+      if (mode === 'move-editor') fields.sources.push({...fields.sources[0], quote: 'evidence for A'});
       await candidates.save({...fields, status: 'suggested'});
     }
     const reads = [];
@@ -104,7 +106,29 @@ async function recoveryJourney(mode, labels) {
       await actions.open();
       const target = a.review.target;
       assert.deepEqual(await actions.history(target.entityId), []);
-      await card('A').getByRole('button', {name: /^打开来源：A.md/}).click();
+      const openAction = async () => {
+        await page.locator('[data-view=focus]').click();
+        await page.getByRole('button', {name: '全部行动', exact: true}).click();
+        await page.locator(`#items [data-entity-id="${target.entityId}"]`).click();
+      };
+      const retryRepair = async () => {
+        await page.locator('[data-view=notes]').click();
+        await page.locator('#items [data-path="moved.md"]').click();
+        await showReaderDetails(page);
+        await page.locator('#note-info-open').click();
+        await page.locator('#repair-links').click();
+        await page.waitForFunction(() => document.querySelector('#repair-links').hidden);
+        assert.equal(await page.evaluate(id => localStorage.getItem('pending-note-move:' + id), candidates.workspaceId), null);
+        await closeNoteInfo(page);
+      };
+      if (mode === 'move-editor') {
+        fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/') && JSON.parse(args.text).review?.state === 'done');
+        await recover('A');
+        await page.waitForFunction(() => document.querySelector('[aria-label="恢复已确认的决定：A"]')?.disabled === false);
+        assert.deepEqual(await actions.history(target.entityId), [target]);
+        fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/') && JSON.parse(args.text).entityType === 'action');
+      }
+      await card('A').getByRole('button', {name: /^打开来源：A.md/}).first().click();
       await page.locator('#reading').waitFor();
       if (mode === 'move-manual' || mode === 'move-legacy') {
         // Interrupt the first Candidate repair regardless of the repository's file enumeration order.
@@ -115,6 +139,51 @@ async function recoveryJourney(mode, labels) {
       await page.waitForFunction(() => document.querySelector('#file-path').textContent === 'moved.md');
       const moved = join(fixture.root, 'moved.md'), original = 'Original evidence for A';
       assert.equal(await readFile(moved, 'utf8'), original);
+      if (mode === 'move-editor') {
+        await writeFile(join(fixture.root, 'A.md'), original);
+        await openAction();
+        await page.locator('#action-back').click();
+        await page.locator('#action-drawer').waitFor({state: 'hidden'});
+        assert.deepEqual(await actions.history(target.entityId), [target]);
+        await page.locator(`#items [data-entity-id="${target.entityId}"]`).click();
+        const save = async () => {
+          await page.locator('#action-save').click();
+          await page.locator('#action-save-state[data-state=saved]').waitFor();
+        };
+        await page.locator('#action-description').fill('Later edit');
+        await save();
+        await page.reload();
+        await actions.open();
+        assert.deepEqual((await actions.query()).actions[0].sources, target.sources);
+        await retryRepair();
+        await page.reload();
+        await organize();
+        await receipt('A', '已保存');
+        await actions.open();
+        const [saved] = (await actions.query()).actions;
+        assert.equal(saved.description, 'Later edit');
+        const movedSources = target.sources.map(source => ({...source, path: 'moved.md'}));
+        assert.deepEqual(saved.sources, movedSources);
+        assert.equal((await actions.history(target.entityId)).length, 3);
+        await openAction();
+        await page.locator('.action-source summary').first().click();
+        await page.locator('.source-quote').first().fill('Original evidence');
+        await save();
+        await page.reload();
+        await actions.open();
+        const edited = {path: 'moved.md', quote: 'Original evidence', fingerprint: fingerprint(original)};
+        assert.deepEqual((await actions.query()).actions[0].sources, [edited, movedSources[1]]);
+        await openAction();
+        await page.locator('.action-source summary').last().click();
+        await page.locator('.source-path').last().fill('A.md');
+        await save();
+        await page.reload();
+        await actions.open();
+        assert.deepEqual((await actions.query()).actions[0].sources,
+          [edited, {path: 'A.md', quote: 'evidence for A', fingerprint: fingerprint(original)}]);
+        console.log('Editor kept untouched evidence through repair and reload, then discarded it only for edited rows');
+        return;
+      }
       let laterAction;
       if (mode === 'move-legacy') {
         assert.deepEqual((await candidates.query()).actions.map(card => card.sources[0].path), ['A.md', 'A.md']);
@@ -145,14 +214,7 @@ async function recoveryJourney(mode, labels) {
           console.log('Missing Candidate capture blocked an identical replacement across reload and manual retry');
           return;
         }
-        await page.locator('[data-view=notes]').click();
-        await page.locator('#items [data-path="moved.md"]').click();
-        await showReaderDetails(page);
-        await page.locator('#note-info-open').click();
-        await page.locator('#repair-links').click();
-        await page.waitForFunction(() => document.querySelector('#repair-links').hidden);
-        assert.equal(await page.evaluate(id => localStorage.getItem('pending-note-move:' + id), candidates.workspaceId), null);
-        await closeNoteInfo(page);
+        await retryRepair();
         if (mode === 'move-legacy') {
           await page.locator('#notice').filter({hasText: '重新分析'}).waitFor();
           await page.reload();
@@ -191,9 +253,7 @@ async function recoveryJourney(mode, labels) {
       const expected = {...target, sources: [{...target.sources[0], path: 'moved.md'}]};
       assert.deepEqual((await actions.query()).actions, [expected]);
       assert.deepEqual(await actions.history(target.entityId), [expected]);
-      await page.locator('[data-view=focus]').click();
-      await page.getByRole('button', {name: '全部行动', exact: true}).click();
-      await page.locator(`#items [data-entity-id="${target.entityId}"]`).click();
+      await openAction();
       await page.getByRole('button', {name: '打开来源：moved.md', exact: true}).click();
       await page.locator('#reading').filter({hasText: original}).waitFor();
       assert.equal(await page.locator('#file-path').textContent(), 'moved.md');

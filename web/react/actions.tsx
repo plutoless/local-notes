@@ -93,9 +93,13 @@ export function actionSources(container:HTMLElement, changed:()=>void, open:(pat
     <SourceOptions initiallyOpen={!source.path}><summary>编辑来源引用</summary><ActionField label="笔记相对路径"><Input className="source-path" value={source.path} onChange={e=>update(index,'path',e.target.value)}/></ActionField><ActionField label="引用原文"><Textarea className="source-quote" rows={2} value={source.quote} onChange={e=>update(index,'quote',e.target.value)}/></ActionField><Button className="danger" aria-label={`移除引用：${source.path||'新来源'}`} onClick={()=>{sources.splice(index,1);render();changed();document.getElementById('action-add-source')?.focus();}}>移除引用</Button></SourceOptions>
     {source.state&&<p className="action-source-state">{source.state}</p>}{source.resolvedPath&&<Button aria-label={`打开来源：${source.resolvedPath}`} data-action-source-index={index} data-action-source-path={source.resolvedPath} onClick={()=>open(source.resolvedPath!,index)}>打开来源</Button>}
   </div>)}</>));}
-  function update(index:number,key:'path'|'quote',value:string){sources[index]={...sources[index],[key]:value,fingerprint:'',state:undefined,resolvedPath:undefined};render();changed();}
+  function update(index:number,field:'path'|'quote',value:string){
+    const {key,path,quote}=sources[index];
+    sources[index]={key,path,quote,[field]:value,fingerprint:''};
+    render();changed();
+  }
   return {set(value:ActionSource[]){sources=value.map(s=>({...s,key:++sequence}));render();},add(source:ActionSource){sources.push({...source,key:++sequence});render();},
-    get:()=>sources.map(({path,quote,fingerprint})=>({path:path.trim(),quote,fingerprint})),
+    get:()=>sources.map(({key,state,resolvedPath,...source})=>({...source,path:source.path.trim()})),
     status(index:number,state:string,path?:string){if(!sources[index])return;sources[index]={...sources[index],state,resolvedPath:path};render();}};
 }
 const historyFields={description:'描述',status:'状态',initiativeId:'所属事项',dueDate:'截止日期',waitingOn:'等待条件',sources:'来源引用',focusPosition:'当前重点'};

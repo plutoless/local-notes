@@ -213,25 +213,22 @@ try {
 
   // A queued move must recheck its owner before reserving or moving a Favorite.
   const workspaceB = (await b.adapter('workspace')).workspaceId;
-  const lockName = 'note-links:' + workspaceB;
-  await page.evaluate(async name => {
+  await page.evaluate(async id => {
+    const {withNoteLinkChange} = await import('/initiatives.js');
     const ready = Promise.withResolvers(), release = Promise.withResolvers();
-    window.releaseLinkLock = release.resolve;
-    navigator.locks.request(name, () => { ready.resolve(); return release.promise; });
+    window.releaseLinkChange = release.resolve;
+    window.linkChange = withNoteLinkChange(id, () => { ready.resolve(); return release.promise; });
     await ready.promise;
-  }, lockName);
+  }, workspaceB);
   pickerGate = replyGate();
   await openPicker();
   await pickerGate.untilStarted();
   await page.getByRole('heading', {name: titleB, exact: true}).click();
   await moveNote(page, 'queued.md');
-  await page.waitForFunction(async name => (await navigator.locks.query()).pending.some(lock => lock.name === name), lockName);
+  await page.locator('#note-task-status').filter({hasText: '正在保存'}).waitFor();
   pickerGate.release();
   await page.getByRole('heading', {name: titleA, exact: true}).waitFor();
-  await page.evaluate(async name => {
-    window.releaseLinkLock();
-    await navigator.locks.request(name, () => {});
-  }, lockName);
+  await page.evaluate(() => { window.releaseLinkChange(); return window.linkChange; });
   await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
   assert.equal(await readFile(join(b.root, renamed), 'utf8'), '# ' + titleB);
   for (const fixture of [a, b]) await assert.rejects(access(join(fixture.root, 'queued.md')), {code: 'ENOENT'});
@@ -249,10 +246,15 @@ try {
   moveGate = replyGate();
   await moveNote(page, original);
   await moveGate.untilStarted();
-  assert.equal(await page.evaluate(async name => (await navigator.locks.query()).held.some(lock => lock.name === name), lockName), true);
+  // The next link change must observe the acknowledged move, even if its owner is now inactive.
+  await page.evaluate(async id => {
+    const {withNoteLinkChange} = await import('/initiatives.js');
+    window.nextLinkChange = withNoteLinkChange(id, () => JSON.parse(localStorage.getItem('pending-note-move:' + id))?.to);
+  }, workspaceB);
   pickerGate.release();
   await page.getByRole('heading', {name: titleA, exact: true}).waitFor();
   moveGate.release();
+  assert.equal(await page.evaluate(() => window.nextLinkChange), original);
   await page.locator('#note-task-drawer').waitFor({state: 'hidden'});
   await favorites([[original, titleA]]);
   await library(titleA);
