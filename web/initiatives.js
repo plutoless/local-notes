@@ -1,4 +1,4 @@
-import {ActionRepository, RecordChangedError, validateAction} from './actions.js';
+import {ActionRepository, validateAction} from './actions.js';
 export const INITIATIVE_STATES = ['active', 'later', 'ended'];
 export function validateInitiative(record) {
   validateAction({...record, entityType: 'action', status: 'todo'});
@@ -48,6 +48,9 @@ export class EndingReviewError extends Error {
     this.actionId = actionId;
   }
 }
+export class EndingConflictError extends EndingReviewError {
+  constructor(actionId) { super('Resolve synchronization conflict before ending', actionId); }
+}
 export function endInitiative(repository, actions, initiative, decisions, fields = initiative, onActionCommitted = () => {},
     saveInitiative = values => repository.save(values, initiative)) {
   return withInitiativeActionChange(initiative.workspaceId, initiative.entityId,
@@ -56,6 +59,13 @@ export function endInitiative(repository, actions, initiative, decisions, fields
 async function finishEnding(repository, actions, initiative, decisions, fields, onActionCommitted, saveInitiative) {
   async function remaining() {
     await actions.serialize(() => actions.recover());
+    // A conflict placeholder can inherit an old assignment from an ancestor.
+    for (const [id, conflict] of actions.conflicts) {
+      const versions = conflict.incomplete || conflict.cyclic ? conflict.versions : conflict.tips;
+      if (versions.some(action => !action.deleted && action.initiativeId === initiative.entityId && unfinished(action))) {
+        throw new EndingConflictError(id);
+      }
+    }
     return (await allRecords(actions, {initiativeId: initiative.entityId})).filter(unfinished);
   }
   const reviewed = await remaining();
@@ -74,11 +84,10 @@ async function finishEnding(repository, actions, initiative, decisions, fields, 
     const fields = {...action};
     if (['completed', 'canceled'].includes(decision.kind)) fields.status = decision.kind;
     else fields.initiativeId = decision.kind === 'move' ? decision.target : null;
-    let result;
-    try { result = await actions.save(fields, action, null, false, undefined, {guardRevision: true}); }
-    catch (error) {
-      if (error instanceof RecordChangedError) throw new EndingReviewError(undefined, action.entityId);
-      throw error;
+    const result = await actions.saveReviewed(fields, action);
+    if (!result) {
+      if (actions.conflicts.has(action.entityId)) throw new EndingConflictError(action.entityId);
+      throw new EndingReviewError(undefined, action.entityId);
     }
     onActionCommitted(result.record);
   }

@@ -45,10 +45,13 @@ final class ActionStorage {
             return out.toString("UTF-8");
         }
     }
-    private void write(String path, String text, boolean immutable) throws Exception {
+    private boolean write(String path, String text, boolean immutable, JSONObject request) throws Exception {
         if (immutable) {
-            try { if (!read(path).equals(text)) throw new IOException("Immutable revision already exists"); return; }
-            catch (FileNotFoundException missing) { /* Create the new revision below. */ }
+            try { if (!read(path).equals(text)) throw new IOException("Immutable revision already exists"); return true; }
+            catch (FileNotFoundException missing) {
+                if (request != null && request.has("expectedRevision") &&
+                    !reviewedHead(path.split("/")[1], request.getString("expectedRevision"), request.getString("workspaceId"))) return false;
+            }
         }
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         if (tree == null) {
@@ -68,13 +71,14 @@ final class ActionStorage {
             }
         }
         if (!read(path).equals(text)) throw new IOException("Action write verification failed; retain the edit and retry");
+        return true;
     }
     String workspace() throws Exception {
         String text;
         try { text = read("workspace.json"); }
         catch (FileNotFoundException missing) {
             text = new JSONObject().put("formatVersion", 1).put("workspaceId", UUID.randomUUID().toString()).toString();
-            write("workspace.json", text, true);
+            write("workspace.json", text, true, null);
         }
         JSONObject record = new JSONObject(text);
         if (record.getInt("formatVersion") != 1) throw new IOException("Unsupported workspace format");
@@ -125,17 +129,35 @@ final class ActionStorage {
             if (tree == null) listLocal(new File(root, directory), directory + "/", files);
             else listTree(resolve(directory, false), directory + "/", files, 0);
             if (readWarnings.length() != 0) return false;
-            Set<String> revisions = new HashSet<>(), parents = new HashSet<>();
+            Map<String, JSONObject> records = new HashMap<>();
+            Map<String, Integer> children = new HashMap<>();
             for (Iterator<String> paths = files.keys(); paths.hasNext();) {
                 JSONObject record = new JSONObject(files.getString(paths.next()));
                 if (!workspaceId.equals(record.getString("workspaceId")) || !"action".equals(record.getString("entityType"))
-                    || !id.equals(record.getString("entityId")) || !revisions.add(record.getString("revision"))) return false;
+                    || !id.equals(record.getString("entityId"))) return false;
+                String revision = record.getString("revision");
+                JSONObject prior = records.put(revision, record);
+                if (prior != null) {
+                    if (!prior.toString().equals(record.toString())) return false;
+                    continue;
+                }
                 JSONArray ancestors = record.getJSONArray("parents");
-                for (int i = 0; i < ancestors.length(); i++) parents.add(ancestors.getString(i));
+                for (int i = 0; i < ancestors.length(); i++) children.merge(ancestors.getString(i), 1, Integer::sum);
             }
-            if (!revisions.containsAll(parents)) return false;
-            revisions.removeAll(parents);
-            return revisions.equals(Collections.singleton(expected));
+            // Removing the reviewed tip must consume all history, including merge parents.
+            Deque<String> tips = new ArrayDeque<>();
+            for (String revision : records.keySet()) if (!children.containsKey(revision)) tips.add(revision);
+            if (tips.size() != 1 || !expected.equals(tips.peek())) return false;
+            while (!tips.isEmpty()) {
+                JSONObject record = records.remove(tips.pop());
+                if (record == null) return false;
+                JSONArray ancestors = record.getJSONArray("parents");
+                for (int i = 0; i < ancestors.length(); i++) {
+                    String parent = ancestors.getString(i);
+                    if (children.merge(parent, -1, Integer::sum) == 0) tips.add(parent);
+                }
+            }
+            return records.isEmpty();
         } catch (Exception unavailable) { return false; }
     }
 
@@ -158,19 +180,8 @@ final class ActionStorage {
                 if (!path.matches("((?:actions|initiatives|topics|candidates)/[a-fA-F0-9-]{36}|revisions/[a-fA-F0-9-]{36}/[a-fA-F0-9-]{36})\\.json")) throw new IOException("Invalid action record path");
                 // Each request has its own ActionStorage. Share the lock across local writers.
                 synchronized (ActionStorage.class) {
-                    boolean immutable = path.startsWith("revisions/");
-                    String text = request.getString("text");
-                    if (immutable && request.has("expectedRevision")) {
-                        try {
-                            if (read(path).equals(text)) return new JSONObject();
-                            throw new IOException("Immutable revision already exists");
-                        } catch (FileNotFoundException missing) {
-                            if (!reviewedHead(path.split("/")[1], request.getString("expectedRevision"), workspaceId))
-                                return new JSONObject().put("stale", true);
-                        }
-                    }
-                    write(path, text, immutable);
-                    return new JSONObject();
+                    boolean written = write(path, request.getString("text"), path.startsWith("revisions/"), request);
+                    return written ? new JSONObject() : new JSONObject().put("stale", true);
                 }
             case "actionIndex": case "actionQuery":
                 return new ActionIndex(activity.getFilesDir(), workspaceId, request.optString("entityType", "action")).run(request);

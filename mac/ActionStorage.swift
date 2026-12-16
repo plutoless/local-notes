@@ -48,16 +48,33 @@ final class ActionStorage {
         let current = try file("actions/\(id).json")
         guard let action = try JSONSerialization.jsonObject(with: Data(contentsOf: current)) as? [String: Any],
               action["revision"] as? String == expected else { return false }
-        var revisions = Set<String>(), parents = Set<String>()
+        var records = [String: NSDictionary](), parents = [String: [String]](), children = [String: Int]()
         for url in try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isSymbolicLinkKey]) where url.pathExtension == "json" {
             guard try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true,
                   let record = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
                   record["workspaceId"] as? String == workspace, record["entityType"] as? String == "action",
                   record["entityId"] as? String == id, let revision = record["revision"] as? String,
-                  let ancestors = record["parents"] as? [String], revisions.insert(revision).inserted else { return false }
-            parents.formUnion(ancestors)
+                  let ancestors = record["parents"] as? [String] else { return false }
+            if let prior = records[revision] {
+                guard prior.isEqual(to: record) else { return false }
+                continue
+            }
+            records[revision] = record as NSDictionary
+            parents[revision] = ancestors
+            for parent in ancestors { children[parent, default: 0] += 1 }
         }
-        return parents.isSubset(of: revisions) && revisions.subtracting(parents) == [expected]
+        // Remove leaves from the reviewed tip. A cycle, another tip or a
+        // missing parent prevents the traversal from consuming the whole graph.
+        var tips = parents.keys.filter { children[$0] == nil }
+        guard tips == [expected] else { return false }
+        while let tip = tips.popLast() {
+            guard let ancestors = parents.removeValue(forKey: tip) else { return false }
+            for parent in ancestors {
+                children[parent, default: 0] -= 1
+                if children[parent] == 0 { tips.append(parent) }
+            }
+        }
+        return parents.isEmpty
     }
     private func write(_ path: String, _ text: String, workspace: String, expected: String?) throws -> Bool {
         let url = try file(path)

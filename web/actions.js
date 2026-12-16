@@ -8,7 +8,9 @@ function canonicalRecordJSON(record) {
   return JSON.stringify(record, (_, value) => value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
 }
-export class RecordChangedError extends Error {}
+class RecordChangedError extends Error {
+  constructor() { super('Action changed; reopen it before editing'); }
+}
 export const ACTION_STATES = ['todo', 'in-progress', 'waiting', 'completed', 'canceled'];
 export const newUUID = () => {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -330,6 +332,14 @@ export class ActionRepository {
         sources: structuredClone(fields.sources || []), modifiedAt: this.now()
       });
   }
+  // A guarded write returns null when its reviewed parent can no longer be verified.
+  async saveReviewed(fields, previous) {
+    try { return await this.save(fields, previous, null, false, undefined, {guardRevision: true}); }
+    catch (error) {
+      if (error instanceof RecordChangedError) return null;
+      throw error;
+    }
+  }
   save(fields, previous = null, retry = null, resolution = false, beforeCommit, recoveryOptions) {
     const generation = this.workspaceGeneration;
     return this.serialize(async () => {
@@ -343,9 +353,12 @@ export class ActionRepository {
         this.resolving = conflict.tips.map(record => record.revision);
         if (JSON.stringify([...resolution].sort()) !== JSON.stringify([...this.resolving].sort())) throw Error('Conflict changed; refresh and review all versions again');
       }
-      if (previous && this.conflicts?.has(previous.entityId) && !this.resolving) throw Error('Resolve synchronization conflict before editing');
+      if (previous && this.conflicts?.has(previous.entityId) && !this.resolving) {
+        if (recoveryOptions?.guardRevision) throw new RecordChangedError();
+        throw Error('Resolve synchronization conflict before editing');
+      }
       if (previous && !this.heads.has(previous.entityId)) await this.query({entityId: previous.entityId, limit: 1});
-      if (!resolution && !retry && previous && this.heads.get(previous.entityId) !== previous.revision) throw new RecordChangedError('Action changed; reopen it before editing');
+      if (!resolution && !retry && previous && this.heads.get(previous.entityId) !== previous.revision) throw new RecordChangedError();
       const record = retry || this.prepare(fields, previous, this.resolving);
       delete record.syncState; this.resolving = null;
       this.validate(record);
@@ -394,7 +407,7 @@ export class ActionRepository {
       const result = await this.request('actionWrite', revision, acknowledgementTimeout);
       if (result?.stale) {
         await this.recover();
-        throw new RecordChangedError('Action changed; reopen it before editing');
+        throw new RecordChangedError();
       }
       revisionSaved = true;
       this.heads.set(record.entityId, record.revision);
