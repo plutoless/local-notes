@@ -388,8 +388,8 @@ export class ActionRepository {
       });
   }
   // A guarded write returns null when its reviewed parent can no longer be verified.
-  async saveReviewed(fields, previous) {
-    try { return await this.save(fields, previous, null, false, undefined, {guardRevision: true}); }
+  async saveReviewed(fields, previous, beforeCommit) {
+    try { return await this.save(fields, previous, null, false, beforeCommit, {guardRevision: true}); }
     catch (error) {
       if (error instanceof RecordChangedError) return null;
       throw error;

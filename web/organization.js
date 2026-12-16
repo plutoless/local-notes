@@ -1,5 +1,5 @@
 import {ActionRepository, validateAction, newUUID} from './actions.js';
-import {fingerprint, allRecords, InitiativeRepository, unfinished, validateInitiative, withInitiativeActionChange} from './initiatives.js';
+import {fingerprint, allRecords, InitiativeRepository, unfinished, validateInitiative, withInitiativeActionChange, requireActionDestination, InitiativeDestinationError} from './initiatives.js';
 import {TopicRepository} from './library.js';
 import {safePath} from './core.js';
 export const CANDIDATE_TYPES = ['initiative', 'topic', 'relationship', 'progress', 'action'];
@@ -171,11 +171,10 @@ export class CandidateReview {
     if (!attachedUnfinishedAction(target)) return;
     const initiatives = this.targets.initiative;
     if (initiatives.workspaceId !== candidate.workspaceId) throw Error('Workspace changed; reopen the candidate');
-    const {current: destination} = await initiatives.serialize(() => initiatives.recover({repairEntityId: target.initiativeId}));
-    if (initiatives.workspaceId !== candidate.workspaceId) throw Error('Workspace changed; reopen the candidate');
-    if (!destination || destination.deleted || destination.syncState || destination.status === 'ended') {
-      throw new CandidateDestinationError(candidate, destination?.title,
-        destination?.status === 'ended' && !destination.syncState && !destination.deleted);
+    try { await requireActionDestination(initiatives, target); }
+    catch (error) {
+      if (!(error instanceof InitiativeDestinationError) || error.cause) throw error.cause ?? error;
+      throw new CandidateDestinationError(candidate, error.title, error.ended);
     }
   }
   decide(candidate, decision, {description = candidate.review?.suggestion ?? candidate.description, targetId = ''} = {}) {
