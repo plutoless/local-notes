@@ -208,15 +208,24 @@ export class Library {
     if ((await this.adapter('referenceTags', {workspaceId: workspace, path: note.path, topics})).changed) this.revision++;
   }
   query(options = {}) { return this.request('referenceQuery', options); }
-  async saveTopic(name, previous = null, retry = null, note = null, creation = null) {
-    if (!name?.trim()) throw Error('请填写主题名称');
-    const owner = previous?.entityId ?? creation?.attempt?.entityId;
-    if (!retry && (await allRecords(this.topics)).some(topic => topic.entityId !== owner && topic.description.trim() === name.trim())) throw Error('已存在同名主题，请选择已有主题。');
-    const fields = {...previous, description: name.trim()};
-    if (!previous && note) fields.sources = [{path: note.path, quote: '', fingerprint: note.fingerprint}];
-    const saved = creation && !previous && (!retry || creation.attempt)
-      ? await this.topics.saveCreation(fields, creation.attempt, creation.remember)
-      : await this.topics.save(fields, previous, retry);
+  async saveTopic(name, previous = null, retry = null, note = null, remember = () => {}) {
+    const title = name?.trim();
+    if (!title) throw Error('请填写主题名称');
+    const requireAvailableName = async (index, owner) => {
+      const topics = await allRecords(index, {search: title});
+      if (topics.some(topic => topic.entityId !== owner && topic.description.trim() === title)) {
+        throw Error('已存在同名主题，请选择已有主题。');
+      }
+    };
+    if (!retry) await requireAvailableName(this.topics, previous?.entityId);
+    const fields = {...previous, description: title};
+    if (!previous && note) fields.sources = retry?.sources ?? [{path: note.path, quote: '', fingerprint: note.fingerprint}];
+    // saveCreation holds the queue and has already rebuilt the index from revisions.
+    // Only a retry that will write needs the name check; a receipt keeps its identity.
+    const checkRetryName = record => requireAvailableName({query: args => this.topics.request('actionQuery', args)}, record.entityId);
+    const saved = previous
+      ? await this.topics.save(fields, previous, retry)
+      : await this.topics.saveCreation(fields, retry, remember, retry ? checkRetryName : undefined);
     try {
       this.records = await allRecords(this.topics);
       if (note && (await this.request('referenceTags', {path: note.path, topics: this.records.filter(t => t.sources.some(s => s.path === note.path)).map(t => t.entityId).join(',')})).changed) this.revision++;

@@ -3,6 +3,8 @@ import {requestTaskLeave, feedback, directoryLabel, drawer, errorFeedback} from 
 import {Library, archivedPath} from './library.js';
 import {native} from './bridge.js';
 const $ = selector => document.querySelector(selector);
+class TopicDraftStorageError extends Error {}
+
 export class LibraryScreen {
   constructor(openNote, notice, isActive, favoritePaths = () => undefined) {
     this.favoritePaths = favoritePaths; this.openNote = openNote; this.notice = notice; this.isActive = isActive;
@@ -31,12 +33,17 @@ export class LibraryScreen {
     this.topicFields = noteFieldsView(form);
     this.topicFields.show([{id:'topic-name',label:'主题名称',required:true,describedBy:'topic-error topic-status'}]);
     const input = form.querySelector('#topic-name');
+    const writeDraft = attempt => localStorage.setItem(this.topicDraftKey, JSON.stringify({
+      name: input.value, previous: this.editingTopic, retry: this.topicRetry, attempt
+    }));
     const rememberDraft = () => {
-      try {
-        localStorage.setItem(this.topicDraftKey, JSON.stringify({
-          name: input.value, previous: this.editingTopic, retry: this.topicRetry, attempt: this.topicAttempt
-        }));
-      } catch { status.textContent = '草稿暂时无法在关闭后恢复，请保持窗口打开并保存。'; }
+      try { writeDraft(this.topicAttempt); }
+      catch { status.textContent = '草稿暂时无法在关闭后恢复，请保持窗口打开。'; }
+    };
+    const rememberAttempt = record => {
+      try { writeDraft(record); }
+      catch (error) { throw new TopicDraftStorageError(error.message); }
+      this.topicAttempt = record;
     };
     this.topicFields.onInput(() => {
       error.replaceChildren();
@@ -52,10 +59,7 @@ export class LibraryScreen {
       this.topicSaving = true; submit.disabled = true; this.topicFields.set('topic-name',{disabled:true});
       status.textContent = '正在保存…'; error.replaceChildren();
       try {
-        await this.library.saveTopic(input.value, this.editingTopic, this.topicRetry, this.topicNote, {
-          attempt: this.topicAttempt,
-          remember: record => { this.topicAttempt = record; rememberDraft(); }
-        });
+        await this.library.saveTopic(input.value, this.editingTopic, this.topicAttempt || this.topicRetry, this.topicNote, rememberAttempt);
         const restored = await this.closeTopic(true); if (restored) this.notice('主题已保存到本地。', true); return true;
       } catch (failure) {
         if (failure.revisionSaved) {
@@ -65,7 +69,11 @@ export class LibraryScreen {
         if (this.topicRetry) {
           status.textContent = '主题版本已保存，恢复尚未完成。名称暂时锁定，请重试恢复。';
           feedback(error, '恢复未完成，已保存的版本仍保留。', failure.message);
-        } else { status.textContent = ''; errorFeedback(error, failure.message); }
+        } else {
+          status.textContent = '';
+          if (failure instanceof TopicDraftStorageError) feedback(error, '本机草稿空间不可用。请检查存储空间后重试保存，主题名称仍保留。', failure.message);
+          else errorFeedback(error, failure.message);
+        }
         error.focus(); submit.textContent = this.topicRetry ? '重试恢复' : '重试保存'; return false;
       }
       finally { this.topicSaving = false; submit.disabled = false; this.topicFields.set('topic-name',{disabled:Boolean(this.topicRetry)}); }

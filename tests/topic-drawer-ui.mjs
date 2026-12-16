@@ -164,6 +164,11 @@ try {
     await page.waitForFunction(()=>document.querySelector('#library-topic').options.length===2);
     await open(); assert.equal(await page.locator('#topic-name').inputValue(),''); await page.locator('#topic-cancel').click();
     await verifyInterruptedCreation(page, alternateFixture, fixture);
+    const quotaWorkspace = await storageFixture();
+    try {
+      activeFixture = quotaWorkspace;
+      await verifyPrivateStorageRetry(page, quotaWorkspace);
+    } finally { await quotaWorkspace.close(); }
 
   }
   assert.deepEqual(errors,[]);
@@ -234,6 +239,8 @@ async function verifyInterruptedCreation(page, workspace, otherWorkspace) {
   const first = join(data, 'revisions', entityId, revision + '.json');
   assert.deepEqual(JSON.parse(await readFile(first, 'utf8')), interrupted);
   assert.deepEqual(await indexedTopics(), [existing]);
+  // Its identity is already durable: receipt recovery still works at draft quota.
+  await rejectAttemptDrafts(page);
   await submit.click();
   await page.locator('#topic-drawer').waitFor({state: 'hidden'});
   await openLibrary();
@@ -263,4 +270,54 @@ async function verifyInterruptedCreation(page, workspace, otherWorkspace) {
   assert.deepEqual(records.find(record => record.entityId === entityId).sources.map(source => source.path), ['reference.md']);
   console.log('PASS Topic creation retry', {workspace: interrupted.workspaceId, entityId, revision, options: 1,
     recoveredNote: 'reference.md', existingId: existing.entityId, existingNote: 'other.md'});
+}
+
+async function rejectAttemptDrafts(page) {
+  await page.evaluate(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if (key.startsWith('topic-draft:') && JSON.parse(value).attempt) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    };
+    window.restoreDraftStorage = () => { Storage.prototype.setItem = setItem; };
+  });
+}
+
+async function verifyPrivateStorageRetry(page, workspace) {
+  await page.reload();
+  await page.locator('.home-tools').waitFor();
+  await page.locator('[data-view=notes]').click();
+  await page.locator('#items [data-path="reference.md"]').waitFor();
+  await page.locator('#library-create-topic').click();
+  const input = page.locator('#topic-name');
+  const submit = page.locator('#topic-drawer button[type=submit]');
+  await input.fill('Private storage retry');
+  await rejectAttemptDrafts(page);
+  const revisions = join(workspace.root, 'LocalNotesData', 'revisions');
+  for (let click = 0; click < 2; click++) {
+    await submit.click();
+    await page.locator('#topic-error').getByText(/本机草稿空间/).waitFor();
+    assert.equal(await input.inputValue(), 'Private storage retry');
+    assert.equal(await input.isEditable(), true);
+    assert.deepEqual(await readdir(revisions), []);
+  }
+  await page.evaluate(() => window.restoreDraftStorage());
+  await page.reload();
+  await page.locator('.home-tools').waitFor();
+  await page.locator('[data-view=notes]').click();
+  await page.locator('#items [data-path="reference.md"]').waitFor();
+  await page.locator('#library-create-topic').click();
+  assert.equal(await input.inputValue(), 'Private storage retry');
+  await submit.click();
+  await page.locator('#topic-drawer').waitFor({state: 'hidden'});
+  await page.reload();
+  await page.locator('.home-tools').waitFor();
+  await page.locator('[data-view=notes]').click();
+  await page.locator('#items [data-path="reference.md"]').waitFor();
+  const ids = await readdir(revisions);
+  assert.equal(ids.length, 1);
+  const [id] = ids;
+  assert.equal((await readdir(join(revisions, id))).length, 1);
+  assert.equal(await page.locator('#library-topic').getByRole('option', {name: 'Private storage retry'}).getAttribute('value'), id);
+  console.log('PASS private storage refused two attempts: zero revisions; after storage returned: one revision and option', id);
 }

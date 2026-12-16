@@ -62,9 +62,7 @@ test('retry after an error acknowledging the first Topic revision recovers its d
       return result;
     });
     await library.open();
-    const save = () => library.saveTopic('Retry Topic', null, null, null, {
-      attempt, remember: record => { attempt = record; }
-    });
+    const save = () => library.saveTopic('Retry Topic', null, attempt, null, record => { attempt = record; });
     await assert.rejects(save(), /Acknowledgement lost/);
     assert.deepEqual(await library.topics.history(committed.entityId), [committed]);
     assert.deepEqual((await library.topics.query()).actions, []);
@@ -73,5 +71,29 @@ test('retry after an error acknowledging the first Topic revision recovers its d
     await reopened.open();
     assert.deepEqual(reopened.records.map(record => record.entityId), [committed.entityId]);
     assert.deepEqual(await reopened.topics.history(committed.entityId), [committed]);
+  } finally { await fixture.close(); }
+});
+
+test('a pre-write retry respects a same-name Topic recovered from another durable revision', async () => {
+  const fixture = await storageFixture();
+  try {
+    const library = new Library(fixture.adapter);
+    await library.open();
+    let attempt;
+    const save = () => library.saveTopic('Existing title', null, attempt, null, record => { attempt = record; });
+    fixture.fail(cmd => cmd === 'actionWrite');
+    await assert.rejects(save(), /Injected storage failure/);
+
+    const other = new Library(async (cmd, args) => {
+      const result = await fixture.adapter(cmd, args);
+      if (cmd === 'actionWrite' && args.path.startsWith('revisions/')) throw Error('Acknowledgement lost');
+      return result;
+    });
+    await other.open();
+    await assert.rejects(other.saveTopic('Existing title'), /Acknowledgement lost/);
+    assert.deepEqual((await library.topics.query()).actions, []);
+    await assert.rejects(save(), /同名主题/);
+    assert.equal((await library.topics.query()).actions.length, 1);
+    assert.deepEqual(await library.topics.history(attempt.entityId), []);
   } finally { await fixture.close(); }
 });
