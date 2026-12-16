@@ -1,5 +1,5 @@
 import {ActionRepository, validateAction, newUUID} from './actions.js';
-import {fingerprint, allRecords, InitiativeRepository, unfinished, validateInitiative, withInitiativeActionChange, withNoteLinkChange, pendingAction} from './initiatives.js';
+import {fingerprint, allRecords, InitiativeRepository, unfinished, validateInitiative, withInitiativeActionChange, withNoteLinkChange, pendingAction, verifiedCandidateMove} from './initiatives.js';
 import {TopicRepository} from './library.js';
 import {safePath} from './core.js';
 export const CANDIDATE_TYPES = ['initiative', 'topic', 'relationship', 'progress', 'action'];
@@ -138,7 +138,7 @@ export class CandidateSourceError extends Error {
 
 // The Candidate stores the reviewed fragment, while the Action also pins the whole Note.
 // An in-app move may change only the path shared by the card and the pending decision.
-function verifyActionEvidence(candidate, sources) {
+function verifyActionEvidence(repository, candidate, sources) {
   const {sourceFingerprints, target} = candidate.review;
   for (const [i, source] of sources.entries()) {
     const evidence = sourceFingerprints[i];
@@ -146,6 +146,9 @@ function verifyActionEvidence(candidate, sources) {
       throw new CandidateSourceError('Cannot verify the approved source path and evidence', source.path);
     }
     const approved = target.sources[i];
+    if (approved && approved.path !== source.path && !verifiedCandidateMove(repository, candidate, i)) {
+      throw new CandidateSourceError('Cannot verify the source move since confirmation; review and analyze again', source.path, true);
+    }
     if (sources.length !== target.sources.length || !sameRevisionContent({...approved, path: source.path}, source)) {
       throw new CandidateSourceError('Source changed since confirmation; review and retry', source.path);
     }
@@ -192,7 +195,7 @@ export class CandidateReview {
     if (pendingAction(candidate)) {
       // Any earlier source may have moved while the last read was outstanding.
       this.checkSourceMoves(candidate);
-      verifyActionEvidence(candidate, sources);
+      verifyActionEvidence(this.candidates, candidate, sources);
     }
     return sources;
   }

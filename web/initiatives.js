@@ -213,6 +213,22 @@ function repairToken(record, identity, path) {
   if (record.parents.length === 1 && proof?.parent === record.parents[0] && proof.path === path &&
       typeof proof.token === 'string' && Array.isArray(proof.links) && proof.links.includes(identity)) return proof.token;
 }
+// A genuine last move cannot authorize an earlier jump to an identical copy.
+// Trace this link back to the pending decision that pinned its current target.
+export function verifiedCandidateMove(repository, candidate, index) {
+  const {target} = candidate.review;
+  const approvedPath = target.sources[index].path, identity = linkIdentity(candidate.sources[index]);
+  let newer;
+  for (const version of repository.lineage(candidate)) {
+    const reviewed = version.review?.target;
+    if (reviewed?.revision !== target.revision || reviewed.sources[index]?.path !== approvedPath) break;
+    const link = version.sources[index];
+    if (!link || linkIdentity(link) !== identity || version.review.sourceFingerprints[index]?.path !== link.path) return false;
+    if (newer && newer.sources[index].path !== link.path && !repairToken(newer, identity, newer.sources[index].path)) return false;
+    newer = version;
+  }
+  return newer?.sources[index].path === approvedPath;
+}
 export function captureNoteMove(repositories, from, to, workspaceId, moveToken = () => null,
     {ownsNote = () => true, commit = intent => intent} = {}) {
   return withNoteLinkChange(workspaceId, async () => {

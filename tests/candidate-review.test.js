@@ -535,6 +535,29 @@ test('unavailable evidence and matching copies without a verified move keep the 
  assert.equal((await allRecords(candidates))[0].review.state, 'pending');
 });
 
+for (const mode of ['manual', 'automatic']) for (const movedCopy of [false, true]) {
+ test(`${mode} replay requires a verified move even when both Candidate paths agree (move copy: ${movedCopy})`, async t => {
+  const {f, candidates, review, actions, approved, move} = await interruptedAction(t);
+  await writeFile(join(f.root, 'copy.md'), text);
+  const [current] = await allRecords(candidates);
+  const atCopy = source => ({...source, path: 'copy.md'});
+  await candidates.save({...current, sources: current.sources.map(atCopy),
+   review: {...current.review, sourceFingerprints: current.review.sourceFingerprints.map(atCopy)}}, current);
+  if (movedCopy) await move('copy.md', 'other.md');
+  await f.removeIndex();
+  await candidates.open();
+  await review.open();
+  const [reopened] = await allRecords(candidates);
+  const failure = (await review.recover(mode === 'manual' ? reopened : undefined)).get(current.entityId);
+  assert.equal(failure?.path, movedCopy ? 'other.md' : 'copy.md');
+  assert.match(failure.message, /verify/);
+  assert.deepEqual(await actions.history(approved.entityId), []);
+  const [blocked] = await allRecords(candidates);
+  assert.equal(blocked.review.state, 'pending');
+  assert.deepEqual(blocked.review.target, approved);
+ });
+}
+
 test('a lost receipt survives another move and later edits without changing either approved source revision', async t => {
  const {f, candidates, review, actions, pending, approved, move, loseReceipt} = await interruptedAction(t, {secondSource: true});
  await move('reference.md', 'first.md');
