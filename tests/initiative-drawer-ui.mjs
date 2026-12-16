@@ -1,3 +1,4 @@
+import {destinationJourney} from './action-destination-journey.js';
 import {endingJourney} from './initiative-ending-journey.js';
 import {closeSavedAction, closeNoteInfo, captureNote, moveNote} from './form-journeys.js';
 import {readFile, writeFile, readdir, stat, mkdir, rename} from 'node:fs/promises';
@@ -151,6 +152,9 @@ try {
     assert.equal(await page.locator('#items [data-initiative-id]').count(),2);assert.equal(await readFile(sourcePath,'utf8'),before);
     assert.equal(await page.locator('#items [aria-current=true]').getAttribute('data-initiative-id'),selectedId);
     await endingJourney(page, fixture);
+    activeFixture = await storageFixture();
+    try { await destinationJourney(page, activeFixture); }
+    finally { await activeFixture.close(); activeFixture = fixture; }
   }
   assert.deepEqual(errors,[]);
   console.log('PASS initiative drawer: real persistence, create/edit/reopen, clean cancel, dirty close/cancel/Escape, focus containment, failure/retry, recovery, end/reopen, duplicate submission, desktop/393px/short layout');

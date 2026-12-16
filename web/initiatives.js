@@ -1,4 +1,4 @@
-import {ActionRepository, validateAction, withRecordChange} from './actions.js';
+import {ActionRepository, validateAction, withRecordChange, storageReceiptTimeout} from './actions.js';
 export const INITIATIVE_STATES = ['active', 'later', 'ended'];
 export function validateInitiative(record) {
   validateAction({...record, entityType: 'action', status: 'todo'});
@@ -8,6 +8,16 @@ export function validateInitiative(record) {
 }
 export class InitiativeRepository extends ActionRepository {
   constructor(adapter, options = {}) { super(adapter, {...options, entityType: 'initiative', validate: validateInitiative}); }
+  async actionDestination({workspaceId, initiativeId}) {
+    if (this.workspaceId !== workspaceId) throw Error('Workspace changed; reopen the Action');
+    // A committed revision can precede both the current file and the index.
+    const {current} = await this.serialize(() =>
+      this.recover({repairEntityId: initiativeId, timeoutMs: storageReceiptTimeout}));
+    if (this.workspaceId !== workspaceId) throw Error('Workspace changed; reopen the Action');
+    if (!current || current.deleted) return {state: 'unavailable', title: current?.title};
+    if (current.syncState) return {state: 'conflicted', title: current.title};
+    return {state: current.status === 'ended' ? 'ended' : 'eligible', title: current.title};
+  }
 }
 export async function allRecords(repository, filter = {}) {
   const records = [];
@@ -17,21 +27,56 @@ export async function allRecords(repository, filter = {}) {
   }
 }
 export const unfinished = action => !['completed', 'canceled'].includes(action.status);
-export class EndedInitiativeError extends Error {}
-export async function validateActionAssignment(repository, fields, previous) {
-  if (!fields.initiativeId) return;
-  const reopening = previous && !unfinished(previous) && unfinished(fields);
-  if (!reopening && fields.initiativeId === previous?.initiativeId) return;
-  if (reopening) {
-    // An Initiative revision can be durable before its index update completes.
-    await repository.serialize(() => repository.recover());
+export class InitiativeDestinationError extends Error {
+  constructor(initiativeId, {title, state = 'unavailable'} = {}, cause) {
+    super(state === 'ended' ? 'Cannot assign to an ended Initiative' : 'Initiative destination is unavailable', {cause});
+    this.initiativeId = initiativeId;
+    this.title = title;
+    this.state = state;
   }
-  const [target] = (await repository.query({entityId: fields.initiativeId, limit: 1})).actions;
-  if (reopening && target?.status === 'ended') throw new EndedInitiativeError('Cannot reopen an Action in an ended Initiative');
-  if (!target || target.status === 'ended' || (reopening && target.syncState)) throw Error('请选择进行中或以后再做的事项。');
+}
+async function requireActionDestination(repository, fields) {
+  let destination;
+  try { destination = await repository.actionDestination(fields); }
+  catch (cause) {
+    if (repository.workspaceId !== fields.workspaceId) throw cause;
+    throw new InitiativeDestinationError(fields.initiativeId, undefined, cause);
+  }
+  if (destination.state !== 'eligible') throw new InitiativeDestinationError(fields.initiativeId, destination);
+}
+function changesAssignment(fields, previous) {
+  const destination = fields.initiativeId?.trim() || null;
+  return !previous || destination !== previous.initiativeId ||
+    (destination && !unfinished(previous) && unfinished(fields));
+}
+export async function validateActionAssignment(repository, fields, previous) {
+  if (fields.initiativeId && changesAssignment(fields, previous)) await requireActionDestination(repository, fields);
 }
 export function withInitiativeActionChange(workspaceId, initiativeId, operation) {
   return withRecordChange(`initiative-actions:${workspaceId}:${initiativeId}`, operation);
+}
+
+// Hold the same lock as ending and Candidate confirmation before entering
+// the Action queue. Only writes need a check, never a recovered receipt.
+export function saveActionAssignment(actions, initiatives, fields, {previous, attempt, remember = () => {}, checkWorkspace} = {}) {
+  const workspaceId = actions.workspaceId;
+  const destination = fields.initiativeId?.trim() || null;
+  const reassigning = previous && !attempt && changesAssignment(fields, previous);
+  const beforeCommit = async (record, base) => {
+    checkWorkspace?.();
+    await validateActionAssignment(initiatives, record, base);
+    checkWorkspace?.();
+    // The immutable write can succeed without returning its acknowledgement.
+    if (reassigning) remember(record);
+  };
+  const save = () => {
+    checkWorkspace?.();
+    if (actions.workspaceId !== workspaceId) throw Error('Workspace changed; reopen the Action');
+    return attempt || !previous
+      ? actions.saveCreation(fields, attempt, remember, beforeCommit)
+      : actions.save(fields, previous, null, false, beforeCommit, reassigning ? {timeoutMs: storageReceiptTimeout} : undefined);
+  };
+  return destination ? withInitiativeActionChange(workspaceId, destination, save) : save();
 }
 
 export class EndingReviewError extends Error {
@@ -45,8 +90,15 @@ export class EndingConflictError extends EndingReviewError {
 }
 export function endInitiative(repository, actions, initiative, decisions, fields = initiative, onActionCommitted = () => {},
     saveInitiative = values => repository.save(values, initiative)) {
-  return withInitiativeActionChange(initiative.workspaceId, initiative.entityId,
-    () => finishEnding(repository, actions, initiative, decisions, fields, onActionCommitted, saveInitiative));
+  // Opposite transfers must acquire their source and destinations in the same order.
+  const ids = new Set([initiative.entityId]);
+  for (const decision of Object.values(decisions)) {
+    if (decision?.kind === 'move' && decision.target) ids.add(decision.target);
+  }
+  const finish = () => finishEnding(repository, actions, initiative, decisions, fields, onActionCommitted, saveInitiative);
+  const locked = [...ids].sort().reduceRight((next, id) =>
+    () => withInitiativeActionChange(initiative.workspaceId, id, next), finish);
+  return locked();
 }
 async function finishEnding(repository, actions, initiative, decisions, fields, onActionCommitted, saveInitiative) {
   const requiredRevisions = new Map(Object.entries(decisions).map(([id, decision]) => [id, decision?.revision]));
@@ -63,14 +115,18 @@ async function finishEnding(repository, actions, initiative, decisions, fields, 
     return members.filter(action => !action.syncState && unfinished(action));
   }
   const reviewed = await remaining();
+  const destinations = new Set();
   for (const action of reviewed) {
     const decision = decisions[action.entityId];
     if (!decision || !['completed', 'canceled', 'independent', 'move'].includes(decision.kind)) throw new EndingReviewError('Choose how to handle every unfinished action');
     if (action.syncState || decision.revision !== action.revision) throw new EndingReviewError(undefined, action.entityId);
     if (decision.kind === 'move') {
-      const target = (await allRecords(repository)).find(item => item.entityId === decision.target && item.status !== 'ended' && item.entityId !== initiative.entityId);
-      if (!target) throw new EndingReviewError('Choose an active or later destination initiative');
+      if (!decision.target || decision.target === initiative.entityId) throw new EndingReviewError('Choose an active or later destination initiative');
+      destinations.add(decision.target);
     }
+  }
+  for (const initiativeId of destinations) {
+    await requireActionDestination(repository, {workspaceId: initiative.workspaceId, initiativeId});
   }
   // save rechecks this exact parent inside its queue, including membership and status.
   for (const action of reviewed) {
@@ -78,7 +134,8 @@ async function finishEnding(repository, actions, initiative, decisions, fields, 
     const fields = {...action};
     if (['completed', 'canceled'].includes(decision.kind)) fields.status = decision.kind;
     else fields.initiativeId = decision.kind === 'move' ? decision.target : null;
-    const result = await actions.saveReviewed(fields, action);
+    const result = await actions.saveReviewed(fields, action,
+      (record, previous) => validateActionAssignment(repository, record, previous));
     if (!result) {
       const changed = new EndingReviewError(undefined, action.entityId);
       try { await actions.serialize(() => actions.recover()); }

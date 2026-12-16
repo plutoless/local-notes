@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import {mkdtemp, mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -40,4 +41,11 @@ function storageConnection(root, privateRoot) {
     fail(matches, remaining = 1) { failures.push({matches, remaining}); },
     async close() { child.stdin.end(); await new Promise(resolve => child.once('exit', resolve)); }
   };
+}
+
+export async function interruptInitiativeEnding(fixture, initiatives, target) {
+  fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path === `initiatives/${target.entityId}.json`, 2);
+  await assert.rejects(initiatives.save({...target, status: 'ended'}, target), /recovery pending/);
+  assert.equal((await initiatives.query({entityId: target.entityId})).actions[0].status, 'active');
+  assert.ok((await initiatives.history(target.entityId)).some(record => record.status === 'ended'));
 }
