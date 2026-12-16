@@ -1075,7 +1075,7 @@ infoUI.on('rename', async () => {
       // Persist the acknowledged transfer before yielding to link repair or updating other hints.
       try { favoriteMove?.commit(); }
       catch (error) { notice('笔记已移动，但本机存储不可用。请在存储恢复后核对收藏。', true, error.message); }
-      const intent = {from: original, to: path};
+      const intent = {from: original, to: path, fingerprint: fingerprint(expected)};
       try { localStorage.setItem(linkRepairKey(workspaceId), JSON.stringify(intent)); }
       catch { sessionLinkRepairs.set(workspaceId, intent); }
       if (ownsNote()) rememberReading();
@@ -1220,7 +1220,7 @@ async function repairMovedLinks(workspaceId = rootKey) {
   checkWorkspace();
   if (!organize.repository.ready || organize.repository.workspaceId !== workspaceId) await organize.repository.open();
   checkWorkspace();
-  await moveReferences([actions.repository, initiatives.repository, libraryScreen.library.topics, organize.repository], intent.from, intent.to, workspaceId);
+  await moveReferences([actions.repository, initiatives.repository, libraryScreen.library.topics, organize.repository], intent.from, intent.to, workspaceId, intent.fingerprint);
   checkWorkspace();
   sessionLinkRepairs.delete(workspaceId);
   localStorage.removeItem(linkRepairKey(workspaceId));

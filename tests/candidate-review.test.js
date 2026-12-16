@@ -418,6 +418,10 @@ for (const fail of [false, true]) test(`overlapping Library creation waits for a
  } finally { resume.resolve(); await s.f.close(); }
 });
 
+function interruptActionWrite(f) {
+ f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).entityType === 'action');
+}
+
 async function interruptedAction(t, secondSource = false) {
  const f = await storageFixture();
  t.after(() => f.close());
@@ -434,12 +438,16 @@ async function interruptedAction(t, secondSource = false) {
  }
  const candidate = (await candidates.save({...fields, status: 'suggested'})).record;
  const actions = review.targets.action;
- f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).entityType === 'action');
+ interruptActionWrite(f);
  await assert.rejects(review.decide(candidate, 'confirm', {description: 'Reviewed next step'}), /Not saved/);
  const [pending] = await allRecords(candidates);
  const approved = pending.review.target;
  assert.equal(pending.review.state, 'pending');
  assert.deepEqual(await actions.history(approved.entityId), []);
+ async function loseReceipt() {
+  f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'done');
+  assert.match((await review.recover()).get(pending.entityId).message, /Not saved/);
+ }
  async function move(from, to) {
   await rename(join(f.root, from), join(f.root, to));
   await moveReferences([actions, candidates], from, to);
@@ -451,7 +459,7 @@ async function interruptedAction(t, secondSource = false) {
   assert.equal((await retry.recover()).size, 0);
   assert.equal((await allRecords(actions))[0].sources[0].path, 'moved.md');
  }
- return {f, adapter, candidates, review, actions, pending, approved, move, verifyRestoredSource};
+ return {f, adapter, candidates, review, actions, pending, approved, move, loseReceipt, verifyRestoredSource};
 }
 
 for (const mode of ['manual', 'automatic']) test(`${mode} recovery opens the moved Note from the saved Action after restart`, async t => {
@@ -508,10 +516,9 @@ test('unavailable evidence and matching copies without a verified move keep the 
 });
 
 test('a lost receipt survives another move and later edits without changing either approved source revision', async t => {
- const {f, candidates, review, actions, pending, approved, move} = await interruptedAction(t, true);
+ const {f, candidates, review, actions, pending, approved, move, loseReceipt} = await interruptedAction(t, true);
  await move('reference.md', 'first.md');
- f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'done');
- assert.match((await review.recover()).get(pending.entityId).message, /Not saved/);
+ await loseReceipt();
  const [written] = await allRecords(actions);
  assert.deepEqual(written, {...approved, sources: [{...approved.sources[0], path: 'first.md'}, approved.sources[1]]});
  assert.deepEqual((await allRecords(candidates))[0].review.target, written);
@@ -575,9 +582,8 @@ test('link repair completed during an evidence read prevents a stale first Actio
 });
 
 test('a transiently unreadable Action revision cannot change the pending receipt after a move', async t => {
- const {f, adapter, candidates, actions, review, pending, approved, move} = await interruptedAction(t);
- f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'done');
- assert.match((await review.recover()).get(pending.entityId).message, /Not saved/);
+ const {f, adapter, candidates, actions, review, pending, approved, move, loseReceipt} = await interruptedAction(t);
+ await loseReceipt();
  await move('reference.md', 'moved.md');
  const [repaired] = await allRecords(actions);
  const path = `revisions/${approved.entityId}/${approved.revision}.json`;
@@ -602,7 +608,7 @@ test('a transiently unreadable Action revision cannot change the pending receipt
 test('retry rechecks a repaired Note replaced while the first write waits', async t => {
  const {f, adapter, candidates, review, pending, move, verifyRestoredSource} = await interruptedAction(t);
  await move('reference.md', 'moved.md');
- f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).entityType === 'action');
+ interruptActionWrite(f);
  assert.match((await review.recover()).get(pending.entityId).message, /Not saved/);
  const delayed = new CandidateReview(async (cmd, args) => {
   const result = await adapter(cmd, args);
@@ -612,4 +618,45 @@ test('retry rechecks a repaired Note replaced while the first write waits', asyn
  await delayed.open();
  assert.equal((await delayed.recover()).get(pending.entityId)?.path, 'moved.md');
  await verifyRestoredSource(review);
+});
+
+test('retrying link repair leaves a later confirmation at a reused original path intact', async t => {
+ const {f, candidates, actions, review, approved} = await interruptedAction(t);
+ await rename(join(f.root, 'reference.md'), join(f.root, 'moved.md'));
+ // Link repair was interrupted. A different Note now occupies the same path.
+ const other = {path: 'reference.md', text: 'Review a different next step.'};
+ await writeFile(join(f.root, other.path), other.text);
+ const [fragment] = batchesFor([other]);
+ const [fields] = validateResponse(response('action').replace(batch.fragmentId, fragment.fragmentId).replace(text, other.text), fragment);
+ const replacement = (await candidates.save({...fields, status: 'suggested'})).record;
+ interruptActionWrite(f);
+ await assert.rejects(review.decide(replacement, 'confirm'), /Not saved/);
+ await moveReferences([actions, candidates], other.path, 'moved.md', candidates.workspaceId, approved.sources[0].fingerprint);
+ assert.equal((await review.recover()).size, 0);
+ await f.removeIndex(); await candidates.open(); await actions.open();
+ assert.ok((await allRecords(candidates)).every(card => card.review.state === 'done'));
+ const saved = await allRecords(actions);
+ assert.equal(saved.length, 2);
+ for (const action of saved) {
+  const original = action.entityId === approved.entityId;
+  assert.equal(action.sources[0].path, original ? 'moved.md' : other.path);
+  assert.equal(await readFile(join(f.root, action.sources[0].path), 'utf8'), original ? text : other.text);
+ }
+});
+
+test('a missing ancestor of a moved Action cannot be recreated with a different source', async t => {
+ const {f, candidates, actions, review, pending, approved, move, loseReceipt} = await interruptedAction(t);
+ await loseReceipt();
+ await move('reference.md', 'moved.md');
+ const [repaired] = await allRecords(actions);
+ const edited = (await actions.save({...repaired, description: 'Later edit'}, repaired)).record;
+ const ancestor = join(f.root, 'LocalNotesData', 'revisions', approved.entityId, approved.revision + '.json');
+ await rename(ancestor, ancestor + '.missing');
+ assert.match((await review.recover()).get(pending.entityId).message, /conflict/);
+ await assert.rejects(readFile(ancestor), {code: 'ENOENT'});
+ assert.deepEqual((await allRecords(candidates))[0].review.target, approved);
+ await rename(ancestor + '.missing', ancestor);
+ assert.equal((await review.recover()).size, 0);
+ assert.deepEqual(await allRecords(actions), [edited]);
+ assert.equal((await allRecords(candidates))[0].review.state, 'done');
 });

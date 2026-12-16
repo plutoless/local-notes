@@ -141,10 +141,10 @@ export async function sourceState(source, read, list) {
 export function withNoteLinkChange(workspaceId, operation) {
   return withRecordChange(`note-links:${workspaceId}`, operation);
 }
-export function moveReferences(repositories, from, to, workspaceId = repositories[0]?.workspaceId) {
-  return withNoteLinkChange(workspaceId, () => repairReferences(repositories, from, to, workspaceId));
+export function moveReferences(repositories, from, to, workspaceId = repositories[0]?.workspaceId, movedFingerprint) {
+  return withNoteLinkChange(workspaceId, () => repairReferences(repositories, from, to, workspaceId, movedFingerprint));
 }
-async function repairReferences(repositories, from, to, workspaceId) {
+async function repairReferences(repositories, from, to, workspaceId, movedFingerprint) {
   const moved = source => source.path === from ? {...source, path: to} : source;
   for (const repository of repositories) {
     const checkWorkspace = () => {
@@ -161,6 +161,9 @@ async function repairReferences(repositories, from, to, workspaceId) {
       const updated = {...record, sources: record.sources.map(moved)};
       const review = record.review;
       if (record.entityType === 'candidate' && review?.state === 'pending' && review.target?.entityType === 'action') {
+        // A delayed repair can find a newer decision for another Note at the old path.
+        if (movedFingerprint && record.sources.some((source, i) =>
+          source.path === from && review.target.sources[i]?.fingerprint !== movedFingerprint)) continue;
         // Carry the explicit move with the evidence. Replay must check for a committed
         // revision before changing the target that identifies its receipt.
         updated.review = {...review, sourceFingerprints: review.sourceFingerprints.map(moved)};

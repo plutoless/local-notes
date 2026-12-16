@@ -271,6 +271,8 @@ export class CandidateReview {
     const written = history.find(r => r.revision === target.revision);
     if (written && !sameRevisionContent(written, target)) throw Error('Target revision content conflicts with the confirmed decision');
     if (!written) {
+      // A missing ancestor is not proof that the first write never happened.
+      if (target.entityType === 'action' && repo.conflicts.has(target.entityId)) throw Error('Resolve target synchronization conflict first');
       const sources = await this.evidence(candidate);
       // Keep a competing review as a branch without overwriting the reviewed target.
       const competing = history.length && !target.parents.includes(repo.heads.get(target.entityId));
