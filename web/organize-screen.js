@@ -15,6 +15,7 @@ function candidateProblem(error, pending) {
   if (message) return {message, diagnostic: error.message};
 }
 function candidateProblemMessage(error) {
+  if (error instanceof CandidateSourceError && error.moved) return `「${error.path}」已移动，无法核验原来源。请在笔记信息中重试更新关联，或核对移动后的笔记并重新分析。`;
   if (error instanceof CandidateSourceError) return `来源已变化或无法核验。请打开「${error.path}」核对后再试。`;
   if (error instanceof CandidateDestinationError) return candidateDestinationMessage(error.destination, error.ended, error.pending);
   if (/conflict/i.test(error.message)) return '存在同步冲突，请打开「同步检查」核对后再试。';
@@ -22,8 +23,8 @@ function candidateProblemMessage(error) {
 }
 
 export class OrganizeScreen {
-  constructor(openNote) {
-    this.openNote = openNote; this.repository = new CandidateRepository(native); this.organization = new Organization(native, this.repository); this.offset = 0; this.review = new CandidateReview(native, this.repository); this.drafts = new Map(); this.selected = new Set();
+  constructor(openNote, moveToken) {
+    this.openNote = openNote; this.repository = new CandidateRepository(native); this.organization = new Organization(native, this.repository); this.offset = 0; this.review = new CandidateReview(native, this.repository, moveToken); this.drafts = new Map(); this.selected = new Set();
     this.session = 0; this.sendRequest = 0; this.selectionOffset = 0; this.inventoryRequest = 0; this.candidateErrors = new Map(); this.candidateContext = new Map(); this.recoveredDrafts = new Set(); this.draftRevisions = new Map();
     this.settingsDrawer = drawer({id: 'ai-settings-drawer', title: 'AI 服务设置', onDismiss: () => this.leaveSettings()});
     this.state = {search: '', directory: '*', directories: [], notes: [], inventory: '', inventoryLoading: true, retry: false,

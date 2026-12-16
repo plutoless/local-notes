@@ -61,7 +61,7 @@ export class ActionRepository {
   }
   request(cmd, args = {}, timeoutMs) { return this.adapter(cmd, {workspaceId: this.workspaceId, entityType: this.entityType, ...args}, timeoutMs); }
   open(options) { return this.serialize(() => this.#openWorkspace(options)); }
-  async #openWorkspace({cached = false, readOnly = false, progress = () => {}} = {}) {
+  async #openWorkspace({cached = false, readOnly = false, includeVisible = false, progress = () => {}} = {}) {
     this.ready = false; this.indexedSnapshot = null;
     const workspace = await this.adapter('workspace');
     if (workspace.workspaceId !== this.workspaceId) {
@@ -87,7 +87,7 @@ export class ActionRepository {
         return {...workspace, warnings: []};
       }
     }
-    const recovery = await this.recover({readOnly});
+    const recovery = await this.recover({readOnly, includeVisible});
     this.ready = true;
     return {...workspace, ...recovery};
   }
@@ -100,7 +100,7 @@ export class ActionRepository {
       return result;
     });
   }
-  async recover({readOnly = false, linkedInitiativeId, repairEntityId, onRepairError, creationAttempt, entityId = repairEntityId ?? creationAttempt?.entityId, timeoutMs = creationAttempt && storageReceiptTimeout} = {}) {
+  async recover({readOnly = false, includeVisible = false, linkedInitiativeId, repairEntityId, onRepairError, creationAttempt, entityId = repairEntityId ?? creationAttempt?.entityId, timeoutMs = creationAttempt && storageReceiptTimeout} = {}) {
     const workspace = this.workspaceId, generation = this.workspaceGeneration;
     const checkWorkspace = () => {
       if (generation !== this.workspaceGeneration) throw Error('Workspace changed during record recovery');
@@ -254,7 +254,8 @@ export class ActionRepository {
       // A scoped repair may deliberately leave other durable rows ahead of the index.
       return {warnings, current, visible};
     }
-    return {warnings};
+    // A concurrent index rebuild can still publish an older snapshot after this scan.
+    return includeVisible ? {warnings, visible, incomplete} : {warnings};
   }
   async #previousIndexRecords(creationAttempt, request) {
     if (!this.indexedSnapshot && !creationAttempt) return null;
@@ -355,6 +356,22 @@ export class ActionRepository {
   async recoverMembers(linkedInitiativeId) {
     const {members} = await this.serialize(() => this.recover({linkedInitiativeId}));
     return members;
+  }
+  // Only a single, uninterrupted line of revisions can prove link ownership.
+  *lineage(record) {
+    const history = this.recoveredHistory.get(record.entityId);
+    while (record && !record.deleted && !record.syncState) {
+      yield record;
+      if (record.parents.length !== 1) break;
+      record = history?.get(record.parents[0]);
+    }
+  }
+  unchangedSince(record, revision, matches) {
+    for (const version of this.lineage(record)) {
+      if (!matches(version)) return false;
+      if (version.revision === revision) return true;
+    }
+    return false;
   }
   // A surviving ancestor alone cannot prove that reviewed work moved or ended.
   verifiesRevision(id, revision) {

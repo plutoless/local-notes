@@ -11,9 +11,10 @@ import {titleOf,withTitle,safePath,resolveWikiTarget,escapeHTML as esc,renderMar
 import {native} from './bridge.js';
 import {captureMarkdown, isSavedCapture} from './task-drafts.js';
 import {InitiativeScreen} from './initiative-screen.js';
-import {allRecords, moveReferences, fingerprint} from './initiatives.js';
+import {allRecords, captureNoteMove, moveReferences, fingerprint} from './initiatives.js';
 import {FocusScreen} from './focus-screen.js';
 import {ActionScreen} from './action-screen.js';
+import {newUUID} from './actions.js';
 mountDocument(document.querySelector('#application-root'));
 const $=s=>document.querySelector(s);
 const noteConflict = $('#conflict');
@@ -21,7 +22,50 @@ let rootKey='',legacyRoot='',currentWorkspace='',workspaceGeneration=0,pageGener
 const favoritesFor = workspaceId => new WorkspaceFavorites(localStorage, workspaceId);
 const sessionLinkRepairs = new Map();
 const linkRepairKey = workspaceId => 'pending-note-move:' + workspaceId;
-const pendingLinkRepair = workspaceId => sessionLinkRepairs.get(workspaceId) ?? JSON.parse(localStorage.getItem(linkRepairKey(workspaceId)));
+function clearRepairFallback(workspaceId) {
+  sessionLinkRepairs.delete(workspaceId);
+  try { sessionStorage.removeItem(linkRepairKey(workspaceId)); } catch { /* Tab storage is optional. */ }
+}
+function rememberLinkRepair(workspaceId, intent) {
+  const key = linkRepairKey(workspaceId), value = JSON.stringify(intent);
+  try { localStorage.setItem(key, value); }
+  catch {
+    const firstFailure = !sessionLinkRepairs.has(workspaceId);
+    sessionLinkRepairs.set(workspaceId, intent);
+    try { sessionStorage.setItem(key, value); }
+    catch {
+      if (firstFailure && !intent.links) {
+        notice('旧版移动记录暂时只能保存在内存中。请在重新加载或关闭应用前释放空间，并在笔记信息中重试更新关联。', true);
+      }
+    }
+    return;
+  }
+  clearRepairFallback(workspaceId);
+}
+function pendingLinkRepair(workspaceId) {
+  const key = linkRepairKey(workspaceId);
+  const durable = JSON.parse(localStorage.getItem(key));
+  if (durable?.token) return durable;
+  let intent = sessionLinkRepairs.get(workspaceId);
+  if (!intent) {
+    try { intent = JSON.parse(sessionStorage.getItem(key)); } catch { /* Tab storage is optional. */ }
+  }
+  // A legacy move can still be on disk if its token upgrade ran out of space.
+  // Reuse only the marker for that same path-only move, never a captured owner.
+  if (durable) {
+    const upgraded = intent?.token && !intent.links && intent.from === durable.from && intent.to === durable.to;
+    intent = {...durable, token: upgraded ? intent.token : newUUID()};
+  }
+  // Promote both in-memory and same-tab retries as soon as storage is writable.
+  if (intent) rememberLinkRepair(workspaceId, intent);
+  return intent;
+}
+const sourceGuardKey = (workspaceId, path) => 'unverified-note-move:' + workspaceId + ':' + path;
+function sourceMoveToken(workspaceId, path) {
+  const move = pendingLinkRepair(workspaceId);
+  if (move?.from === path) return move.token;
+  return localStorage.getItem(sourceGuardKey(workspaceId, path));
+}
 const editor = $('#editor');
 const reader = readerView(editor);
 const readerComposing = escapeInComposition(editor);
@@ -76,7 +120,7 @@ const organize = new OrganizeScreen(async (path, opener) => {
   organize.sourceDetour = true;
   try { if (await navigate('notes')) { if (generation !== workspaceGeneration) return; sourceOrigin = origin; await load(path, loaded); $('#mode').focus(); } }
   finally { organize.sourceDetour = false; }
-});
+}, sourceMoveToken);
 const readingHistory = new ReadingHistory(localStorage);
 let readingOwner = null;
 const readingScrollSelectors = ['#reading', '#workspace-detail', 'main'];
@@ -1061,23 +1105,30 @@ infoUI.on('rename', async () => {
       if (!safePath(path)) { shortFields.set('note-location',{invalid:true,error:'路径无效。请填写以 .md 结尾的相对路径。'}); return false; }
       if (path === original) return;
       await repairMovedLinks(workspaceId);
-      let favoriteMove;
-      try { favoriteMove = favoritesFor(workspaceId).prepareMove(original, path); }
-      catch {
-        shortFields.set('note-location', {invalid:true, error:'本机没有足够空间保存收藏。笔记仍在原路径，请释放存储空间或缩短目标路径后重试。'});
-        return false;
+      const moved = await captureNoteMove([actions.repository, initiatives.repository, libraryScreen.library.topics, organize.repository],
+        original, path, workspaceId, sourceMoveToken, {ownsNote, commit: async intent => {
+          let favoriteMove;
+          try { favoriteMove = favoritesFor(workspaceId).prepareMove(original, path); }
+          catch {
+            shortFields.set('note-location', {invalid:true, error:'本机没有足够空间保存收藏。笔记仍在原路径，请释放存储空间或缩短目标路径后重试。'});
+            return false;
+          }
+          try { await note('move', {path: original, target: path, expected, workspaceId}); }
+          catch (error) {
+            try { favoriteMove?.cancel(); } catch { /* An unconfirmed reservation leaves Favorites untouched. */ }
+            throw error;
+          }
+          // Persist the acknowledged transfer before yielding to link repair or updating other hints.
+          try { favoriteMove?.commit(); }
+          catch (error) { notice('笔记已移动，但本机存储不可用。请在存储恢复后核对收藏。', true, error.message); }
+          rememberLinkRepair(workspaceId, intent);
+          return true;
+        }});
+      if (!moved) {
+        if (ownsNote()) return false;
+        notice('工作目录或笔记已切换，未移动原笔记。', true);
+        return;
       }
-      try { await note('move', {path: original, target: path, expected, workspaceId}); }
-      catch (error) {
-        try { favoriteMove?.cancel(); } catch { /* An unconfirmed reservation leaves Favorites untouched. */ }
-        throw error;
-      }
-      // Persist the acknowledged transfer before yielding to link repair or updating other hints.
-      try { favoriteMove?.commit(); }
-      catch (error) { notice('笔记已移动，但本机存储不可用。请在存储恢复后核对收藏。', true, error.message); }
-      const intent = {from: original, to: path};
-      try { localStorage.setItem(linkRepairKey(workspaceId), JSON.stringify(intent)); }
-      catch { sessionLinkRepairs.set(workspaceId, intent); }
       if (ownsNote()) rememberReading();
       try { readingHistory.moved(workspaceId, original, path); }
       catch (error) { notice('笔记已移动，阅读位置未能更新。', true, error.message); }
@@ -1086,11 +1137,11 @@ infoUI.on('rename', async () => {
         // The move is committed; link repair is separately retryable from note information.
         try { await repairMovedLinks(workspaceId); } catch (error) { notice('笔记已移动，关联尚未更新，请点击「重试更新关联」。' + error.message); }
       }
+      if (ownsNote()) await load(path).then(refresh).catch(error => notice('笔记已移动，请重新打开：' + error.message));
+      // Loading the moved Note can itself report a failed reading-position write.
       if (sessionLinkRepairs.has(workspaceId)) {
-        notice('笔记已移动。请在关闭应用前回到原目录，重试更新关联。', true);
+        notice('笔记已移动。请在重新加载或关闭应用前回到原目录，重试更新关联，否则可能丢失移动记录。', true);
       }
-      if (!ownsNote()) return;
-      await load(path).then(refresh).catch(error => notice('笔记已移动，请重新打开：' + error.message));
     }});
 });
 function copyConflict() {
@@ -1214,19 +1265,33 @@ async function repairMovedLinks(workspaceId = rootKey) {
     if (rootKey !== workspaceId || workspaceGeneration !== generation) throw Error('Workspace changed during link repair');
   };
   checkWorkspace();
-  await prepareInitiatives();
-  checkWorkspace();
-  await libraryScreen.library.open();
-  checkWorkspace();
-  if (!organize.repository.ready || organize.repository.workspaceId !== workspaceId) await organize.repository.open();
-  checkWorkspace();
-  await moveReferences([actions.repository, initiatives.repository, libraryScreen.library.topics, organize.repository], intent.from, intent.to, workspaceId);
-  checkWorkspace();
-  sessionLinkRepairs.delete(workspaceId);
+  let guardAfterRepair = true;
+  if (intent.links) {
+    await prepareInitiatives();
+    checkWorkspace();
+    await libraryScreen.library.open();
+    checkWorkspace();
+    const repositories = [actions.repository, initiatives.repository, libraryScreen.library.topics];
+    if (!intent.unavailable.includes('candidate')) {
+      if (!organize.repository.ready || organize.repository.workspaceId !== workspaceId) await organize.repository.open();
+      repositories.push(organize.repository);
+    }
+    checkWorkspace();
+    guardAfterRepair = await moveReferences(repositories, intent.from, intent.to, workspaceId, intent);
+    checkWorkspace();
+  }
+  // A missed snapshot cannot be reconstructed from a later occupant of this path.
+  if (guardAfterRepair) localStorage.setItem(sourceGuardKey(workspaceId, intent.from), intent.token);
+  clearRepairFallback(workspaceId);
   localStorage.removeItem(linkRepairKey(workspaceId));
   infoUI.set({repair:false});
+  if (!intent.links || intent.unverified || intent.unavailable?.length) {
+    notice('笔记已移动。部分来源无法核验，已保留原关联。请核对移动后的笔记并重新分析。', true);
+    return false;
+  }
+  return true;
 }
-infoUI.on('repair', async () => { try { if (await flush()) { await repairMovedLinks(); await noteInitiatives(current); notice('已更新移动后的关联。', true); } } catch (error) { notice('关联尚未更新：'+error.message); } });
+infoUI.on('repair', async () => { try { if (await flush()) { const repaired = await repairMovedLinks(); await noteInitiatives(current); if (repaired) notice('已更新移动后的关联。', true); } } catch (error) { notice('关联尚未更新：'+error.message); } });
 
 // Chinese validation messages are presentation only; domain validation remains authoritative.
 document.addEventListener('invalid', event => {

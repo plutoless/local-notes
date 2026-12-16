@@ -1,5 +1,5 @@
 import {ActionRepository, validateAction, newUUID} from './actions.js';
-import {fingerprint, allRecords, InitiativeRepository, unfinished, validateInitiative, withInitiativeActionChange} from './initiatives.js';
+import {fingerprint, allRecords, InitiativeRepository, unfinished, validateInitiative, withInitiativeActionChange, withNoteLinkChange, pendingAction, verifiedCandidateMove} from './initiatives.js';
 import {TopicRepository} from './library.js';
 import {safePath} from './core.js';
 export const CANDIDATE_TYPES = ['initiative', 'topic', 'relationship', 'progress', 'action'];
@@ -58,6 +58,12 @@ export function validateCandidate(record) {
   return record;
 }
 export class CandidateRepository extends ActionRepository {
+  confirmationId(candidate) { return confirmationId(candidate.entityId); }
+  approvalUnavailable(actionId, incomplete) {
+    // The confirmation ID flips one bit, so reversing it locates the Candidate.
+    const id = confirmationId(actionId);
+    return incomplete(id) || this.conflicts.has(id);
+  }
   constructor(adapter, options = {}) { super(adapter, {...options, entityType: 'candidate', validate: validateCandidate}); }
 }
 export class Organization {
@@ -132,7 +138,26 @@ function sameRevisionContent(left, right) {
 const attachedUnfinishedAction = target => target?.entityType === 'action' && target.initiativeId && unfinished(target);
 
 export class CandidateSourceError extends Error {
-  constructor(message, path) { super(message); this.path = path; }
+  constructor(message, path, moved = false) { super(message); this.path = path; this.moved = moved; }
+}
+
+// The Candidate stores the reviewed fragment, while the Action also pins the whole Note.
+// An in-app move may change only the path shared by the card and the pending decision.
+function verifyActionEvidence(repository, candidate, sources) {
+  const {sourceFingerprints, target} = candidate.review;
+  for (const [i, source] of sources.entries()) {
+    const evidence = sourceFingerprints[i];
+    if (source.path !== evidence.path || source.quote !== evidence.quote || candidate.sources[i].fingerprint !== evidence.fingerprint) {
+      throw new CandidateSourceError('Cannot verify the approved source path and evidence', source.path);
+    }
+    const approved = target.sources[i];
+    if (approved && approved.path !== source.path && !verifiedCandidateMove(repository, candidate, i)) {
+      throw new CandidateSourceError('Cannot verify the source move since confirmation; review and analyze again', source.path, true);
+    }
+    if (sources.length !== target.sources.length || !sameRevisionContent({...approved, path: source.path}, source)) {
+      throw new CandidateSourceError('Source changed since confirmation; review and retry', source.path);
+    }
+  }
 }
 
 export class CandidateDestinationError extends Error {
@@ -144,14 +169,25 @@ export class CandidateDestinationError extends Error {
 }
 
 export class CandidateReview {
-  constructor(adapter, candidates) {
+  constructor(adapter, candidates, moveToken = () => null) {
+    this.moveToken = moveToken;
     this.adapter = adapter; this.candidates = candidates; this.queue = Promise.resolve();
     this.targets = {action: new ActionRepository(adapter), initiative: new InitiativeRepository(adapter), topic: new TopicRepository(adapter)};
   }
   serialize(operation) { const result = this.queue.then(operation); this.queue = result.catch(() => {}); return result; }
   async open() { for (const repo of Object.values(this.targets)) await repo.open({readOnly: true}); }
+  checkSourceMoves(candidate) {
+    if (!pendingAction(candidate)) return;
+    for (const [i, source] of candidate.sources.entries()) {
+      const token = this.moveToken(candidate.workspaceId, source.path);
+      if (token && candidate.review.sourceFingerprints[i].moveToken !== token) {
+        throw new CandidateSourceError('Note moved before source verification. Retry link repair or review and analyze again', source.path, true);
+      }
+    }
+  }
   async evidence(candidate) {
     if (!candidate.sources.length) throw Error('Missing evidence; analyze again');
+    this.checkSourceMoves(candidate);
     const sources = [];
     for (const source of candidate.sources) {
       let text;
@@ -160,6 +196,11 @@ export class CandidateReview {
       const fragment = text.slice(source.start, source.end);
       if (fingerprint(fragment) !== source.fingerprint || !fragment.includes(source.quote)) throw new CandidateSourceError('Source changed or evidence missing; review and analyze again', source.path);
       sources.push({...source, fingerprint: fingerprint(text), role: 'reference'});
+    }
+    if (pendingAction(candidate)) {
+      // Any earlier source may have moved while the last read was outstanding.
+      this.checkSourceMoves(candidate);
+      verifyActionEvidence(this.candidates, candidate, sources);
     }
     return sources;
   }
@@ -175,6 +216,9 @@ export class CandidateReview {
     if (destination.state !== 'eligible') throw new CandidateDestinationError(candidate, destination.title, destination.state === 'ended');
   }
   decide(candidate, decision, {description = candidate.review?.suggestion ?? candidate.description, targetId = ''} = {}) {
+    // A queued click must never acquire a replacement Note's proof when it starts running.
+    const confirmingAction = candidate.candidateType === 'action' && !candidate.review?.target && ['confirm', 'attach'].includes(decision);
+    const moves = confirmingAction && candidate.sources.map(source => this.moveToken(candidate.workspaceId, source.path));
     return this.serialize(async () => {
       await this.candidates.recover();
       if (this.candidates.conflicts.has(candidate.entityId)) throw Error('Resolve candidate synchronization conflict first');
@@ -184,6 +228,14 @@ export class CandidateReview {
       if (current.revision !== candidate.revision) throw Error('Candidate changed; review again');
       if (!['confirm', 'ignore', 'later', 'reference', 'attach'].includes(decision)) throw Error('Invalid decision');
       if (!description.trim()) throw Error('A suggestion needs text');
+      // Pin the move observed before reading evidence. A replacement can have identical bytes.
+      const sourceFingerprints = current.sources.map(({path, fingerprint, quote}, i) => {
+        const moveToken = moves && moves[i];
+        if (moves && moveToken !== this.moveToken(current.workspaceId, path)) {
+          throw new CandidateSourceError('Source moved while waiting for confirmation. Review again', path, true);
+        }
+        return moveToken ? {path, fingerprint, quote, moveToken} : {path, fingerprint, quote};
+      });
       const sources = decision === 'ignore' ? [] : await this.evidence(current);
       let repo, fields, previous;
       if (decision !== 'ignore') {
@@ -220,7 +272,7 @@ export class CandidateReview {
           sources: fields.sources || [], modifiedAt: new Date().toISOString()});
       }
       const review = {state: 'pending', decision, suggestion: description.trim(), candidateType: current.candidateType,
-        sourceFingerprints: current.sources.map(s => ({path: s.path, fingerprint: s.fingerprint, quote: s.quote})),
+        sourceFingerprints,
         targetFingerprint: fingerprint(JSON.stringify({description: current.description, placement: current.placement})),
         approvedFingerprint: fingerprint(JSON.stringify({description: description.trim(), targetId, decision})), target};
       const saveIntent = () => this.candidates.save({...current, review}, current, null, false,
@@ -234,11 +286,11 @@ export class CandidateReview {
     if (!review || review.state === 'done') return candidate;
     if (candidate.syncState || this.candidates.conflicts.has(candidate.entityId)) throw Error('Resolve candidate synchronization conflict first');
     if (attachedUnfinishedAction(review.target)) {
-      await withInitiativeActionChange(candidate.workspaceId, review.target.initiativeId, () => this.finishTarget(candidate, review.target));
+      candidate = await withInitiativeActionChange(candidate.workspaceId, review.target.initiativeId, () => this.finishTarget(candidate, review.target));
     } else if (review.target) {
-      await this.withTopicNameLock(review.target, () => this.finishTarget(candidate, review.target));
+      candidate = await this.withTopicNameLock(review.target, () => this.finishTarget(candidate, review.target));
     }
-    return (await this.candidates.save({...candidate, review: {...review, state: 'done'}}, candidate, null, false, undefined, {repairEntityId: candidate.entityId})).record;
+    return (await this.candidates.save({...candidate, review: {...candidate.review, state: 'done'}}, candidate, null, false, undefined, {repairEntityId: candidate.entityId})).record;
   }
   async finishTarget(candidate, target) {
     const repo = this.targets[target.entityType], recovery = {repairEntityId: target.entityId};
@@ -248,10 +300,23 @@ export class CandidateReview {
     const written = history.find(r => r.revision === target.revision);
     if (written && !sameRevisionContent(written, target)) throw Error('Target revision content conflicts with the confirmed decision');
     if (!written) {
-      await this.evidence(candidate);
+      // A missing ancestor is not proof that the first write never happened.
+      if (target.entityType === 'action' && repo.conflicts.has(target.entityId)) throw Error('Resolve target synchronization conflict first');
+      const sources = await this.evidence(candidate);
       // Keep a competing review as a branch without overwriting the reviewed target.
       const competing = history.length && !target.parents.includes(repo.heads.get(target.entityId));
-      await repo.save({}, null, target, false, record => this.checkTarget(candidate, record), recovery);
+      const save = reviewedCandidate => repo.save({}, null, reviewedCandidate.review.target, false, async record => {
+        await this.checkTarget(reviewedCandidate, record);
+        // The Note may have changed while waiting for link repair or the write queue.
+        if (record.entityType === 'action') await this.evidence(reviewedCandidate);
+      }, recovery);
+      if (target.entityType === 'action') {
+        candidate = await withNoteLinkChange(candidate.workspaceId, async () => {
+          const current = await this.prepareActionWrite(candidate, sources);
+          await save(current);
+          return current;
+        });
+      } else await save(candidate);
       if (competing) {
         await repo.recover(recovery);
         throw Error('Target changed; resolve synchronization conflict before finishing review');
@@ -259,6 +324,25 @@ export class CandidateReview {
     }
     await repo.recover(recovery);
     if (repo.conflicts.has(target.entityId)) throw Error('Resolve target synchronization conflict first');
+    return candidate;
+  }
+  async prepareActionWrite(candidate, sources) {
+    const {target} = candidate.review;
+    const scope = {repairEntityId: candidate.entityId};
+    if (sources.some((source, i) => source.path !== target.sources[i].path)) {
+      // History can omit an unreadable revision. Require a reliable absence before
+      // changing the exact target that a lost receipt must match.
+      if (await this.targets.action.creationCommitted(target)) throw Error('Action history changed; retry recovery');
+      // Save checks the reviewed parent and pins the exact revision for receipt recovery.
+      const review = {...candidate.review, target: {...target, sources}};
+      const {record} = await this.candidates.save({...candidate, review}, candidate, null, false, undefined, scope);
+      return record;
+    }
+    // A move may have completed while the original evidence read was in flight.
+    const {current} = await this.candidates.serialize(() => this.candidates.recover(scope));
+    if (current?.syncState) throw Error('Resolve candidate synchronization conflict first');
+    if (current?.revision !== candidate.revision) throw Error('Candidate changed; review again');
+    return candidate;
   }
   recover(selected) {
     const workspace = selected?.workspaceId ?? this.candidates.workspaceId;
@@ -274,8 +358,8 @@ export class CandidateReview {
       let records;
       if (selected) records = [selected];
       else {
-        await this.candidates.recover({onRepairError});
-        records = await allRecords(this.candidates);
+        const {visible} = await this.candidates.recover({onRepairError, includeVisible: true});
+        records = visible.sort((a, b) => a.entityId.localeCompare(b.entityId));
       }
       for (const record of records) {
         if (record.review?.state !== 'pending' || record.syncState || failures.has(record.entityId)) continue;
