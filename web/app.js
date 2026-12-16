@@ -38,17 +38,20 @@ function rememberLinkRepair(workspaceId, intent) {
 }
 function pendingLinkRepair(workspaceId) {
   const key = linkRepairKey(workspaceId);
-  let intent = sessionLinkRepairs.get(workspaceId) ?? JSON.parse(localStorage.getItem(key));
+  const durable = JSON.parse(localStorage.getItem(key));
+  if (durable?.token) return durable;
+  let intent = sessionLinkRepairs.get(workspaceId);
   if (!intent) {
     try { intent = JSON.parse(sessionStorage.getItem(key)); } catch { /* Tab storage is optional. */ }
-    // Restore a same-tab retry to durable storage once space is available.
-    if (intent) rememberLinkRepair(workspaceId, intent);
   }
-  // Older clients saved only the paths. Give new decisions a stable marker across reloads.
-  if (intent && !intent.token) {
-    intent.token = newUUID();
-    rememberLinkRepair(workspaceId, intent);
+  // A legacy move can still be on disk if its token upgrade ran out of space.
+  // Reuse only the marker for that same path-only move, never a captured owner.
+  if (durable) {
+    const upgraded = intent?.token && !intent.links && intent.from === durable.from && intent.to === durable.to;
+    intent = {...durable, token: upgraded ? intent.token : newUUID()};
   }
+  // Promote both in-memory and same-tab retries as soon as storage is writable.
+  if (intent) rememberLinkRepair(workspaceId, intent);
   return intent;
 }
 const sourceGuardKey = (workspaceId, path) => 'unverified-note-move:' + workspaceId + ':' + path;

@@ -65,17 +65,19 @@ async function recoveryJourney(mode, labels, quota = 'none') {
       } catch (error) { return {error: error.message}; }
     });
     await page.addInitScript(quota => {
+      const exhaustStorage = () => {
+        const write = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (quota === 'both' || this === localStorage) throw new DOMException('Full', 'QuotaExceededError');
+          return write.call(this, key, value);
+        };
+        window.restoreStorage = () => { Storage.prototype.setItem = write; };
+      };
+      if (window.name === 'upgrade-at-quota') exhaustStorage();
       window.NotesNative = {request: async message => {
         const request = JSON.parse(message);
         const reply = await window.bridge(request);
-        if (request.cmd === 'move' && quota !== 'none') {
-          const write = Storage.prototype.setItem;
-          Storage.prototype.setItem = function (key, value) {
-            if (quota === 'both' || this === localStorage) throw new DOMException('Full', 'QuotaExceededError');
-            return write.call(this, key, value);
-          };
-          window.restoreStorage = () => { Storage.prototype.setItem = write; };
-        }
+        if (request.cmd === 'move' && quota !== 'none') exhaustStorage();
         window.nativeReply(request.id, reply);
       }};
     }, quota);
@@ -195,8 +197,10 @@ async function recoveryJourney(mode, labels, quota = 'none') {
       let laterAction;
       if (mode === 'move-legacy') {
         assert.deepEqual((await candidates.query()).actions.map(card => card.sources[0].path), ['A.md', 'A.md']);
-        await page.evaluate(id => localStorage.setItem('pending-note-move:' + id,
-          JSON.stringify({from: 'A.md', to: 'moved.md'})), candidates.workspaceId);
+        await page.evaluate(id => {
+          localStorage.setItem('pending-note-move:' + id, JSON.stringify({from: 'A.md', to: 'moved.md'}));
+          window.name = 'upgrade-at-quota';
+        }, candidates.workspaceId);
         laterAction = (await actions.save({description: 'Later Action', sources: target.sources})).record;
       }
       if (mode !== 'move-automatic') {
@@ -222,9 +226,13 @@ async function recoveryJourney(mode, labels, quota = 'none') {
           fixture.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).entityType === 'action');
           await card('B').getByRole('button', {name: /^确认此建议/}).click();
           await receipt('B', '待恢复');
+          await page.evaluate(() => { window.name = ''; });
+          await page.reload();
         }
         if (mode === 'move-no-capture') {
           if (quota !== 'none') {
+            // After the first healthy replay the in-memory retry must survive another reload.
+            if (quota === 'both') await page.reload();
             await retryRepair();
             await page.reload();
             await organize();
