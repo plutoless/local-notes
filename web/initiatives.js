@@ -59,14 +59,13 @@ export function endInitiative(repository, actions, initiative, decisions, fields
 async function finishEnding(repository, actions, initiative, decisions, fields, onActionCommitted, saveInitiative) {
   async function remaining() {
     await actions.serialize(() => actions.recover());
-    // A move or tombstone has a durable head. Missing files alone prove neither.
-    for (const id of Object.keys(decisions)) {
-      if (!actions.heads.has(id)) throw new EndingReviewError(undefined, id);
-    }
     for (const {id, versions, uncertain} of actions.unresolvedVersions()) {
-      if ((uncertain && decisions[id]) || versions.some(action => !action.deleted && action.initiativeId === initiative.entityId && unfinished(action))) {
+      if ((uncertain && Object.hasOwn(decisions, id)) || versions.some(action => !action.deleted && action.initiativeId === initiative.entityId && unfinished(action))) {
         throw new EndingConflictError(id);
       }
+    }
+    for (const [id, decision] of Object.entries(decisions)) {
+      if (!actions.verifiesRevision(id, decision?.revision)) throw new EndingReviewError(undefined, id);
     }
     return (await allRecords(actions, {initiativeId: initiative.entityId}))
       .filter(action => !actions.conflicts.has(action.entityId) && unfinished(action));

@@ -17,14 +17,15 @@ test('ending projects each unfinished member and only eligible destinations with
   assert.equal(model.choices[0].action,actions[0]);
 });
 test('restoring an ending draft keeps only choices for the reviewed revision', () => {
-  const actions = ['edited','legacy','unknown','unchanged','new'].map(entityId =>
+  const actions = ['edited','legacy','unknown','unchanged','new','pending'].map(entityId =>
     ({entityId, initiativeId: 'orders', status: 'in-progress', revision: 'current'}));
   const decisions = {
     edited: {kind: 'canceled', revision: 'previous'},
     legacy: 'completed',
     unknown: {kind: 'independent'},
+    pending: {revision: 'current'},
     unchanged: {kind: 'move', target: 'next', revision: 'current'}
   };
   const {choices} = initiativeEnding(actions, [{entityId: 'next', status: 'active'}], 'orders', decisions);
-  assert.deepEqual(choices.map(row => row.value), ['', '', '', 'move:next', '']);
+  assert.deepEqual(choices.map(row => row.value), ['', '', '', 'move:next', '', '']);
 });

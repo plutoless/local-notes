@@ -41,6 +41,25 @@ final class ActionStorage {
         if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { throw failure("Symbolic links are not supported") }
         return url
     }
+    // Include nested incoming copies just as recovery does. Stop if the
+    // directory cannot be fully enumerated while checking the reviewed head.
+    private func recordFiles(in directory: URL) throws -> [URL] {
+        var failureToRead: Error?
+        guard let entries = fm.enumerator(at: directory, includingPropertiesForKeys: [.isSymbolicLinkKey],
+            errorHandler: { _, error in failureToRead = error; return false }) else {
+            throw failure("Record directory unavailable")
+        }
+        var files = [URL]()
+        for case let file as URL in entries {
+            if try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true {
+                entries.skipDescendants()
+                continue
+            }
+            if file.pathExtension == "json" { files.append(file) }
+        }
+        if let error = failureToRead { throw error }
+        return files
+    }
     // The current file and index can lag a committed revision. Verify the sole
     // tip from immutable history while local revision writers share this lock.
     private func reviewedHead(_ expected: String, in directory: URL, workspace: String) throws -> Bool {
@@ -49,9 +68,8 @@ final class ActionStorage {
         guard let action = try JSONSerialization.jsonObject(with: Data(contentsOf: current)) as? [String: Any],
               action["revision"] as? String == expected else { return false }
         var records = [String: NSDictionary](), parents = [String: [String]](), children = [String: Int]()
-        for url in try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isSymbolicLinkKey]) where url.pathExtension == "json" {
-            guard try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true,
-                  let record = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+        for url in try recordFiles(in: directory) {
+            guard let record = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
                   record["workspaceId"] as? String == workspace, record["entityType"] as? String == "action",
                   record["entityId"] as? String == id, let revision = record["revision"] as? String,
                   let ancestors = record["parents"] as? [String] else { return false }
@@ -65,9 +83,7 @@ final class ActionStorage {
         }
         guard records[expected]?.isEqual(to: action) == true else { return false }
         // Recovery recognizes renamed copies by entity ID, regardless of filename.
-        for copy in try fm.contentsOfDirectory(at: current.deletingLastPathComponent(), includingPropertiesForKeys: [.isSymbolicLinkKey])
-            where copy.pathExtension == "json" && copy != current {
-            guard try copy.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { continue }
+        for copy in try recordFiles(in: current.deletingLastPathComponent()) where copy != current {
             let value = try? JSONSerialization.jsonObject(with: Data(contentsOf: copy)) as? [String: Any]
             if value?["entityId"] as? String != id && !copy.lastPathComponent.hasPrefix(id + ".") { continue }
             guard let value, let revision = value["revision"] as? String,

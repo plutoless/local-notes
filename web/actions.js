@@ -58,6 +58,7 @@ export class ActionRepository {
       this.fileStamps = undefined;
       this.parsedFiles = new Map();
       this.heads = new Map();
+      this.recoveredHistory = new Map();
       this.conflicts = new Map();
       this.needsRefresh = false;
       this.resolving = null;
@@ -226,6 +227,7 @@ export class ActionRepository {
         this.indexedSnapshot = repairEntityId || onRepairError ? snapshot(previous.values()) : desiredSnapshot;
       }
     }
+    this.recoveredHistory = revisions;
     this.heads = new Map(records.map(record => [record.entityId, record.revision]));
     this.progress?.(`${this.collection} index ready`);
     if (entityId) {
@@ -321,6 +323,12 @@ export class ActionRepository {
     return Object.entries(files).filter(([path]) => path.startsWith(`revisions/${entityId}/`)).flatMap(([, text]) => {
       try { return [this.validate(JSON.parse(text))]; } catch { return []; }
     });
+  }
+  // A surviving ancestor alone cannot prove that reviewed work moved or ended.
+  verifiesRevision(id, revision) {
+    const history = this.recoveredHistory?.get(id);
+    const conflict = this.conflicts?.get(id);
+    return Boolean(history && (!revision || history.has(revision)) && !conflict?.incomplete && !conflict?.cyclic);
   }
   // A placeholder can inherit an old assignment. Incomplete histories must
   // account for both sides of a contradictory revision, in either file order.

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile, writeFile, rename, unlink} from 'node:fs/promises';
+import {readFile, writeFile, rename, unlink, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {ActionRepository} from '../web/actions.js';
 import {InitiativeRepository, allRecords, endInitiative, validateActionAssignment, fingerprint, sourceState, moveReferences} from '../web/initiatives.js';
@@ -439,20 +439,24 @@ test('a rejected write still requests review if its follow-up recovery fails', a
     assert.equal((await allRecords(initiatives))[0].status, 'active');
   } finally { await fixture.close(); }
 });
-for (const renamed of [false, true]) test(`an incoming ${renamed ? 'renamed' : 'conflict'} copy cannot be overtaken by a guarded write`, async () => {
+for (const location of ['conflict', 'renamed', 'nested current', 'nested revision']) test(`an incoming ${location} copy cannot be overtaken by a guarded write`, async () => {
   const fixture = await storageFixture();
   try {
     const actions = new ActionRepository(fixture.adapter);
     await actions.open();
     const original = (await actions.save({description: 'Reviewed'})).record;
     const incoming = actions.prepare({...original, description: 'Peer edit'}, original);
-    const path = join(fixture.root, 'LocalNotesData', 'actions', renamed ? 'renamed-copy.json' : original.entityId + '.sync-conflict-peer.json');
+    const root = join(fixture.root, 'LocalNotesData');
+    const collection = location === 'nested revision' ? join('revisions', original.entityId) : 'actions';
+    const directory = join(root, collection, location.startsWith('nested') ? 'incoming' : '');
+    await mkdir(directory, {recursive: true});
+    const path = join(directory, location === 'conflict' ? original.entityId + '.sync-conflict-peer.json' : 'renamed-copy.json');
     await writeFile(path, JSON.stringify(incoming));
     const next = actions.prepare({...original, status: 'canceled'}, original);
     assert.equal((await fixture.adapter('actionWrite', guardedWrite(original, next))).stale, true);
     await actions.open();
     assert.deepEqual(await allRecords(actions), [incoming]);
-    assert.equal((await actions.history(original.entityId)).length, 2);
+    assert.equal(new Set((await actions.history(original.entityId)).map(record => record.revision)).size, 2);
     const reviewed = actions.prepare({...incoming, status: 'completed'}, incoming);
     assert.deepEqual(await fixture.adapter('actionWrite', guardedWrite(incoming, reviewed)), {});
   } finally { await fixture.close(); }

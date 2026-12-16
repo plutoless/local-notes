@@ -27,11 +27,13 @@ export async function endingJourney(page, fixture) {
     await page.locator('#initiative-save').click();
     await page.waitForFunction(() => !document.querySelector('#initiative-form').inert);
   }
-  async function start(title) {
+  async function start(title, reopen = false) {
     const initiative = (await initiatives.save({title, goal: '', progress: '', status: 'active'})).record;
     const initiativeId = initiative.entityId;
     const add = async description => (await actions.save({description, initiativeId})).record;
-    const task = await add('Obsolete task'), sibling = await add('Keep this choice');
+    const initial = await add('Obsolete task'), sibling = await add('Keep this choice');
+    const completed = reopen && (await actions.save({...initial, status: 'completed'}, initial)).record;
+    const task = reopen ? (await actions.save({...completed, status: 'in-progress'}, completed)).record : initial;
     await reload();
     await page.locator(`#items [data-initiative-id="${initiativeId}"]`).click();
     await page.locator('#workspace-overview').click();
@@ -117,30 +119,42 @@ export async function endingJourney(page, fixture) {
       console.log('PASS reopened Action and retained sibling on', restored ? 'restored retry' : 'live retry');
     }
 
-    const missing = await start('Missing evidence');
-    const data = join(fixture.root, 'LocalNotesData');
-    const paths = [join(data, 'actions', missing.task.entityId + '.json'), join(data, 'revisions', missing.task.entityId, missing.task.revision + '.json')];
-    for (const path of paths) await rename(path, path + '.unavailable');
-    await save();
-    assert.equal((await current(initiatives, missing.initiative)).status, 'active');
-    assert.equal(await choice(missing.sibling).inputValue(), 'completed');
-    await save();
-    assert.equal((await current(initiatives, missing.initiative)).status, 'active');
-    await restore();
-    assert.match(await panel.locator('#initiative-ending-help').innerText(), /无法核实/);
-    await save();
-    assert.equal((await current(initiatives, missing.initiative)).status, 'active');
-    assert.match(await panel.locator('#initiative-ending-help').innerText(), /无法核实/);
-    for (const path of paths) await rename(path + '.unavailable', path);
-    await save();
-    assert.equal(await choice(missing.task).inputValue(), '');
-    assert.equal(await choice(missing.sibling).inputValue(), 'completed');
-    await choice(missing.task).selectOption('independent');
-    await save();
-    await panel.waitFor({state: 'hidden'});
-    assert.equal((await current(initiatives, missing.initiative)).status, 'ended');
-    assert.equal((await current(actions, missing.task)).initiativeId, null);
-    console.log('PASS unverifiable work stays pending across refresh and reload until reviewed');
+    for (const scenario of ['Incomplete move', 'Missing evidence', 'Only completed ancestor']) {
+      const missing = await start(scenario, scenario === 'Only completed ancestor');
+      const data = join(fixture.root, 'LocalNotesData');
+      const paths = [join(data, 'actions', missing.task.entityId + '.json'), join(data, 'revisions', missing.task.entityId, missing.task.revision + '.json')];
+      if (scenario === 'Incomplete move') {
+        await actions.save({...missing.task, initiativeId: null}, missing.task);
+        paths.shift();
+      }
+      for (const path of paths) await rename(path, path + '.unavailable');
+      await save();
+      assert.equal((await current(initiatives, missing.initiative)).status, 'active');
+      assert.equal(await choice(missing.sibling).inputValue(), 'completed');
+      await save();
+      assert.equal((await current(initiatives, missing.initiative)).status, 'active');
+      await restore();
+      assert.match(await panel.locator('#initiative-ending-help').innerText(), /无法核实/);
+      await save();
+      assert.equal((await current(initiatives, missing.initiative)).status, 'active');
+      assert.match(await panel.locator('#initiative-ending-help').innerText(), /无法核实/);
+      for (const path of paths) await rename(path + '.unavailable', path);
+      await save();
+      if (scenario === 'Incomplete move') {
+        await panel.waitFor({state: 'hidden'});
+        assert.equal((await current(initiatives, missing.initiative)).status, 'ended');
+        assert.equal((await current(actions, missing.task)).initiativeId, null);
+        continue;
+      }
+      assert.equal(await choice(missing.task).inputValue(), '');
+      assert.equal(await choice(missing.sibling).inputValue(), 'completed');
+      await choice(missing.task).selectOption('independent');
+      await save();
+      await panel.waitFor({state: 'hidden'});
+      assert.equal((await current(initiatives, missing.initiative)).status, 'ended');
+      assert.equal((await current(actions, missing.task)).initiativeId, null);
+    }
+    console.log('PASS missing history, surviving ancestor and unresolved move across refresh and reload');
 
     const legacy = await start('Legacy draft');
     await page.evaluate(({entityId, workspaceId}) => {
