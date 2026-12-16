@@ -1,4 +1,4 @@
-import {ActionRepository, validateAction} from './actions.js';
+import {ActionRepository, validateAction, withRecordChange} from './actions.js';
 import {allRecords, fingerprint} from './initiatives.js';
 import {titleOf, safePath} from './core.js';
 
@@ -89,10 +89,16 @@ export class WorkspaceFavorites {
   }
 }
 
-function requireAvailableTopicName(topics, title, owner) {
-  if (topics.some(topic => topic.entityId !== owner && topic.description.trim() === title)) {
-    throw Error('已存在同名主题，请选择已有主题。');
+export class TopicNameError extends Error {
+  constructor(title, existingId) {
+    super('已存在同名主题，请选择已有主题。');
+    this.title = title; this.existingId = existingId;
   }
+}
+
+function requireAvailableTopicName(topics, title, owner) {
+  const existing = topics.find(topic => topic.entityId !== owner && topic.description.trim() === title);
+  if (existing) throw new TopicNameError(title, existing.entityId);
 }
 
 export class TopicRepository extends ActionRepository {
@@ -104,11 +110,29 @@ export class TopicRepository extends ActionRepository {
     }});
   }
 
-  createTopic(fields, attempt, remember) {
-    return this.saveCreation(fields, attempt, remember, async record => {
-      // A retry has already reconciled. A fresh creation can follow a discarded lost receipt.
-      if (!attempt) await this.recover();
-      requireAvailableTopicName(JSON.parse(this.indexedSnapshot), record.description, record.entityId);
+  withNameChange(operation) {
+    const workspace = this.workspaceId;
+    return withRecordChange(`topic-names:${workspace}`, () => {
+      if (this.workspaceId !== workspace) throw Error('Workspace changed; reopen the Topic');
+      return operation();
+    });
+  }
+
+  async checkCreationName(record) {
+    if (record.workspaceId !== this.workspaceId) throw Error('Workspace changed; reopen the candidate');
+    const {visible} = await this.recover({readOnly: true, repairEntityId: record.entityId});
+    requireAvailableTopicName(visible, record.description.trim(), record.entityId);
+  }
+
+  saveNamedTopic(fields, previous, attempt, remember) {
+    return this.withNameChange(() => {
+      const checkName = record => requireAvailableTopicName(JSON.parse(this.indexedSnapshot), record.description, record.entityId);
+      if (previous) return this.save(fields, previous, attempt, false, attempt ? undefined : checkName);
+      return this.saveCreation(fields, attempt, remember, async record => {
+        // A retry has already reconciled. A fresh creation can follow a discarded lost receipt.
+        if (!attempt) await this.recover();
+        checkName(record);
+      });
     });
   }
 }
@@ -225,12 +249,9 @@ export class Library {
   async saveTopic(name, previous = null, retry = null, note = null, remember = () => {}) {
     const title = name?.trim();
     if (!title) throw Error('请填写主题名称');
-    if (previous && !retry) requireAvailableTopicName(await allRecords(this.topics), title, previous.entityId);
     const fields = {...previous, description: title};
     if (!previous && note) fields.sources = retry?.sources ?? [{path: note.path, quote: '', fingerprint: note.fingerprint}];
-    const saved = previous
-      ? await this.topics.save(fields, previous, retry)
-      : await this.topics.createTopic(fields, retry, remember);
+    const saved = await this.topics.saveNamedTopic(fields, previous, retry, remember);
     try {
       this.records = await allRecords(this.topics);
       if (note && (await this.request('referenceTags', {path: note.path, topics: this.records.filter(t => t.sources.some(s => s.path === note.path)).map(t => t.entityId).join(',')})).changed) this.revision++;
