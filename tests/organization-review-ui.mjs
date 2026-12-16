@@ -154,9 +154,11 @@ try {
  await card(4).getByRole('button', {name:/^忽略：/}).click(); await card(4).getByText('处理决定：忽略，已保存').waitFor();
  failTarget = true; await card(5).getByRole('button', {name:/^确认此建议：/}).click(); await card(5).getByRole('button', {name:/^恢复已确认的决定/}).waitFor();
  await writeFile(fixture.root + '/reference.md', '来源已被外部修改');
- await page.reload(); await organize(); await status('来源已变化');
- await card(5).getByRole('button', {name:/^恢复已确认的决定/}).focus(); await page.keyboard.press('Enter'); await status('来源已变化');
- await page.waitForFunction(() => /来源已变化/.test(document.querySelector('#ai-review-feedback').textContent));
+ await page.reload(); await organize();
+ await card(5).locator('.candidate-error').filter({hasText:'reference.md'}).waitFor();
+ await card(5).getByRole('button', {name:/^恢复已确认的决定/}).focus(); await page.keyboard.press('Enter');
+ await card(5).locator('.candidate-error').filter({hasText:'reference.md'}).waitFor();
+ assert.equal(await page.locator('#ai-review-feedback').textContent(), '');
  await page.waitForFunction(() => document.activeElement.getAttribute('aria-label')?.startsWith('恢复已确认的决定'));
  await writeFile(fixture.root + '/reference.md', text);
  await card(5).getByRole('button', {name:/^恢复已确认的决定/}).focus(); await page.keyboard.press('Enter'); await card(5).getByText('处理决定：确认，已保存').waitFor();

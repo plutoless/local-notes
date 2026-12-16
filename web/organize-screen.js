@@ -1,14 +1,21 @@
 import {organizationView, candidateReviewView, readCandidateDraft, candidateDestinationMessage, actionControl} from './assets/react-host.js';
-import {drawer, requestTaskLeave, pageAvailability} from './presentation.js';
+import {drawer, requestTaskLeave, pageAvailability, feedback} from './presentation.js';
 import {native} from './bridge.js';
-import {CandidateRepository, Organization, CandidateReview, CandidateDestinationError} from './organization.js';
+import {CandidateRepository, Organization, CandidateReview, CandidateDestinationError, CandidateSourceError} from './organization.js';
 import {allRecords} from './initiatives.js';
 const $ = selector => document.querySelector(selector);
 const invalidSettings = '请修正服务地址或模型后再保存。';
+function candidateProblemMessage(error) {
+  if (error instanceof CandidateSourceError) return `来源已变化或无法核验。请打开「${error.path}」核对后再试。`;
+  if (error instanceof CandidateDestinationError) return candidateDestinationMessage(error.destination, error.ended, error.pending);
+  if (/conflict/i.test(error.message)) return '存在同步冲突，请打开「同步检查」核对后再试。';
+  if (/changed/i.test(error.message)) return '工作目录或内容已变化，请重新打开并核对。';
+}
+
 export class OrganizeScreen {
   constructor(openNote) {
     this.openNote = openNote; this.repository = new CandidateRepository(native); this.organization = new Organization(native, this.repository); this.offset = 0; this.review = new CandidateReview(native, this.repository); this.drafts = new Map(); this.selected = new Set();
-    this.session = 0; this.sendRequest = 0; this.selectionOffset = 0; this.inventoryRequest = 0; this.candidateContext = new Map(); this.recoveredDrafts = new Set(); this.draftRevisions = new Map();
+    this.session = 0; this.sendRequest = 0; this.selectionOffset = 0; this.inventoryRequest = 0; this.candidateErrors = new Map(); this.candidateContext = new Map(); this.recoveredDrafts = new Set(); this.draftRevisions = new Map();
     this.settingsDrawer = drawer({id: 'ai-settings-drawer', title: 'AI 服务设置', onDismiss: () => this.leaveSettings()});
     this.state = {search: '', directory: '*', directories: [], notes: [], inventory: '', inventoryLoading: true, retry: false,
       request: '', status: '', statusState: 'idle', service: '正在载入服务状态…', address: '', model: '', token: '', savedCredential: false, settingsError: '', settingsFields: {}};
@@ -67,7 +74,7 @@ export class OrganizeScreen {
         context.target = value;
         if (showEnded !== undefined) context.showEnded = showEnded;
         this.candidateContext.set(id, context);
-        if (this.candidateError?.id === id) this.candidateError = null;
+        this.candidateErrors.delete(id);
         if (this.drafts.has(id)) this.saveCandidateDraft(this.candidateRecords.find(r => r.entityId === id));
         this.renderCandidates();
       },
@@ -93,12 +100,20 @@ export class OrganizeScreen {
           throw error;
         } finally { this.reviewing = false; this.renderCandidates(); if (session === this.session) await this.candidates({owner}); }
       }, undefined, {candidateId: record.entityId}),
-      recover: owner => {
-        const id = owner.closest('[data-candidate]').dataset.candidate;
+      recover: (record, owner) => {
+        if (this.reviewing) return;
+        const session = this.session;
         return this.attempt(async () => {
-          if (this.reviewing) return;
-          this.reviewing = id; this.renderCandidates();
-          try { await this.review.recover(); } finally { this.reviewing = false; await this.candidates({owner}); }
+          this.reviewing = record.entityId; this.renderCandidates();
+          try {
+            const failures = await this.review.recover(record);
+            if (session !== this.session) return;
+            this.candidateErrors.delete(record.entityId);
+            this.showRecoveryErrors(failures);
+          } finally {
+            this.reviewing = false;
+            if (session === this.session) await this.candidates({owner});
+          }
         }, undefined, {reviewSection: true});
       }
     });
@@ -205,21 +220,20 @@ export class OrganizeScreen {
   resetSelection(fromShow = false) {
     if (!fromShow) this.showRequest = (this.showRequest || 0) + 1;
     this.session = (this.session || 0) + 1; this.previewing = false; this.canceling = null; this.inventoryRequest++; this.organization.invalidateRun(); this.selected.clear(); this.selectionOffset = 0;
-    this.state.search = ''; this.state.directory = '*'; this.state.notes = []; this.state.inventoryLoading = true; this.state.token = ''; this.selectionHasMore = false; this.selectionPrevious = false; this.drafts.clear(); this.draftRevisions.clear(); this.recoveredDrafts.clear(); this.candidateContext.clear(); this.offset = 0; this.candidateRecords = null; this.activeCandidate = null; this.candidateError = null; this.reviewSectionError = ''; this.candidateLoadFailed = false; this.renderCandidates(); this.invalidate();
+    this.state.search = ''; this.state.directory = '*'; this.state.notes = []; this.state.inventoryLoading = true; this.state.token = ''; this.selectionHasMore = false; this.selectionPrevious = false; this.drafts.clear(); this.draftRevisions.clear(); this.recoveredDrafts.clear(); this.candidateContext.clear(); this.offset = 0; this.candidateRecords = null; this.activeCandidate = null; this.candidateErrors.clear(); this.reviewSectionError = ''; this.candidateLoadFailed = false; this.renderCandidates(); this.invalidate();
   }
   async attempt(operation, owns, {candidateId, reviewSection} = {}) {
     const owner = document.activeElement, session = this.session;
     const current = owns || (() => session === this.session);
-    if (candidateId) this.candidateError = null;
-    if (reviewSection) { this.candidateError = null; this.reviewSectionError = ''; this.renderCandidates(); }
+    if (candidateId) this.candidateErrors.delete(candidateId);
+    if (reviewSection) { this.reviewSectionError = ''; this.renderCandidates(); }
     try { await operation(); } catch (error) {
       if (!current()) return;
       const diagnostic = error.message;
       let message = '操作未完成。请重试，已保存的建议和未保存的编辑仍保留。';
-      if (error instanceof CandidateDestinationError) {
-        candidateId = error.candidateId;
-        message = candidateDestinationMessage(error.destination, error.ended, error.pending);
-      } else if (/canceled|cancelled/i.test(diagnostic)) message = '已取消分析，已保存的建议仍保留。';
+      const cardMessage = candidateId && candidateProblemMessage(error);
+      if (cardMessage) message = cardMessage;
+      else if (/canceled|cancelled/i.test(diagnostic)) message = '已取消分析，已保存的建议仍保留。';
       else if (/configuration|HTTPS|endpoint|model/i.test(diagnostic)) message = '服务尚不可用，请检查 AI 服务地址、模型和凭证后重试。';
       else if (/offline|connection|network/i.test(diagnostic)) message = '连接失败。请检查网络和服务设置后重试，已保存的建议仍可核对。';
       else if (/timeout|rate limit|service failed/i.test(diagnostic)) message = '服务暂时未完成分析，请稍后重试。已保存的建议仍保留。';
@@ -231,11 +245,13 @@ export class OrganizeScreen {
       else if (/conflict|changed|workspace/i.test(diagnostic)) message = '工作目录或内容已变化，请重新打开并核对。';
       if (this.settingsDrawer.panel.open) this.state.settingsError = diagnostic === invalidSettings ? '' : message;
       if (candidateId) {
-        this.candidateError = {id: candidateId, message};
+        this.candidateErrors.set(candidateId, {message, diagnostic});
         this.renderCandidates();
       }
       if (reviewSection) {
-        this.reviewSectionError = message;
+        this.reviewSectionError = diagnostic;
+        this.candidateRecords = null;
+        this.candidateLoadFailed = true;
         this.renderCandidates();
       }
       this.status(message + (this.organization.covered && !candidateId && !reviewSection ? ` 已完成 ${this.organization.covered}/${this.organization.batches?.length || 0} 个片段。` : ''), 'failed', Boolean(candidateId || reviewSection));
@@ -250,17 +266,17 @@ export class OrganizeScreen {
     $('#organize-tools').hidden = false; $('#view-title').textContent = '整理'; $('#items').replaceChildren();
     this.candidateLoadFailed = false; this.reviewSectionError = ''; this.renderCandidates();
     await this.attempt(async () => {
-      const previousWorkspace = this.repository.workspaceId;
-      await this.repository.open(); if (!current()) return;
-      await this.review.open(); if (!current()) return;
-      if (previousWorkspace !== this.repository.workspaceId) { this.resetSelection(true); }
-      this.status('正在载入已保存的建议…');
       await this.attempt(async () => {
-        let recoveryError;
-        try { await this.review.recover(); } catch (error) { recoveryError = error; }
+        const previousWorkspace = this.repository.workspaceId;
+        await this.repository.open({readOnly: true}); if (!current()) return;
+        if (previousWorkspace !== this.repository.workspaceId) this.resetSelection(true);
+        await this.review.open(); if (!current()) return;
+        this.status('正在载入已保存的建议…');
+        const failures = await this.review.recover();
         if (!current()) return;
+        this.candidateErrors.clear();
+        this.showRecoveryErrors(failures);
         await this.candidates();
-        if (recoveryError) throw recoveryError;
       }, current, {reviewSection: true});
       if (!current()) return;
       try { await this.settings(); } catch { this.configured = false; this.state.service = '服务状态暂不可用。可继续选择来源或核对已保存的建议，设置时重试。'; }
@@ -312,18 +328,24 @@ export class OrganizeScreen {
       save: () => { this.saveCandidateDraft(record); this.activeCandidate = null; return true; },
       discard: () => { this.drafts.delete(record.entityId); this.clearCandidateDraft(record.entityId); this.activeCandidate = null; this.renderCandidates(); }};
   }
+  showRecoveryErrors(failures) {
+    for (const [id, error] of failures) {
+      const message = candidateProblemMessage(error) || '本地记录暂未恢复完整。请重新打开整理后重试。';
+      this.candidateErrors.set(id, {message, diagnostic: error.message});
+    }
+  }
   renderCandidates() {
     if (!this.candidateUI) return;
     const records = this.candidateRecords || [];
-    const error = this.candidateError;
-    const errorHasCard = records.some(record => record.entityId === error?.id);
-    const feedback = $('#ai-review-feedback'), message = this.reviewSectionError || (!errorHasCard && error?.message) || '';
-    if (feedback.textContent !== message) feedback.textContent = message;
-    this.candidateUI.render({cards: records.map(record => ({record,
+    if (this.visibleReviewError !== this.reviewSectionError) {
+      this.visibleReviewError = this.reviewSectionError;
+      feedback($('#ai-review-feedback'), this.reviewSectionError ? '暂无法读取工作目录中的建议。请重新打开整理后重试。' : '', this.reviewSectionError);
+    }
+    this.candidateUI.render({cards: records.map(record => ({record, error: this.candidateErrors.get(record.entityId),
       description: this.drafts.get(record.entityId) ?? record.review?.suggestion ?? record.description,
       dirty: this.drafts.has(record.entityId), recovered: this.recoveredDrafts.has(record.entityId), stale: this.drafts.has(record.entityId) && this.draftRevisions.get(record.entityId) !== record.revision, target: this.candidateContext.get(record.entityId)?.target || '', showEnded: Boolean(this.candidateContext.get(record.entityId)?.showEnded), disclosures: this.candidateContext.get(record.entityId)?.disclosures || {}})),
       destinations: this.destinations || [], busy: Boolean(this.reviewing),
-      pendingId: this.reviewing || undefined, error,
+      pendingId: this.reviewing || undefined,
       availability: this.candidateLoadFailed ? 'failed' : this.candidateRecords ? undefined : 'loading'});
   }
   pageCandidates(delta) {

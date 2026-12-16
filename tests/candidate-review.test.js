@@ -151,7 +151,7 @@ test('a queued first Action write rechecks a newly durable Ended Initiative', as
   assert.equal(pending.review.state, 'pending');
   assert.equal(pending.review.suggestion, 'Edited intent');
   assert.equal(pending.review.target.initiativeId, initiative.entityId);
-  await assert.rejects(review.recover(), /Changed during review/);
+  assert.match((await review.recover()).get(candidate.entityId).message, /Changed during review/);
   await review.open();
   assert.equal((await allRecords(review.targets.initiative))[0].status, 'ended');
   assert.deepEqual(await review.targets.action.history(pending.review.target.entityId), []);
@@ -178,7 +178,7 @@ test('an existing attached Action can finish its receipt after the Initiative en
       path: `revisions/${written.entityId}/${competing.revision}.json`, text: JSON.stringify(competing)});
     }
     await s.f.removeIndex(); await s.candidates.open(); await s.review.open();
-    if (conflicted) await assert.rejects(s.review.recover(), /target synchronization conflict/);
+    if (conflicted) assert.match((await s.review.recover()).get(candidate.entityId).message, /target synchronization conflict/);
     else { await s.review.recover(); await s.review.recover(); }
     const [receipt] = await allRecords(s.candidates);
     assert.equal(receipt.review.target.revision, written.revision);
@@ -206,7 +206,7 @@ test('a different Action stored under the approved revision identity cannot rece
   await s.adapter('actionWrite', {workspaceId: different.workspaceId,
    path: `revisions/${different.entityId}/${different.revision}.json`, text: JSON.stringify(different)});
   await s.review.open();
-  await assert.rejects(s.review.recover(), /Target revision.*conflict/);
+  assert.match((await s.review.recover()).get(candidate.entityId).message, /Target revision.*conflict/);
   assert.equal((await allRecords(s.candidates))[0].review.state, 'pending');
   assert.equal((await allRecords(s.review.targets.action))[0].description, 'Different decision');
  } finally { await s.f.close(); }
@@ -250,4 +250,36 @@ test('ending an Initiative while its first reviewed Action write is in flight ca
   assert.equal((await allRecords(initiatives))[0].status, 'active');
   assert.equal((await allRecords(actions))[0].initiativeId, initiative.entityId);
  } finally { await s.f.close(); }
+});
+
+test('an isolated Candidate repair failure leaves the next decision recoverable', async t => {
+ for (const failure of ['current file', 'index row']) {
+  for (const mode of ['manual', 'automatic']) await t.test(mode + ', ' + failure, async () => {
+   const s = await setup();
+   try {
+    const pending = [];
+    for (const description of ['A', 'B']) {
+     const suggested = await s.candidate('action');
+     s.f.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/') && JSON.parse(args.text).entityType === 'action');
+     await assert.rejects(s.review.decide(suggested, 'confirm', {description}), /Not saved/);
+     pending.push((await s.candidates.query({entityId: suggested.entityId})).actions[0]);
+    }
+    const [a, b] = pending;
+    // A has a durable receipt, but its current Candidate file still shows the pending revision.
+    const done = s.candidates.prepare({...a, review: {...a.review, state: 'done'}}, a);
+    await s.review.targets.action.save({}, null, a.review.target);
+    await s.adapter('actionWrite', {workspaceId: a.workspaceId, path: `revisions/${a.entityId}/${done.revision}.json`, text: JSON.stringify(done)});
+    if (failure === 'current file') {
+     s.f.fail((cmd, args) => cmd === 'actionWrite' && args.path === `candidates/${a.entityId}.json`, 100);
+    } else {
+     s.f.fail((cmd, args) => cmd === 'actionIndex' && args.record?.entityId === a.entityId, 100);
+    }
+    const failures = await s.review.recover(mode === 'manual' ? b : undefined);
+    assert.deepEqual([...failures.keys()], mode === 'manual' ? [] : [a.entityId]);
+    assert.equal((await s.candidates.query({entityId:b.entityId})).actions[0].review.state, 'done');
+    assert.deepEqual(await s.review.targets.action.history(b.review.target.entityId), [b.review.target]);
+    assert.deepEqual(await s.review.targets.action.history(a.review.target.entityId), [a.review.target]);
+   } finally { await s.f.close(); }
+  });
+ }
 });
