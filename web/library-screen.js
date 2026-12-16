@@ -31,11 +31,17 @@ export class LibraryScreen {
     this.topicFields = noteFieldsView(form);
     this.topicFields.show([{id:'topic-name',label:'主题名称',required:true,describedBy:'topic-error topic-status'}]);
     const input = form.querySelector('#topic-name');
+    const rememberDraft = () => {
+      try {
+        localStorage.setItem(this.topicDraftKey, JSON.stringify({
+          name: input.value, previous: this.editingTopic, retry: this.topicRetry, attempt: this.topicAttempt
+        }));
+      } catch { status.textContent = '草稿暂时无法在关闭后恢复，请保持窗口打开并保存。'; }
+    };
     this.topicFields.onInput(() => {
       error.replaceChildren();
       status.textContent = input.value === (this.editingTopic?.description || '') ? '' : '主题名称尚未保存。';
-      try { localStorage.setItem(this.topicDraftKey, JSON.stringify({name: input.value, previous: this.editingTopic})); }
-      catch { status.textContent = '草稿暂时无法在关闭后恢复，请保持窗口打开并保存。'; }
+      rememberDraft();
     });
     form.onsubmit = event => { event.preventDefault(); this.saveTopicTask(); };
     this.saveTopicTask = () => {
@@ -46,13 +52,15 @@ export class LibraryScreen {
       this.topicSaving = true; submit.disabled = true; this.topicFields.set('topic-name',{disabled:true});
       status.textContent = '正在保存…'; error.replaceChildren();
       try {
-        await this.library.saveTopic(input.value, this.editingTopic, this.topicRetry, this.topicNote);
+        await this.library.saveTopic(input.value, this.editingTopic, this.topicRetry, this.topicNote, {
+          attempt: this.topicAttempt,
+          remember: record => { this.topicAttempt = record; rememberDraft(); }
+        });
         const restored = await this.closeTopic(true); if (restored) this.notice('主题已保存到本地。', true); return true;
       } catch (failure) {
         if (failure.revisionSaved) {
           this.topicRetry = failure.record;
-          try { localStorage.setItem(this.topicDraftKey, JSON.stringify({name: input.value, previous: this.editingTopic, retry: this.topicRetry})); }
-          catch { /* The open drawer still retains the recoverable revision. */ }
+          rememberDraft();
         }
         if (this.topicRetry) {
           status.textContent = '主题版本已保存，恢复尚未完成。名称暂时锁定，请重试恢复。';
@@ -66,7 +74,7 @@ export class LibraryScreen {
     };
     this.topicInput = input; this.topicSubmit = submit; this.topicStatus = status; this.topicError = error;
   }
-  get topicDirty() { return this.topicDrawer.panel.open && (Boolean(this.topicRetry) || this.topicInput.value !== (this.editingTopic?.description || '')); }
+  get topicDirty() { return this.topicDrawer.panel.open && (Boolean(this.topicRetry || this.topicAttempt) || this.topicInput.value !== (this.editingTopic?.description || '')); }
   editTopic(topic, note = null, origin = document.activeElement) {
     if (this.topicDrawer.panel.open) { this.leaveTopic(); return; }
     this.topicBrowseScroll = $('.collection').scrollTop;
@@ -75,11 +83,12 @@ export class LibraryScreen {
     let draft;
     try { draft = JSON.parse(localStorage.getItem(this.topicDraftKey)); } catch { /* Invalid private drafts do not replace saved records. */ }
     this.topicFields.set('topic-name',{value:draft?.name ?? topic?.description ?? ''});
+    this.topicAttempt = draft?.attempt || null;
     this.topicRetry = draft?.retry || null; this.topicFields.set('topic-name',{disabled:Boolean(this.topicRetry)});
     // Keep the original revision as the save base so recovered edits cannot overwrite a newer revision.
     if (draft?.previous) this.editingTopic = draft.previous;
     this.topicDrawer.setTitle(topic ? '重命名主题' : '新建主题');
-    this.topicSubmit.textContent = this.topicRetry ? '重试恢复' : topic ? '保存' : '创建';
+    this.topicSubmit.textContent = this.topicRetry ? '重试恢复' : this.topicAttempt ? '重试保存' : topic ? '保存' : '创建';
     this.topicStatus.textContent = this.topicRetry ? '主题版本已保存，恢复尚未完成。名称暂时锁定，请重试恢复。' : draft ? '已恢复未保存的主题名称，请核对后保存。' : '';
     this.topicError.replaceChildren(); this.topicFields.set('topic-name',{invalid:false});
     this.topicDrawer.open(this.topicRetry ? this.topicSubmit : this.topicInput, origin);

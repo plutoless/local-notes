@@ -2,13 +2,15 @@ import {readFile, writeFile, readdir, stat, mkdir, rename} from 'node:fs/promise
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
+import {closeNoteInfo, showReaderDetails} from './form-journeys.js';
 import {storageFixture} from './action-adapter.js';
 const evidence = 'docs/validation/issue46';
 const fixture = await storageFixture();
 let activeFixture = fixture, alternateFixture;
 let delayTopic = false, releaseTopic;
+let rejectReceipt = false, interrupted;
 const browser = await chromium.launch({headless: true, ...(process.env.CHROME_PATH ? {executablePath: process.env.CHROME_PATH} : {})});
-await mkdir('build', {recursive: true});
+await mkdir(evidence, {recursive: true});
 try {
   const page = await browser.newPage({viewport: {width: 1180, height: 800}});
   const errors = []; page.on('pageerror', error => errors.push(error.message));
@@ -18,6 +20,11 @@ try {
       if (request.cmd === 'actionWrite' && delayTopic) { delayTopic = false; await new Promise(resolve=>{releaseTopic=resolve;}); }
       if (request.cmd === 'workspace' || request.cmd === 'metadata' || (request.cmd.startsWith('action') || request.cmd.startsWith('reference'))) {
         const result = await activeFixture.adapter(request.cmd, request);
+        if (rejectReceipt && request.cmd === 'actionWrite' && request.path.startsWith('revisions/')) {
+          rejectReceipt = false;
+          interrupted = JSON.parse(request.text);
+          throw Error('Acknowledgement lost');
+        }
         return result;
       }
       if (request.cmd === 'choose') { activeFixture = alternateFixture || fixture; return {}; }
@@ -40,10 +47,12 @@ try {
     } catch (error) { return {error: error.message}; }
   });
   await page.addInitScript(() => { window.NotesNative = {request: async message => { const request = JSON.parse(message); window.nativeReply(request.id, await window.bridge(request)); }}; });
+  const assets = process.env.LIBRARY_ASSETS_DIR || 'build/web';
+  const manifest = JSON.parse(await readFile(join(assets, 'asset-manifest.json'), 'utf8'));
   await page.route('https://notes.test/**', async route => {
     const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';
-    if (!['assets/react-host.js', 'assets/react-host.css', 'index.html', 'style.css', 'app.js', 'global-search.js', 'search-screen.js', 'presentation-labels.js', 'directory-label.js', 'presentation.js', 'task-drafts.js', 'core.js', 'bridge.js', 'actions.js', 'action-screen.js', 'initiatives.js', 'initiative-screen.js', 'library.js', 'library-screen.js', 'focus-screen.js', 'reading-history.js', 'revision-graph.js', 'sync-screen.js', 'organization.js', 'organize-screen.js'].includes(name)) return route.abort();
-    await route.fulfill({body: await readFile(process.env.LIBRARY_ASSETS_DIR ? join(process.env.LIBRARY_ASSETS_DIR, name) : new URL('../build/web/' + name, import.meta.url)), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
+    if (!Object.hasOwn(manifest, name)) return route.abort();
+    await route.fulfill({body: await readFile(join(assets, name)), contentType: manifest[name]});
   });
   await page.goto('https://notes.test/');
   await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
@@ -114,13 +123,13 @@ try {
     releaseTopic(); await page.waitForFunction(()=>!document.querySelector('#topic-drawer').open);
     await page.waitForFunction(()=>document.querySelectorAll('#library-topic option').length===4);
     assert.equal(await page.locator('#library-topic option').count(),4);
-    await page.locator('#search').fill('Synthetic');
+    await page.locator('#search').fill('missing search term');
     await page.getByText('没有找到匹配的笔记。请换个关键词或清除搜索。',{exact:true}).waitFor();
     const context=await page.locator('#items').innerText();
     await open();await page.locator('#topic-name').fill('导航保护');
     await page.locator('#choose').evaluate(n=>n.click());
     await page.getByRole('button',{name:'继续编辑',exact:true}).click();
-    assert.equal(await page.locator('#search').inputValue(),'Synthetic');
+    assert.equal(await page.locator('#search').inputValue(),'missing search term');
     await page.locator('#topic-cancel').click();await page.getByRole('button',{name:'放弃更改并离开',exact:true}).click();
     assert.equal(await page.locator('#items').innerText(),context);
     await page.locator('#search').fill('');
@@ -154,9 +163,104 @@ try {
     await page.locator('#choose').evaluate(n=>n.click());
     await page.waitForFunction(()=>document.querySelector('#library-topic').options.length===2);
     await open(); assert.equal(await page.locator('#topic-name').inputValue(),''); await page.locator('#topic-cancel').click();
-
+    await verifyInterruptedCreation(page, alternateFixture, fixture);
 
   }
   assert.deepEqual(errors,[]);
   console.log('PASS topic drawer layout, invalid input, dirty guards, focus, failed write/retry, real persistence, rename/reopen, clean cancel, recovery and unchanged Markdown');
 } finally { await browser.close(); await fixture.close(); if(alternateFixture)await alternateFixture.close(); }
+
+async function verifyInterruptedCreation(page, workspace, otherWorkspace) {
+  const name = page.locator('#topic-name');
+  const submit = page.locator('#topic-drawer button[type=submit]');
+  const filter = page.locator('#library-topic');
+  const indexedTopics = async () => {
+    const {workspaceId} = await workspace.adapter('workspace');
+    return (await workspace.adapter('actionQuery', {workspaceId, entityType: 'topic'})).actions;
+  };
+  async function openLibrary() {
+    await page.reload();
+    await page.locator('.home-tools').waitFor();
+    await page.locator('[data-view=notes]').click();
+    await page.locator('#items [data-path]').first().waitFor();
+    await page.waitForFunction(() => !document.querySelector('#library-progress').textContent);
+  }
+  async function classify(path, topic) {
+    await page.locator(`#items [data-path="${path}"]`).click();
+    await showReaderDetails(page);
+    await page.locator('#note-info-open').click();
+    await page.getByRole('checkbox', {name: topic, exact: true}).check();
+    await closeNoteInfo(page);
+    await page.locator('#back').click();
+  }
+
+  await writeFile(join(workspace.root, 'other.md'), '# Previously classified note');
+  await openLibrary();
+  await page.locator('#library-create-topic').click();
+  await name.fill('Initial name');
+  workspace.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/'));
+  await submit.click();
+  await page.getByRole('button', {name: '重试保存'}).waitFor();
+  assert.equal(await name.inputValue(), 'Initial name');
+  assert.equal(await name.isEditable(), true);
+  assert.deepEqual(await indexedTopics(), []);
+  const allRevisions = () => readdir(join(workspace.root, 'LocalNotesData', 'revisions'), {recursive: true});
+  assert.equal((await allRevisions()).filter(path => path.endsWith('.json')).length, 0);
+
+  // Restart in another Workspace while the original drawer has a pending attempt.
+  activeFixture = otherWorkspace;
+  await openLibrary();
+  await page.locator('#library-create-topic').click();
+  assert.equal(await name.inputValue(), '');
+  assert.equal(await filter.getByRole('option', {name: 'Initial name', exact: true}).count(), 0);
+  activeFixture = workspace;
+  await openLibrary();
+  await page.locator('#library-create-topic').click();
+  assert.equal(await name.inputValue(), 'Initial name');
+  await name.fill('Existing Topic');
+  await submit.click();
+  await page.locator('#topic-drawer').waitFor({state: 'hidden'});
+  await classify('other.md', 'Existing Topic');
+  const [existing] = await indexedTopics();
+  assert.deepEqual(existing.sources.map(source => source.path), ['other.md']);
+
+  await page.locator('#library-create-topic').click();
+  await name.fill('Recovered Topic');
+  rejectReceipt = true;
+  await submit.click();
+  await page.getByRole('button', {name: '重试保存'}).waitFor();
+  const {entityId, revision} = interrupted;
+  const data = join(workspace.root, 'LocalNotesData');
+  const first = join(data, 'revisions', entityId, revision + '.json');
+  assert.deepEqual(JSON.parse(await readFile(first, 'utf8')), interrupted);
+  assert.deepEqual(await indexedTopics(), [existing]);
+  await submit.click();
+  await page.locator('#topic-drawer').waitFor({state: 'hidden'});
+  await openLibrary();
+  const option = filter.getByRole('option', {name: 'Recovered Topic', exact: true});
+  assert.equal(await option.count(), 1);
+  assert.equal(await option.getAttribute('value'), entityId);
+  assert.deepEqual((await readdir(join(data, 'topics'))).sort(), [existing.entityId, entityId].sort().map(id => id + '.json'));
+  assert.deepEqual(await readdir(join(data, 'revisions', entityId)), [revision + '.json']);
+  assert.deepEqual(JSON.parse(await readFile(join(data, 'topics', entityId + '.json'), 'utf8')), interrupted);
+
+  await page.locator('#library-create-topic').click();
+  await name.fill('  Recovered Topic  ');
+  await submit.click();
+  await page.getByRole('alert').filter({hasText: '同名主题'}).waitFor();
+  await page.locator('#topic-cancel').click();
+  await page.getByRole('button', {name: '放弃更改并离开'}).click();
+  await classify('reference.md', 'Recovered Topic');
+  await openLibrary();
+  for (const [id, path] of [[entityId, 'reference.md'], [existing.entityId, 'other.md']]) {
+    await filter.selectOption(id);
+    await page.locator(`#items [data-path="${path}"]`).waitFor();
+    assert.deepEqual(await page.locator('#items [data-path]').evaluateAll(rows => rows.map(row => row.dataset.path)), [path]);
+  }
+  const records = await indexedTopics();
+  assert.equal(records.length, 2);
+  assert.deepEqual(records.find(record => record.entityId === existing.entityId), existing);
+  assert.deepEqual(records.find(record => record.entityId === entityId).sources.map(source => source.path), ['reference.md']);
+  console.log('PASS Topic creation retry', {workspace: interrupted.workspaceId, entityId, revision, options: 1,
+    recoveredNote: 'reference.md', existingId: existing.entityId, existingNote: 'other.md'});
+}

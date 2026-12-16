@@ -208,12 +208,15 @@ export class Library {
     if ((await this.adapter('referenceTags', {workspaceId: workspace, path: note.path, topics})).changed) this.revision++;
   }
   query(options = {}) { return this.request('referenceQuery', options); }
-  async saveTopic(name, previous = null, retry = null, note = null) {
+  async saveTopic(name, previous = null, retry = null, note = null, creation = null) {
     if (!name?.trim()) throw Error('请填写主题名称');
-    if (!retry && (await allRecords(this.topics)).some(topic => topic.entityId !== previous?.entityId && topic.description.trim() === name.trim())) throw Error('已存在同名主题，请选择已有主题。');
+    const owner = previous?.entityId ?? creation?.attempt?.entityId;
+    if (!retry && (await allRecords(this.topics)).some(topic => topic.entityId !== owner && topic.description.trim() === name.trim())) throw Error('已存在同名主题，请选择已有主题。');
     const fields = {...previous, description: name.trim()};
     if (!previous && note) fields.sources = [{path: note.path, quote: '', fingerprint: note.fingerprint}];
-    const saved = await this.topics.save(fields, previous, retry);
+    const saved = creation && !previous && (!retry || creation.attempt)
+      ? await this.topics.saveCreation(fields, creation.attempt, creation.remember)
+      : await this.topics.save(fields, previous, retry);
     try {
       this.records = await allRecords(this.topics);
       if (note && (await this.request('referenceTags', {path: note.path, topics: this.records.filter(t => t.sources.some(s => s.path === note.path)).map(t => t.entityId).join(',')})).changed) this.revision++;

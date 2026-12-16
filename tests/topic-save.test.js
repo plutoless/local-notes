@@ -48,3 +48,30 @@ test('contextual topic index failure retries the same linked immutable revision'
     assert.equal(recovered.sources.length, 1);
   } finally { await fixture.close(); }
 });
+
+test('retry after an error acknowledging the first Topic revision recovers its durable identity', async () => {
+  const fixture = await storageFixture();
+  try {
+    let committed, attempt;
+    const library = new Library(async (cmd, args) => {
+      const result = await fixture.adapter(cmd, args);
+      if (!committed && cmd === 'actionWrite' && args.path.startsWith('revisions/')) {
+        committed = JSON.parse(args.text);
+        throw Error('Acknowledgement lost');
+      }
+      return result;
+    });
+    await library.open();
+    const save = () => library.saveTopic('Retry Topic', null, null, null, {
+      attempt, remember: record => { attempt = record; }
+    });
+    await assert.rejects(save(), /Acknowledgement lost/);
+    assert.deepEqual(await library.topics.history(committed.entityId), [committed]);
+    assert.deepEqual((await library.topics.query()).actions, []);
+    await save();
+    const reopened = new Library(fixture.adapter);
+    await reopened.open();
+    assert.deepEqual(reopened.records.map(record => record.entityId), [committed.entityId]);
+    assert.deepEqual(await reopened.topics.history(committed.entityId), [committed]);
+  } finally { await fixture.close(); }
+});
