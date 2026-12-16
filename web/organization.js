@@ -131,6 +131,10 @@ function sameRevisionContent(left, right) {
 
 const attachedUnfinishedAction = target => target?.entityType === 'action' && target.initiativeId && unfinished(target);
 
+export class CandidateSourceError extends Error {
+  constructor(message, path) { super(message); this.path = path; }
+}
+
 export class CandidateDestinationError extends Error {
   constructor(candidate, name, ended) {
     super(`Initiative "${name}" is ${ended ? 'ended' : 'unavailable'}`);
@@ -152,9 +156,9 @@ export class CandidateReview {
     for (const source of candidate.sources) {
       let text;
       try { ({text} = await this.adapter('read', {workspaceId: candidate.workspaceId, path: source.path})); }
-      catch { throw Error('Source unavailable; review and analyze again'); }
+      catch { throw new CandidateSourceError('Source unavailable; review and analyze again', source.path); }
       const fragment = text.slice(source.start, source.end);
-      if (fingerprint(fragment) !== source.fingerprint || !fragment.includes(source.quote)) throw Error('Source changed or evidence missing; review and analyze again');
+      if (fingerprint(fragment) !== source.fingerprint || !fragment.includes(source.quote)) throw new CandidateSourceError('Source changed or evidence missing; review and analyze again', source.path);
       sources.push({...source, fingerprint: fingerprint(text), role: 'reference'});
     }
     return sources;
@@ -251,12 +255,42 @@ export class CandidateReview {
     await repo.recover();
     if (repo.conflicts.has(target.entityId)) throw Error('Resolve target synchronization conflict first');
   }
-  recover() {
+  recover(selected) {
+    const workspace = selected?.workspaceId ?? this.candidates.workspaceId;
+    const generation = this.candidates.workspaceGeneration;
+    const checkWorkspace = () => {
+      if (this.candidates.workspaceId !== workspace || this.candidates.workspaceGeneration !== generation)
+        throw Error('Workspace changed; reopen the candidate');
+    };
     return this.serialize(async () => {
-      await this.candidates.recover();
-      for (const candidate of await allRecords(this.candidates)) {
-        if (candidate.review?.state === 'pending' && !candidate.syncState) await this.finish(candidate);
+      checkWorkspace();
+      let records;
+      if (selected) records = [selected];
+      else {
+        await this.candidates.recover();
+        records = await allRecords(this.candidates);
       }
+      const failures = new Map();
+      for (const record of records) {
+        if (record.review?.state !== 'pending' || record.syncState) continue;
+        checkWorkspace();
+        const {current} = await this.candidates.recover({entityId: record.entityId});
+        checkWorkspace();
+        try {
+          if (current?.syncState) throw Error('Resolve candidate synchronization conflict first');
+          if (!current || current.deleted || current.review?.state !== 'pending') continue;
+          if (current.revision !== record.revision) throw Error('Candidate changed; review again');
+          await this.finish(current);
+        } catch (error) {
+          checkWorkspace();
+          // A source or target can fail individually. Losing the Workspace blocks every card.
+          const active = await this.adapter('workspace');
+          if (active.workspaceId !== workspace) throw Error('Workspace changed; reopen the candidate');
+          failures.set(record.entityId, error);
+        }
+      }
+      checkWorkspace();
+      return failures;
     });
   }
 }

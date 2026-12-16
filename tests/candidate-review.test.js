@@ -151,7 +151,7 @@ test('a queued first Action write rechecks a newly durable Ended Initiative', as
   assert.equal(pending.review.state, 'pending');
   assert.equal(pending.review.suggestion, 'Edited intent');
   assert.equal(pending.review.target.initiativeId, initiative.entityId);
-  await assert.rejects(review.recover(), /Changed during review/);
+  assert.match((await review.recover()).get(candidate.entityId).message, /Changed during review/);
   await review.open();
   assert.equal((await allRecords(review.targets.initiative))[0].status, 'ended');
   assert.deepEqual(await review.targets.action.history(pending.review.target.entityId), []);
@@ -178,7 +178,7 @@ test('an existing attached Action can finish its receipt after the Initiative en
       path: `revisions/${written.entityId}/${competing.revision}.json`, text: JSON.stringify(competing)});
     }
     await s.f.removeIndex(); await s.candidates.open(); await s.review.open();
-    if (conflicted) await assert.rejects(s.review.recover(), /target synchronization conflict/);
+    if (conflicted) assert.match((await s.review.recover()).get(candidate.entityId).message, /target synchronization conflict/);
     else { await s.review.recover(); await s.review.recover(); }
     const [receipt] = await allRecords(s.candidates);
     assert.equal(receipt.review.target.revision, written.revision);
@@ -206,7 +206,7 @@ test('a different Action stored under the approved revision identity cannot rece
   await s.adapter('actionWrite', {workspaceId: different.workspaceId,
    path: `revisions/${different.entityId}/${different.revision}.json`, text: JSON.stringify(different)});
   await s.review.open();
-  await assert.rejects(s.review.recover(), /Target revision.*conflict/);
+  assert.match((await s.review.recover()).get(candidate.entityId).message, /Target revision.*conflict/);
   assert.equal((await allRecords(s.candidates))[0].review.state, 'pending');
   assert.equal((await allRecords(s.review.targets.action))[0].description, 'Different decision');
  } finally { await s.f.close(); }
