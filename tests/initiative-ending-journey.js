@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import {rename} from 'node:fs/promises';
-import {join} from 'node:path';
+import {rename, writeFile} from 'node:fs/promises';
+import {basename, join} from 'node:path';
 import {ActionRepository} from '../web/actions.js';
 import {InitiativeRepository} from '../web/initiatives.js';
 
@@ -155,6 +155,43 @@ export async function endingJourney(page, fixture) {
       assert.equal((await current(actions, missing.task)).initiativeId, null);
     }
     console.log('PASS missing history, surviving ancestor and unresolved move across refresh and reload');
+
+    const conflict = await start('Unresolved copy');
+    const conflictPath = join(fixture.root, 'LocalNotesData', 'actions', conflict.task.entityId + '.json');
+    await writeFile(conflictPath, JSON.stringify({...conflict.task, description: 'Contradictory copy'}));
+    await save();
+    assert.equal(await choice(conflict.task).isDisabled(), true);
+    assert.equal(await choice(conflict.sibling).inputValue(), 'completed');
+    await writeFile(conflictPath, JSON.stringify(conflict.task));
+    await save();
+    assert.equal((await current(initiatives, conflict.initiative)).status, 'active');
+    assert.equal(await choice(conflict.task).isEnabled(), true);
+    assert.equal(await choice(conflict.task).inputValue(), '');
+    await choice(conflict.task).selectOption('independent');
+    await save();
+    await panel.waitFor({state: 'hidden'});
+    assert.equal((await current(initiatives, conflict.initiative)).status, 'ended');
+
+    const receipt = await start('Missing committed history');
+    failNextInitiativeWrite(receipt.initiative);
+    await save();
+    const handledTask = await current(actions, receipt.task);
+    const files = [join(fixture.root, 'LocalNotesData', 'actions', handledTask.entityId + '.json'),
+      join(fixture.root, 'LocalNotesData', 'revisions', handledTask.entityId)];
+    for (const file of files) await rename(file, join(fixture.root, basename(file) + '.unavailable'));
+    await save();
+    assert.equal((await current(initiatives, receipt.initiative)).status, 'active');
+    await restore();
+    assert.match(await panel.locator('#initiative-ending-help').innerText(), /无法核实/);
+    await save();
+    assert.equal((await current(initiatives, receipt.initiative)).status, 'active');
+    for (const file of files) await rename(join(fixture.root, basename(file) + '.unavailable'), file);
+    await save();
+    await panel.waitFor({state: 'hidden'});
+    assert.equal((await current(initiatives, receipt.initiative)).status, 'ended');
+    assert.deepEqual(await current(actions, receipt.task), handledTask);
+    assert.equal((await actions.history(receipt.task.entityId)).length, 2);
+    console.log('PASS conflict placeholders and missing committed history require resolution');
 
     const legacy = await start('Legacy draft');
     await page.evaluate(({entityId, workspaceId}) => {
