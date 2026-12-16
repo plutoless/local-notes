@@ -8,11 +8,24 @@ test('source groups preserve quotes, duplicate paths, identity and supplied orde
   assert.deepEqual(initiativeSources([],'reference'), []);
 });
 test('ending projects each unfinished member and only eligible destinations without changing decisions', () => {
-  const actions = ['todo','in-progress','waiting','later','completed','canceled'].map((status,index)=>({entityId:String(index),initiativeId:'here',status}));
+  const actions = ['todo','in-progress','waiting','later','completed','canceled'].map((status,index)=>({entityId:String(index),initiativeId:'here',status,revision:'v1'}));
   actions.push({entityId:'independent',initiativeId:null,status:'todo'}, {entityId:'elsewhere',initiativeId:'other',status:'todo'});
-  const decisions = Object.freeze({'0':'completed','2':'move:later','stale':'canceled'});
+  const decisions = Object.freeze({'0':{kind:'completed',revision:'v1'},'2':{kind:'move',target:'later',revision:'v1'},'stale':'canceled'});
   const model = initiativeEnding(actions,[{entityId:'here',status:'active'}, {entityId:'later',status:'later'}, {entityId:'active',status:'active'}, {entityId:'ended',status:'ended'}],'here',decisions);
   assert.deepEqual(model.choices.map(({action,value})=>[action.entityId,value]), [['0','completed'],['1',''],['2','move:later'],['3','']]);
   assert.deepEqual(model.targets.map(item=>item.entityId),['later','active']);
   assert.equal(model.choices[0].action,actions[0]);
+});
+test('restoring an ending draft keeps only choices for the reviewed revision', () => {
+  const actions = ['edited','legacy','unknown','unchanged','new','pending'].map(entityId =>
+    ({entityId, initiativeId: 'orders', status: 'in-progress', revision: 'current'}));
+  const decisions = {
+    edited: {kind: 'canceled', revision: 'previous'},
+    legacy: 'completed',
+    unknown: {kind: 'independent'},
+    pending: {revision: 'current'},
+    unchanged: {kind: 'move', target: 'next', revision: 'current'}
+  };
+  const {choices} = initiativeEnding(actions, [{entityId: 'next', status: 'active'}], 'orders', decisions);
+  assert.deepEqual(choices.map(row => row.value), ['', '', '', 'move:next', '', '']);
 });

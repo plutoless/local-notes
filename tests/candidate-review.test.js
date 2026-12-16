@@ -173,7 +173,7 @@ test('an existing attached Action can finish its receipt after the Initiative en
     s.f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'done');
     await assert.rejects(s.review.decide(candidate, 'attach', {targetId: initiative.entityId}), /Not saved/);
     const [written] = await allRecords(actions);
-    await endInitiative(initiatives, actions, initiative, {[written.entityId]: {kind: 'completed'}});
+    await endInitiative(initiatives, actions, initiative, {[written.entityId]: {kind: 'completed', revision: written.revision}});
     if (conflicted) {
      const competing = actions.prepare({...written, description: 'Peer edit'}, written);
      await s.adapter('actionWrite', {workspaceId: candidate.workspaceId,

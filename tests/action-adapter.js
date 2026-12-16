@@ -14,6 +14,15 @@ export async function storageFixture() {
   const root = join(directory, 'Sync'), privateRoot = join(directory, 'Private');
   await mkdir(root); await mkdir(privateRoot);
   await writeFile(join(root, 'reference.md'), await readFile('tests/fixtures/reference.md'));
+  const connect = () => storageConnection(root, privateRoot);
+  const connection = connect();
+  return {root, privateRoot, ...connection, connect,
+    async removeIndex() { for (const name of await readdir(join(privateRoot, 'Workspaces'))) await rm(join(privateRoot, 'Workspaces', name), {recursive: true}); },
+    async close() { await connection.close(); await rm(directory, {recursive: true}); }
+  };
+}
+
+function storageConnection(root, privateRoot) {
   const child = spawn(harnessPath, [root, privateRoot]);
   const pending = []; const calls = []; const failures = [];
   createInterface({input: child.stdout}).on('line', line => {
@@ -27,9 +36,8 @@ export async function storageFixture() {
     if (failure) { failure.remaining--; if (!failure.remaining) failures.splice(failures.indexOf(failure), 1); throw Error('Injected storage failure'); }
     return new Promise((resolve, reject) => { pending.push({resolve, reject}); child.stdin.write(JSON.stringify({cmd, ...args}) + '\n'); });
   };
-  return {root, privateRoot, adapter, calls,
+  return {adapter, calls,
     fail(matches, remaining = 1) { failures.push({matches, remaining}); },
-    async removeIndex() { for (const name of await readdir(join(privateRoot, 'Workspaces'))) await rm(join(privateRoot, 'Workspaces', name), {recursive: true}); },
-    async close() { child.stdin.end(); await new Promise(resolve => child.once('exit', resolve)); await rm(directory, {recursive: true}); }
+    async close() { child.stdin.end(); await new Promise(resolve => child.once('exit', resolve)); }
   };
 }

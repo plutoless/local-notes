@@ -8,6 +8,9 @@ function canonicalRecordJSON(record) {
   return JSON.stringify(record, (_, value) => value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
 }
+class RecordChangedError extends Error {
+  constructor() { super('Action changed; reopen it before editing'); }
+}
 export const ACTION_STATES = ['todo', 'in-progress', 'waiting', 'completed', 'canceled'];
 export const newUUID = () => {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -67,6 +70,7 @@ export class ActionRepository {
       this.fileStamps = undefined;
       this.parsedFiles = new Map();
       this.heads = new Map();
+      this.recoveredHistory = new Map();
       this.conflicts = new Map();
       this.needsRefresh = false;
       this.resolving = null;
@@ -96,7 +100,7 @@ export class ActionRepository {
       return result;
     });
   }
-  async recover({readOnly = false, repairEntityId, onRepairError, creationAttempt, entityId = repairEntityId ?? creationAttempt?.entityId, timeoutMs = creationAttempt && storageReceiptTimeout} = {}) {
+  async recover({readOnly = false, linkedInitiativeId, repairEntityId, onRepairError, creationAttempt, entityId = repairEntityId ?? creationAttempt?.entityId, timeoutMs = creationAttempt && storageReceiptTimeout} = {}) {
     const workspace = this.workspaceId, generation = this.workspaceGeneration;
     const checkWorkspace = () => {
       if (generation !== this.workspaceGeneration) throw Error('Workspace changed during record recovery');
@@ -121,6 +125,7 @@ export class ActionRepository {
     for (const warning of fileWarnings) if (this.fileStamps) delete this.fileStamps[warning.path];
     this.parsedFiles ||= new Map();
     this.progress?.(`Rebuilding ${this.collection}: ${Object.keys(files).length} record files…`);
+    const incompatible = new Map();
     const revisions = new Map(), currents = new Map(), warnings = fileWarnings.map(warning => `${warning.path}: ${warning.message}`);
     this.conflicts = new Map();
     const damaged = new Set(fileWarnings.map(warning => warning.path));
@@ -146,7 +151,12 @@ export class ActionRepository {
         const conflictCopy = path.endsWith('.json') && (path.startsWith(`${this.collection}/`) || path.startsWith(`revisions/${record.entityId}/`));
         if (!canonical && !conflictCopy) throw Error('Record path does not match its ID');
         const history = revisions.get(record.entityId) || new Map();
-        if (history.has(record.revision) && JSON.stringify(history.get(record.revision)) !== JSON.stringify(record)) throw Error('Revision identity has incompatible content');
+        if (history.has(record.revision) && JSON.stringify(history.get(record.revision)) !== JSON.stringify(record)) {
+          const copies = incompatible.get(record.entityId) || [];
+          copies.push(record);
+          incompatible.set(record.entityId, copies);
+          throw Error('Revision identity has incompatible content');
+        }
         // Preserve a current file or Syncthing conflict copy before any repair can replace it.
         if (canRepair(record.entityId) && path !== revisionPath && !Object.hasOwn(files, revisionPath)) {
           await request('actionWrite', {path: revisionPath, text: JSON.stringify(record)});
@@ -163,10 +173,10 @@ export class ActionRepository {
     if (creationAttempt) this.#verifyCreationInput(creationAttempt, revisions.get(creationAttempt.entityId)?.get(creationAttempt.revision));
     for (const [id, history] of revisions) {
       const state = revisionState(history);
-      if (incomplete(id)) state.incomplete = true;
+      if (incomplete(id) || incompatible.has(id)) state.incomplete = true;
       if (state.incomplete || state.cyclic || state.tips.length !== 1) {
         warnings.push(`${id}: ${state.incomplete ? 'Incomplete revision history' : 'Divergent or cyclic revisions retained; synchronization resolution is required'}`);
-        this.conflicts.set(id, {...state, versions: [...history.values()]});
+        this.conflicts.set(id, {...state, versions: [...history.values()], incompatible: incompatible.get(id)});
         records.push(conflictView(history, state));
         continue;
       }
@@ -230,8 +240,14 @@ export class ActionRepository {
         this.indexedSnapshot = repairEntityId || onRepairError ? snapshot(previous.values()) : desiredSnapshot;
       }
     }
+    this.recoveredHistory = revisions;
     this.heads = new Map(records.map(record => [record.entityId, record.revision]));
     this.progress?.(`${this.collection} index ready`);
+    if (linkedInitiativeId) {
+      const members = visible.filter(record => record.initiativeId === linkedInitiativeId)
+        .sort((a, b) => a.entityId.localeCompare(b.entityId));
+      return {warnings, members};
+    }
     if (entityId) {
       const current = records.find(record => record.entityId === entityId);
       if (creationAttempt) return {warnings, current, committed: revisions.get(entityId)?.has(creationAttempt.revision) || false};
@@ -334,6 +350,27 @@ export class ActionRepository {
       try { return [this.validate(JSON.parse(text))]; } catch { return []; }
     });
   }
+  // A delayed index rebuild on another connection can hide an unfinished
+  // member. Use the records from this recovery for both review and commit.
+  async recoverMembers(linkedInitiativeId) {
+    const {members} = await this.serialize(() => this.recover({linkedInitiativeId}));
+    return members;
+  }
+  // A surviving ancestor alone cannot prove that reviewed work moved or ended.
+  verifiesRevision(id, revision) {
+    const history = this.recoveredHistory?.get(id);
+    const conflict = this.conflicts?.get(id);
+    return Boolean(history && (!revision || history.has(revision)) && !conflict?.incomplete && !conflict?.cyclic);
+  }
+  // A placeholder can inherit an old assignment. Incomplete histories must
+  // account for both sides of a contradictory revision, in either file order.
+  *unresolvedVersions() {
+    for (const [id, conflict] of this.conflicts) {
+      const uncertain = conflict.incomplete || conflict.cyclic;
+      const versions = uncertain ? [...conflict.versions, ...(conflict.incompatible || [])] : conflict.tips;
+      yield {id, versions, uncertain};
+    }
+  }
   async resolve(entityId, fields, reviewedHeads = this.conflicts?.get(entityId)?.tips.map(record => record.revision)) {
     // save() owns the queue; the parent set is checked again inside its serialized operation.
     return this.save(fields, {entityId, workspaceId: this.workspaceId, revision: fields.revision}, null, reviewedHeads || []);
@@ -350,6 +387,14 @@ export class ActionRepository {
         sources: structuredClone(fields.sources || []), modifiedAt: this.now()
       });
   }
+  // A guarded write returns null when its reviewed parent can no longer be verified.
+  async saveReviewed(fields, previous) {
+    try { return await this.save(fields, previous, null, false, undefined, {guardRevision: true}); }
+    catch (error) {
+      if (error instanceof RecordChangedError) return null;
+      throw error;
+    }
+  }
   save(fields, previous = null, retry = null, resolution = false, beforeCommit, recoveryOptions) {
     const generation = this.workspaceGeneration;
     return this.serialize(async () => {
@@ -363,9 +408,12 @@ export class ActionRepository {
         this.resolving = conflict.tips.map(record => record.revision);
         if (JSON.stringify([...resolution].sort()) !== JSON.stringify([...this.resolving].sort())) throw Error('Conflict changed; refresh and review all versions again');
       }
-      if (previous && this.conflicts?.has(previous.entityId) && !this.resolving) throw Error('Resolve synchronization conflict before editing');
+      if (previous && this.conflicts?.has(previous.entityId) && !this.resolving) {
+        if (recoveryOptions?.guardRevision) throw new RecordChangedError();
+        throw Error('Resolve synchronization conflict before editing');
+      }
       if (previous && !this.heads.has(previous.entityId)) await this.query({entityId: previous.entityId, limit: 1});
-      if (!resolution && !retry && previous && this.heads.get(previous.entityId) !== previous.revision) throw Error('Action changed; reopen it before editing');
+      if (!resolution && !retry && previous && this.heads.get(previous.entityId) !== previous.revision) throw new RecordChangedError();
       const record = retry || this.prepare(fields, previous, this.resolving);
       delete record.syncState; this.resolving = null;
       this.validate(record);
@@ -413,7 +461,10 @@ export class ActionRepository {
   async #writeRecord(record, acknowledgementTimeout, recoveryOptions) {
     let revisionSaved = false;
     try {
-      await this.request('actionWrite', {path: `revisions/${record.entityId}/${record.revision}.json`, text: JSON.stringify(record)}, acknowledgementTimeout);
+      const revision = {path: `revisions/${record.entityId}/${record.revision}.json`, text: JSON.stringify(record)};
+      if (recoveryOptions?.guardRevision) revision.expectedRevision = record.parents[0];
+      const result = await this.request('actionWrite', revision, acknowledgementTimeout);
+      if (result?.stale) throw new RecordChangedError();
       revisionSaved = true;
       this.heads.set(record.entityId, record.revision);
       await this.request('actionWrite', {path: `${this.collection}/${record.entityId}.json`, text: JSON.stringify(record)}, acknowledgementTimeout);
@@ -424,6 +475,7 @@ export class ActionRepository {
       }
       return {record, recovered: false};
     } catch (cause) {
+      if (cause instanceof RecordChangedError) throw cause;
       // A verified immutable revision is a recoverable commit. Recovery must finish before success.
       if (revisionSaved) {
         try {

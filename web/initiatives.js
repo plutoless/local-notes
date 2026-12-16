@@ -34,31 +34,62 @@ export function withInitiativeActionChange(workspaceId, initiativeId, operation)
   return withRecordChange(`initiative-actions:${workspaceId}:${initiativeId}`, operation);
 }
 
+export class EndingReviewError extends Error {
+  constructor(message = 'Actions changed; review unfinished actions again', actionId) {
+    super(message);
+    this.actionId = actionId;
+  }
+}
+export class EndingConflictError extends EndingReviewError {
+  constructor(actionId) { super('Resolve synchronization conflict before ending', actionId); }
+}
 export function endInitiative(repository, actions, initiative, decisions, fields = initiative, onActionCommitted = () => {},
     saveInitiative = values => repository.save(values, initiative)) {
   return withInitiativeActionChange(initiative.workspaceId, initiative.entityId,
     () => finishEnding(repository, actions, initiative, decisions, fields, onActionCommitted, saveInitiative));
 }
 async function finishEnding(repository, actions, initiative, decisions, fields, onActionCommitted, saveInitiative) {
-  await actions.serialize(() => actions.recover());
-  // Each action is an independent commit. A retry only needs to handle those still unfinished.
-  for (const action of (await allRecords(actions)).filter(a => a.initiativeId === initiative.entityId && unfinished(a))) {
+  const requiredRevisions = new Map(Object.entries(decisions).map(([id, decision]) => [id, decision?.revision]));
+  async function remaining() {
+    const members = await actions.recoverMembers(initiative.entityId);
+    for (const {id, versions, uncertain} of actions.unresolvedVersions()) {
+      if ((uncertain && Object.hasOwn(decisions, id)) || versions.some(action => !action.deleted && action.initiativeId === initiative.entityId && unfinished(action))) {
+        throw new EndingConflictError(id);
+      }
+    }
+    for (const [id, revision] of requiredRevisions) {
+      if (!actions.verifiesRevision(id, revision)) throw new EndingReviewError(undefined, id);
+    }
+    return members.filter(action => !action.syncState && unfinished(action));
+  }
+  const reviewed = await remaining();
+  for (const action of reviewed) {
     const decision = decisions[action.entityId];
-    if (!decision || !['completed', 'canceled', 'independent', 'move'].includes(decision.kind)) throw Error('Choose how to handle every unfinished action');
+    if (!decision || !['completed', 'canceled', 'independent', 'move'].includes(decision.kind)) throw new EndingReviewError('Choose how to handle every unfinished action');
+    if (action.syncState || decision.revision !== action.revision) throw new EndingReviewError(undefined, action.entityId);
     if (decision.kind === 'move') {
       const target = (await allRecords(repository)).find(item => item.entityId === decision.target && item.status !== 'ended' && item.entityId !== initiative.entityId);
-      if (!target) throw Error('Choose an active or later destination initiative');
+      if (!target) throw new EndingReviewError('Choose an active or later destination initiative');
     }
   }
-  for (const action of (await allRecords(actions)).filter(a => a.initiativeId === initiative.entityId && unfinished(a))) {
+  // save rechecks this exact parent inside its queue, including membership and status.
+  for (const action of reviewed) {
     const decision = decisions[action.entityId];
-    if (!decision) throw Error('Actions changed; review unfinished actions again');
     const fields = {...action};
     if (['completed', 'canceled'].includes(decision.kind)) fields.status = decision.kind;
     else fields.initiativeId = decision.kind === 'move' ? decision.target : null;
-    const result = await actions.save(fields, action); onActionCommitted(result.record);
+    const result = await actions.saveReviewed(fields, action);
+    if (!result) {
+      const changed = new EndingReviewError(undefined, action.entityId);
+      try { await actions.serialize(() => actions.recover()); }
+      catch (cause) { changed.cause = cause; throw changed; }
+      if (actions.conflicts.has(action.entityId)) throw new EndingConflictError(action.entityId);
+      throw changed;
+    }
+    requiredRevisions.set(action.entityId, result.record.revision);
+    onActionCommitted(result.record);
   }
-  if ((await allRecords(actions)).some(a => a.initiativeId === initiative.entityId && unfinished(a))) throw Error('Actions changed; review unfinished actions again');
+  if ((await remaining()).length) throw new EndingReviewError();
   return saveInitiative({...fields, status: 'ended'});
 }
 export function fingerprint(text) {
