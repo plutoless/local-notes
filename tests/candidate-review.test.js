@@ -828,6 +828,38 @@ for (const missing of [false, true]) test(`identical replacement cannot satisfy 
  assert.equal((await allRecords(reopened)).find(card => card.entityId === fresh.entityId).modifiedAt, pending.modifiedAt);
 });
 
+for (const receipt of ['pending', 'reconciled', 'done']) test(`moving a guarded replacement preserves an older written Action (receipt ${receipt})`, async t => {
+ const {f, adapter, candidates, review, actions, approved, loseReceipt} = await interruptedAction(t);
+ if (receipt === 'done') assert.equal((await review.recover()).size, 0);
+ else await loseReceipt();
+ await rename(join(f.root, 'reference.md'), join(f.root, 'original.md'));
+ await writeFile(join(f.root, 'reference.md'), text);
+ const guard = (_, path) => path === 'reference.md' ? 'legacy-move' : null;
+ const replay = new CandidateReview(adapter, candidates, guard); await replay.open();
+ if (receipt === 'reconciled') assert.equal((await replay.recover()).size, 0);
+ const added = {path: 'reference.md', quote: 'real next step', fingerprint: fingerprint(text)};
+ const sources = receipt === 'done' ? [...approved.sources, added] : approved.sources;
+ const edited = (await actions.save({...approved, description: 'Later edit', sources}, approved)).record;
+ const fresh = (await candidates.save({...validateResponse(response('action'), batch)[0], status: 'suggested'})).record;
+ const confirmed = await replay.decide(fresh, 'confirm');
+ const intent = await captureNoteMove([actions, candidates], 'reference.md', 'replacement.md', candidates.workspaceId, guard);
+ await rename(join(f.root, intent.from), join(f.root, intent.to));
+ await moveReferences([actions, candidates], intent.from, intent.to, intent.workspaceId, JSON.parse(JSON.stringify(intent)));
+ await f.removeIndex(); await candidates.open(); await replay.open();
+ assert.equal((await replay.recover()).size, 0);
+ const records = await allRecords(actions);
+ const original = records.find(r => r.entityId === approved.entityId);
+ if (receipt === 'done') {
+  assert.deepEqual(original.sources, [...approved.sources, {...added, path: intent.to}]);
+  assert.equal(original.description, edited.description);
+ } else assert.deepEqual(original, edited);
+ assert.equal((await actions.history(approved.entityId)).length, receipt === 'done' ? 3 : 2);
+ assert.equal(records.find(r => r.entityId === confirmed.review.target.entityId).sources[0].path, intent.to);
+ const cards = await allRecords(candidates);
+ assert.equal(cards.find(r => r.entityId !== fresh.entityId).sources[0].path, intent.from);
+ assert.equal(cards.find(r => r.entityId === fresh.entityId).sources[0].path, intent.to);
+});
+
 test('an outstanding move never blocks receipt-only recovery', async t => {
  const {adapter, candidates, actions, approved, loseReceipt} = await interruptedAction(t);
  await loseReceipt();

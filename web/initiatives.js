@@ -247,7 +247,7 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
     if (captured) links[record.entityType][record.entityId] = captured;
     return captured;
   };
-  const confirmations = [], written = new Set();
+  const confirmations = [], written = new Map();
   for (const repository of repositories) {
     try {
       const options = {readOnly: true, includeVisible: true};
@@ -257,13 +257,17 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
       if (repository.entityType === 'candidate' && warnings.length) uncertain = true;
       for (const record of records) {
         if (record.syncState) continue;
-        if (record.entityType === 'action') written.add(record.entityId);
-        // A later rename of a replacement cannot restore missing ownership evidence.
-        if (previousToken && pendingAction(record) &&
-            record.review.sourceFingerprints.some(s => s.path === from && s.moveToken !== previousToken)) continue;
+        if (record.entityType === 'action') written.set(record.entityId, {record, repository});
+        if (record.review?.target?.entityType === 'action') {
+          // A later rename of a replacement cannot restore missing ownership evidence,
+          // even after the original confirmation's receipt has been reconciled.
+          const guarded = previousToken && record.review.sourceFingerprints.some((s, i) =>
+            record.sources[i].path === from && s.path === from && s.moveToken !== previousToken);
+          if (guarded || capture(record)) confirmations.push({candidate: record, repository, guarded});
+          continue;
+        }
         if (!capture(record)) continue;
-        if (record.review?.target?.entityType === 'action') confirmations.push({candidate: record, repository});
-        else if (record.candidateType === 'action' && (!record.review || record.review.decision === 'later')) {
+        if (record.candidateType === 'action' && (!record.review || record.review.decision === 'later')) {
           suggestions[repository.confirmationId(record)] = record.entityId;
         }
       }
@@ -275,11 +279,13 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
   // A pending write can race the move. A completed Action can be temporarily
   // unreadable. In either case repair still requires an existing revision and
   // an uninterrupted link back to the approved target.
-  for (const {candidate, repository} of confirmations) {
+  for (const {candidate, repository, guarded} of confirmations) {
     const {target} = candidate.review;
-    if (written.has(target.entityId)) continue;
+    const action = written.get(target.entityId);
+    if (action && !guarded) continue;
+    if (!action && guarded) continue;
     const sources = target.sources.map((source, i) => ({...source, path: candidate.sources[i]?.path}));
-    const approval = capture({...target, sources});
+    const approval = capturedLinks({...target, sources}, from);
     if (!approval) continue;
     // The immutable approval can predate multiple moves. Keep only the path
     // sequence recorded on this same Candidate and decision, newest first.
@@ -295,6 +301,15 @@ async function captureReferences(repositories, from, to, workspaceId, moveToken)
       }
       approval.paths[linkIdentity(source)] = paths;
     }
+    if (guarded) {
+      // Exclude only the surviving approved links. A later source edit belongs
+      // to the current Action and must be judged against the new move.
+      const {record} = action;
+      const remaining = record.sources.filter(source => source.path !== from ||
+        !retainedLink(action.repository, record, source, approval));
+      delete links.action[target.entityId];
+      capture({...record, sources: remaining});
+    } else links.action[target.entityId] = approval;
   }
   return {workspaceId, from, to, links, unavailable, suggestions, token: newUUID(), previousToken, destinationToken,
     guardAfterRepair: Boolean(previousToken || uncertain || unavailable.includes('candidate'))};

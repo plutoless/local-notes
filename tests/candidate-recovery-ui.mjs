@@ -19,7 +19,7 @@ try {
   await recoveryJourney('move-editor', ['A']);
   await recoveryJourney('unavailable-store', ['A']);
   for (const quota of ['none', 'local', 'both']) await recoveryJourney('move-no-capture', ['A'], quota);
-  await recoveryJourney('move-legacy', ['A', 'B']);
+  for (const quota of ['local', 'both']) await recoveryJourney('move-legacy', ['A', 'B'], quota);
   await recoveryJourney('topics', ['Atlas', 'Harbor', 'Summit', 'Delta']);
   await recoveryJourney('manual', ['A', 'B']);
   await recoveryJourney('automatic', ['A', 'B', 'C', 'D']);
@@ -64,7 +64,7 @@ async function recoveryJourney(mode, labels, quota = 'none') {
         return await fixture.adapter(request.cmd, request);
       } catch (error) { return {error: error.message}; }
     });
-    await page.addInitScript(quota => {
+    await page.addInitScript(({quota, legacy}) => {
       const exhaustStorage = () => {
         const write = Storage.prototype.setItem;
         Storage.prototype.setItem = function (key, value) {
@@ -77,10 +77,10 @@ async function recoveryJourney(mode, labels, quota = 'none') {
       window.NotesNative = {request: async message => {
         const request = JSON.parse(message);
         const reply = await window.bridge(request);
-        if (request.cmd === 'move' && quota !== 'none') exhaustStorage();
+        if (!legacy && request.cmd === 'move' && quota !== 'none') exhaustStorage();
         window.nativeReply(request.id, reply);
       }};
-    }, quota);
+    }, {quota, legacy: mode === 'move-legacy'});
     await page.route('https://notes.test/**', async route => {
       const path = new URL(route.request().url()).pathname.slice(1) || 'index.html';
       if (!Object.hasOwn(manifest, path)) return route.abort();
@@ -206,7 +206,7 @@ async function recoveryJourney(mode, labels, quota = 'none') {
       if (mode !== 'move-automatic') {
         await writeFile(join(fixture.root, 'A.md'), original);
         assert.equal((await candidates.query()).actions[0].sources[0].path, 'A.md');
-        if (quota === 'both') {
+        if (mode === 'move-no-capture' && quota === 'both') {
           await page.locator('#notice').filter({hasText: '重新加载'}).waitFor();
           await page.evaluate(() => window.restoreStorage());
         } else await page.reload();
@@ -215,6 +215,9 @@ async function recoveryJourney(mode, labels, quota = 'none') {
         assert.deepEqual(await actions.history(target.entityId), []);
         await receipt('A', '待恢复');
         await card('A').locator('.candidate-error').filter({hasText: '重新分析'}).waitFor();
+        if (mode === 'move-legacy' && quota === 'both') {
+          await page.locator('#notice').filter({hasText: '重新加载'}).getByRole('button', {name: '关闭提示'}).click();
+        }
         await recover('A');
         await page.waitForFunction(() => document.querySelector('[aria-label="恢复已确认的决定：A"]')?.disabled === false);
         await receipt('A', '待恢复');
@@ -227,7 +230,10 @@ async function recoveryJourney(mode, labels, quota = 'none') {
           await card('B').getByRole('button', {name: /^确认此建议/}).click();
           await receipt('B', '待恢复');
           await page.evaluate(() => { window.name = ''; });
-          await page.reload();
+          if (quota === 'both') {
+            assert.equal(await page.locator('#notice').filter({hasText: '重新加载'}).isVisible(), false);
+            await page.evaluate(() => window.restoreStorage());
+          } else await page.reload();
         }
         if (mode === 'move-no-capture') {
           if (quota !== 'none') {

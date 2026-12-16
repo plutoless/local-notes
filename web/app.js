@@ -30,8 +30,14 @@ function rememberLinkRepair(workspaceId, intent) {
   const key = linkRepairKey(workspaceId), value = JSON.stringify(intent);
   try { localStorage.setItem(key, value); }
   catch {
+    const firstFailure = !sessionLinkRepairs.has(workspaceId);
     sessionLinkRepairs.set(workspaceId, intent);
-    try { sessionStorage.setItem(key, value); } catch { /* Keep the in-memory retry and warn before reload. */ }
+    try { sessionStorage.setItem(key, value); }
+    catch {
+      if (firstFailure && !intent.links) {
+        notice('旧版移动记录暂时只能保存在内存中。请在重新加载或关闭应用前释放空间，并在笔记信息中重试更新关联。', true);
+      }
+    }
     return;
   }
   clearRepairFallback(workspaceId);
