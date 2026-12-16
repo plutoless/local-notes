@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CandidateRepository, CandidateReview, Organization, batchesFor, validateResponse, validateCandidate} from '../web/organization.js';
-import {allRecords, moveReferences} from '../web/initiatives.js';
+import {allRecords, endInitiative, moveReferences} from '../web/initiatives.js';
 import {storageFixture} from './action-adapter.js';
 const text = 'Evidence for a real next step.';
 const batch = batchesFor([{path: 'reference.md', text}])[0];
@@ -101,4 +101,153 @@ test('rename and repeated analysis recognize a processed candidate by content fi
   const org = new Organization(adapter, s.candidates); await org.preview(['renamed.md']); await org.run();
   assert.equal((await allRecords(s.candidates)).length, 1);
  } finally {await s.f.close();}
+});
+
+test('an ended destination keeps the edited Action Candidate open for a new decision', async () => {
+ const s = await setup();
+ try {
+  const initiatives = s.review.targets.initiative;
+  const active = (await initiatives.save({title: 'Closed project', goal: '', progress: '', status: 'active', sources: []})).record;
+  const initiative = (await endInitiative(initiatives, s.review.targets.action, active, {})).record;
+  // The local index can still offer the older Active revision.
+  await s.adapter('actionIndex', {workspaceId: active.workspaceId, entityType: 'initiative', record: active});
+  const candidate = await s.candidate('action');
+  await assert.rejects(s.review.decide(candidate, 'attach', {
+   description: 'Reviewed next step', targetId: initiative.entityId
+  }), /Closed project/);
+  await s.candidates.open();
+  assert.equal((await allRecords(s.candidates))[0].revision, candidate.revision);
+  assert.deepEqual(await allRecords(s.review.targets.action), []);
+ } finally { await s.f.close(); }
+});
+
+test('a queued first Action write rechecks a newly durable Ended Initiative', async () => {
+ const s = await setup();
+ try {
+  const repo = s.review.targets.initiative;
+  const initiative = (await repo.save({title: 'Changed during review', goal: '', progress: '', status: 'active', sources: []})).record;
+  const candidate = await s.candidate('action');
+  const ended = repo.prepare({...initiative, status: 'ended'}, initiative);
+  // Open the Action store from its local index. Its queued first save must refresh
+  // the files. Deliver a peer revision during that refresh, after evidence review.
+  let intentPersisted = false, reviewedPendingEvidence = false, delivered = false;
+  const adapter = async (cmd, args) => {
+   if (cmd === 'read' && intentPersisted) reviewedPendingEvidence = true;
+   if (!delivered && reviewedPendingEvidence && cmd === 'actionFiles' && args.entityType === 'action') {
+    await s.adapter('actionWrite', {workspaceId: ended.workspaceId, path: `revisions/${ended.entityId}/${ended.revision}.json`, text: JSON.stringify(ended)});
+    delivered = true;
+   }
+   const result = await s.adapter(cmd, args);
+   if (cmd === 'actionWrite' && args.path.startsWith('candidates/') && JSON.parse(args.text).review?.state === 'pending') intentPersisted = true;
+   return result;
+  };
+  const candidates = new CandidateRepository(adapter); await candidates.open();
+  const review = new CandidateReview(adapter, candidates); await review.open();
+  await review.targets.action.open({cached: true});
+  await assert.rejects(review.decide(candidate, 'attach', {targetId: initiative.entityId, description: 'Edited intent'}), /Changed during review/);
+  assert.equal(delivered, true);
+  await candidates.open();
+  const [pending] = await allRecords(candidates);
+  assert.equal(pending.review.state, 'pending');
+  assert.equal(pending.review.suggestion, 'Edited intent');
+  assert.equal(pending.review.target.initiativeId, initiative.entityId);
+  await assert.rejects(review.recover(), /Changed during review/);
+  await review.open();
+  assert.equal((await allRecords(review.targets.initiative))[0].status, 'ended');
+  assert.deepEqual(await review.targets.action.history(pending.review.target.entityId), []);
+  assert.deepEqual(await allRecords(review.targets.action), []);
+ } finally { await s.f.close(); }
+});
+
+
+test('an existing attached Action can finish its receipt after the Initiative ends, subject to conflicts', async t => {
+ for (const conflicted of [false, true]) {
+  await t.test(conflicted ? 'divergent Action revisions keep the receipt pending' : 'one receipt preserves the completed Action', async () => {
+   const s = await setup();
+   try {
+    const {initiative: initiatives, action: actions} = s.review.targets;
+    const initiative = (await initiatives.save({title: 'Delivered', goal: '', progress: '', status: 'active', sources: []})).record;
+    const candidate = await s.candidate('action');
+    s.f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'done');
+    await assert.rejects(s.review.decide(candidate, 'attach', {targetId: initiative.entityId}), /Not saved/);
+    const [written] = await allRecords(actions);
+    await endInitiative(initiatives, actions, initiative, {[written.entityId]: {kind: 'completed'}});
+    if (conflicted) {
+     const competing = actions.prepare({...written, description: 'Peer edit'}, written);
+     await s.adapter('actionWrite', {workspaceId: candidate.workspaceId,
+      path: `revisions/${written.entityId}/${competing.revision}.json`, text: JSON.stringify(competing)});
+    }
+    await s.f.removeIndex(); await s.candidates.open(); await s.review.open();
+    if (conflicted) await assert.rejects(s.review.recover(), /target synchronization conflict/);
+    else { await s.review.recover(); await s.review.recover(); }
+    const [receipt] = await allRecords(s.candidates);
+    assert.equal(receipt.review.target.revision, written.revision);
+    assert.equal(receipt.review.state, conflicted ? 'pending' : 'done');
+    const history = await s.candidates.history(candidate.entityId);
+    assert.equal(history.filter(r => r.review?.state === 'done').length, conflicted ? 0 : 1);
+    assert.equal((await actions.history(written.entityId)).length, conflicted ? 3 : 2);
+    const stored = await allRecords(actions);
+    assert.equal(stored.length, 1);
+    if (!conflicted) assert.equal(stored[0].status, 'completed');
+    assert.equal((await allRecords(initiatives))[0].status, 'ended');
+   } finally { await s.f.close(); }
+  });
+ }
+});
+
+test('a different Action stored under the approved revision identity cannot receive its receipt', async () => {
+ const s = await setup();
+ try {
+  const candidate = await s.candidate('action');
+  s.f.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/') && JSON.parse(args.text).entityType === 'action');
+  await assert.rejects(s.review.decide(candidate, 'confirm'), /Not saved/);
+  const [pending] = await allRecords(s.candidates);
+  const different = {...pending.review.target, description: 'Different decision'};
+  await s.adapter('actionWrite', {workspaceId: different.workspaceId,
+   path: `revisions/${different.entityId}/${different.revision}.json`, text: JSON.stringify(different)});
+  await s.review.open();
+  await assert.rejects(s.review.recover(), /Target revision.*conflict/);
+  assert.equal((await allRecords(s.candidates))[0].review.state, 'pending');
+  assert.equal((await allRecords(s.review.targets.action))[0].description, 'Different decision');
+ } finally { await s.f.close(); }
+});
+
+test('ending an Initiative while its first reviewed Action write is in flight cannot leave it Ended with unfinished work', async () => {
+ const s = await setup();
+ try {
+  // Track real adapter requests from the closing screen so the interleaving does
+  // not depend on how long the storage harness takes to answer.
+  let closeRequest;
+  const closingAdapter = (...args) => closeRequest = s.adapter(...args);
+  const closer = new CandidateReview(closingAdapter, s.candidates); await closer.open();
+  const {action: actions, initiative: initiatives} = closer.targets;
+  const initiative = (await initiatives.save({title: 'Local race', goal: '', progress: '', status: 'active', sources: []})).record;
+  const candidate = await s.candidate('action');
+  const writing = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const adapter = async (cmd, args) => {
+   if (cmd === 'actionWrite' && args.path.startsWith('revisions/') && JSON.parse(args.text).entityType === 'action') {
+    writing.resolve(); await resume.promise;
+   }
+   return s.adapter(cmd, args);
+  };
+  const review = new CandidateReview(adapter, s.candidates); await review.open();
+  const confirm = review.decide(candidate, 'attach', {targetId: initiative.entityId});
+  await writing.promise;
+  const close = endInitiative(initiatives, actions, initiative, {});
+  const closing = Promise.allSettled([close]);
+  let served;
+  do {
+   served = closeRequest;
+   await served;
+   await new Promise(resolve => setImmediate(resolve));
+  } while (served !== closeRequest);
+  resume.resolve();
+  await confirm;
+  const [result] = await closing;
+  assert.equal(result.status, 'rejected');
+  assert.match(result.reason.message, /every unfinished action/);
+  assert.equal((await allRecords(initiatives))[0].status, 'active');
+  assert.equal((await allRecords(actions))[0].initiativeId, initiative.entityId);
+ } finally { await s.f.close(); }
 });
