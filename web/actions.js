@@ -1,7 +1,7 @@
 import {revisionState, conflictView} from './revision-graph.js';
 import {safePath} from './core.js';
 // Draft-backed creation retains the Workspace, entity and revision needed to retry.
-const storageReceiptTimeout = 15_000;
+export const storageReceiptTimeout = 15_000;
 const indexNeedsRebuild = error => /INDEX_REBUILD_REQUIRED|malformed|not a database|corrupt/i.test(error.message);
 // The native index can return the same JSON object with a different key order.
 function canonicalRecordJSON(record) {

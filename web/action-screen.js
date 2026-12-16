@@ -1,6 +1,6 @@
 import {mountActionControls, actionRows, actionSources, actionHistory, actionOptions, receiptView} from './assets/react-host.js';
 import {recoverTaskDraft} from './task-drafts.js';
-import {pageAvailability, requestTaskLeave, statusLabel, errorFeedback, progressLabel, directoryLabel, feedback, drawer} from './presentation.js';
+import {destinationProblem, pageAvailability, requestTaskLeave, statusLabel, errorFeedback, progressLabel, directoryLabel, feedback, drawer} from './presentation.js';
 import {ActionRepository, isOverdue} from './actions.js';
 import {allRecords, sourceState, fingerprint, saveActionAssignment, InitiativeDestinationError} from './initiatives.js';
 import {native} from './bridge.js';
@@ -405,10 +405,14 @@ export class ActionScreen {
           this.previous = record; if (this.drawerContext) this.drawerContext.committed = true; }
         this.dirty = Boolean(this.retry || this.creationAttempt) || JSON.stringify(this.fields()) !== this.baseline;
         if (this.dirty) localStorage.setItem(this.key(), JSON.stringify({fields: this.fields(), previous: this.previous, retry: this.retry, attempt: this.creationAttempt, uncertain: this.creationUncertain})); else localStorage.removeItem(this.key());
-        const message = error instanceof InitiativeDestinationError && error.ended ? '此事项已结束。请选择「独立行动」或改选进行中、以后再做的事项。要保留原归属，请先重新开启该事项，再保存行动。'
+        const message = error instanceof InitiativeDestinationError
+          ? destinationProblem(error, this.initiativeNames?.get(error.initiativeId)) +
+            '请选择「独立行动」或改选进行中、以后再做的事项。' + (error.ended ? '要保留原归属，请先重新开启该事项，再保存行动。' : '')
           : this.retry ? '版本已保存，恢复尚未完成。可重试恢复，或关闭并保留已保存版本。'
           : this.creationUncertain ? '保存结果尚未确认。重试会核对同一版本；关闭不会撤销可能已保存的版本。' : undefined;
-        this.receipt.failure(error.message, message); return false;
+        this.receipt.failure(error.message, message);
+        if (error instanceof InitiativeDestinationError) $('#action-save-state').scrollIntoView({block: 'nearest'});
+        return false;
       } finally { this.saving = null; $('#action-save').disabled = false; $('#action-form').inert = false; if ($('#action-description').getAttribute('aria-invalid') === 'true') $('#action-description').focus(); else if (this.drawer.panel.open && focused?.isConnected) focused.focus({preventScroll: true}); }
     })();
     return this.saving;

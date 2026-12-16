@@ -1,4 +1,4 @@
-import {ActionRepository, validateAction, withRecordChange} from './actions.js';
+import {ActionRepository, validateAction, withRecordChange, storageReceiptTimeout} from './actions.js';
 export const INITIATIVE_STATES = ['active', 'later', 'ended'];
 export function validateInitiative(record) {
   validateAction({...record, entityType: 'action', status: 'todo'});
@@ -18,10 +18,12 @@ export async function allRecords(repository, filter = {}) {
 }
 export const unfinished = action => !['completed', 'canceled'].includes(action.status);
 export class InitiativeDestinationError extends Error {
-  constructor(target, cause) {
+  constructor(initiativeId, target, cause) {
     const ended = target?.status === 'ended' && !target.deleted && !target.syncState;
     super(ended ? 'Cannot assign to an ended Initiative' : 'Initiative destination is unavailable', {cause});
+    this.initiativeId = initiativeId;
     this.title = target?.title;
+    this.conflicted = Boolean(target?.syncState);
     this.ended = ended;
   }
 }
@@ -30,12 +32,12 @@ export async function requireActionDestination(repository, {workspaceId, initiat
   // A committed revision can precede both the current file and the index.
   let target;
   try {
-    ({current: target} = await repository.serialize(() => repository.recover({repairEntityId: initiativeId})));
+    ({current: target} = await repository.serialize(() => repository.recover({repairEntityId: initiativeId, timeoutMs: storageReceiptTimeout})));
   } catch (cause) {
-    throw new InitiativeDestinationError(null, cause);
+    throw new InitiativeDestinationError(initiativeId, null, cause);
   }
   if (repository.workspaceId !== workspaceId) throw Error('Workspace changed; reopen the Action');
-  if (!target || target.deleted || target.syncState || target.status === 'ended') throw new InitiativeDestinationError(target);
+  if (!target || target.deleted || target.syncState || target.status === 'ended') throw new InitiativeDestinationError(initiativeId, target);
 }
 export async function validateActionAssignment(repository, fields, previous) {
   if (!fields.initiativeId) return;
@@ -49,7 +51,7 @@ export function withInitiativeActionChange(workspaceId, initiativeId, operation)
 
 // Hold the same lock as ending and Candidate confirmation before entering
 // the Action queue. Only writes need a check, never a recovered receipt.
-export function saveActionAssignment(actions, initiatives, fields, {previous, attempt, remember, checkWorkspace} = {}) {
+export function saveActionAssignment(actions, initiatives, fields, {previous, attempt, remember = () => {}, checkWorkspace} = {}) {
   const workspaceId = actions.workspaceId;
   const beforeCommit = async (record, base) => {
     checkWorkspace?.();
@@ -103,14 +105,18 @@ async function finishEnding(repository, actions, initiative, decisions, fields, 
     return members.filter(action => !action.syncState && unfinished(action));
   }
   const reviewed = await remaining();
+  const destinations = new Set();
   for (const action of reviewed) {
     const decision = decisions[action.entityId];
     if (!decision || !['completed', 'canceled', 'independent', 'move'].includes(decision.kind)) throw new EndingReviewError('Choose how to handle every unfinished action');
     if (action.syncState || decision.revision !== action.revision) throw new EndingReviewError(undefined, action.entityId);
     if (decision.kind === 'move') {
       if (!decision.target || decision.target === initiative.entityId) throw new EndingReviewError('Choose an active or later destination initiative');
-      await requireActionDestination(repository, {workspaceId: initiative.workspaceId, initiativeId: decision.target});
+      destinations.add(decision.target);
     }
+  }
+  for (const initiativeId of destinations) {
+    await requireActionDestination(repository, {workspaceId: initiative.workspaceId, initiativeId});
   }
   // save rechecks this exact parent inside its queue, including membership and status.
   for (const action of reviewed) {

@@ -1,7 +1,7 @@
 import {initiativeSources, initiativeEnding, mountInitiativeControls, initiativeRows, initiativeLinks, initiativeActions, initiativeDecisions, mountInitiativeSource, openInitiativeAction, receiptView} from './assets/react-host.js';
 import {recoverTaskDraft} from './task-drafts.js';
-import {pageAvailability, requestTaskLeave, statusLabel, errorFeedback, progressLabel, drawer} from './presentation.js';
-import {InitiativeRepository, allRecords, endInitiative, EndingReviewError, EndingConflictError, unfinished, fingerprint, sourceState} from './initiatives.js';
+import {destinationProblem, pageAvailability, requestTaskLeave, statusLabel, errorFeedback, progressLabel, drawer} from './presentation.js';
+import {InitiativeRepository, allRecords, endInitiative, EndingReviewError, EndingConflictError, InitiativeDestinationError, unfinished, fingerprint, sourceState} from './initiatives.js';
 import {native} from './bridge.js';
 const $ = selector => document.querySelector(selector);
 // Older drafts recorded only the IDs of committed Actions.
@@ -662,12 +662,15 @@ export class InitiativeScreen {
         }
         if (this.endingCommitted.size && !saved) this.ending();
         const partial = this.endingCommitted.size > 0;
-        const message = error instanceof EndingConflictError ? '尚未结束事项。请先在「同步检查」中核对行动版本，再重新选择处理方式。'
+        const message = error instanceof InitiativeDestinationError
+          ? `尚未结束事项。${destinationProblem(error)}请改选进行中或以后再做的事项，或将行动保留为独立行动。`
+          : error instanceof EndingConflictError ? '尚未结束事项。请先在「同步检查」中核对行动版本，再重新选择处理方式。'
           : endingRequired ? '尚未结束事项。请核对最新行动。请为每项未完成行动选择处理方式，再保存；可选择「暂不结束」。'
           : partial && !saved ? '事项尚未结束。已保存的行动处理仍然有效。未保存的编辑仍保留，可重试。'
           : saved ? '版本已保存，恢复尚未完成。可重试恢复，或关闭并保留已保存版本。'
           : this.creationUncertain ? '保存结果尚未确认。重试会核对同一版本；关闭不会撤销可能已保存的版本。' : undefined;
         this.receipt.failure(error.message, message);
+        if (error instanceof InitiativeDestinationError) $('#initiative-save-state').scrollIntoView({block: 'nearest'});
         return false;
       } finally {
         this.saving = null; $('#initiative-form').inert = false; $('#initiative-save').disabled = false;

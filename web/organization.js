@@ -173,7 +173,8 @@ export class CandidateReview {
     if (initiatives.workspaceId !== candidate.workspaceId) throw Error('Workspace changed; reopen the candidate');
     try { await requireActionDestination(initiatives, target); }
     catch (error) {
-      if (!(error instanceof InitiativeDestinationError) || error.cause) throw error.cause ?? error;
+      if (!(error instanceof InitiativeDestinationError)) throw error;
+      if (error.cause) throw error.cause;
       throw new CandidateDestinationError(candidate, error.title, error.ended);
     }
   }

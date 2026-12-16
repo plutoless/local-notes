@@ -114,3 +114,98 @@ for (const route of ['transfer', 'create', 'reassign']) test(`local ending waits
   assert.equal((await members.recoverMembers(target.entityId)).length, 1);
   assert.deepEqual((await closer.query({entityId: target.entityId})).actions, [target]);
 });
+
+for (const route of ['create', 'reassign', 'transfer']) test(`queued ${route} uses the durable destination and permits a replacement`, async t => {
+  const {actions, initiatives, initiative, create, assign, interruptEnding} = await workspace(t);
+  const source = await initiative('Source'), target = await initiative('Destination'), replacement = await initiative('Replacement');
+  const original = route === 'create' ? null : (await create({description: 'Retain', status: 'waiting', initiativeId: source.entityId})).record;
+  const submit = destination => {
+    if (route === 'create') return create({description: 'Retain', status: 'waiting', initiativeId: destination.entityId});
+    if (route === 'reassign') return assign(original, destination);
+    return endInitiative(initiatives, actions, source, move(original, destination));
+  };
+  const gate = Promise.withResolvers();
+  actions.serialize(() => gate.promise);
+  const queued = submit(target);
+  try { await interruptEnding(target); }
+  finally { gate.resolve(); }
+  await assert.rejects(queued, /ended Initiative/);
+  await actions.open(); await initiatives.open();
+  assert.deepEqual(await allRecords(actions), original ? [original] : []);
+  assert.deepEqual((await initiatives.query({entityId: source.entityId})).actions, [source]);
+  await submit(replacement);
+  await actions.open(); await initiatives.open();
+  const [saved] = await allRecords(actions);
+  assert.equal(saved.description, 'Retain');
+  assert.equal(saved.status, 'waiting');
+  assert.equal(saved.initiativeId, replacement.entityId);
+  assert.equal((await actions.history(saved.entityId)).length, original ? 2 : 1);
+  assert.equal((await initiatives.query({entityId: source.entityId})).actions[0].status, route === 'transfer' ? 'ended' : 'active');
+});
+
+test('missing, deleted, conflicted and unreadable destinations cannot authorize assignments', async t => {
+  const {fixture, actions, initiatives, initiative, create, assign} = await workspace(t);
+  const source = await initiative('Source'), target = await initiative('Destination');
+  const original = (await create({description: 'Keep', initiativeId: source.entityId})).record;
+  async function refused(destination) {
+    await assert.rejects(create({description: 'New', initiativeId: destination.entityId}), /destination is unavailable/);
+    await assert.rejects(assign(original, destination), /destination is unavailable/);
+    await assert.rejects(endInitiative(initiatives, actions, source, move(original, destination)), /destination is unavailable/);
+  }
+  await refused({entityId: crypto.randomUUID()});
+  fixture.fail((cmd, args) => cmd === 'actionFiles' && args.entityType === 'initiative', 3);
+  await refused(target);
+  const deleted = await initiative('Removed');
+  await initiatives.remove(deleted);
+  await refused(deleted);
+  const peer = initiatives.prepare({...target, status: 'later'}, target);
+  await initiatives.save({...target, title: 'Locally changed'}, target);
+  await fixture.adapter('actionWrite', {workspaceId: peer.workspaceId, entityType: 'initiative',
+    path: `revisions/${peer.entityId}/${peer.revision}.json`, text: JSON.stringify(peer)});
+  await refused(target);
+  await actions.open(); await initiatives.open();
+  assert.equal((await initiatives.query({entityId: target.entityId})).actions[0].syncState, 'conflict');
+  assert.deepEqual((await initiatives.query({entityId: source.entityId})).actions, [source]);
+  assert.deepEqual(await allRecords(actions), [original]);
+  assert.deepEqual(await actions.history(original.entityId), [original]);
+  await assign(original, await initiative('Replacement', 'later'));
+});
+
+for (const route of ['create', 'reassign']) test(`a durable ${route} receipt cannot replay an assignment after ending`, async t => {
+  const {fixture, actions, initiatives, initiative, create} = await workspace(t);
+  const target = await initiative('Destination');
+  const previous = route === 'create' ? null : (await create({description: 'Initial'})).record;
+  const fields = {description: 'Review', initiativeId: target.entityId};
+  fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('actions/'), 2);
+  const error = await saveActionAssignment(actions, initiatives, fields, {previous, remember: () => {}}).catch(error => error);
+  assert.equal(error.revisionSaved, true);
+  const attempt = error.record;
+  await endInitiative(initiatives, actions, target, {[attempt.entityId]: {kind: 'completed', revision: attempt.revision}});
+  const receipt = await saveActionAssignment(actions, initiatives, fields, {previous: attempt, attempt, remember: () => assert.fail()});
+  assert.equal(receipt.recovered, true);
+  assert.equal(receipt.record.status, 'completed');
+  await actions.open(); await initiatives.open();
+  assert.deepEqual(await allRecords(actions), [receipt.record]);
+  assert.equal((await actions.history(attempt.entityId)).length, previous ? 3 : 2);
+  assert.equal((await initiatives.query({entityId: target.entityId})).actions[0].status, 'ended');
+});
+
+test('an unwritten creation attempt still needs an eligible destination on retry', async t => {
+  const {fixture, actions, initiatives, initiative, create, interruptEnding} = await workspace(t);
+  const target = await initiative('Destination'), replacement = await initiative('Later', 'later');
+  const fields = {description: 'Keep the draft', initiativeId: target.entityId};
+  let attempt;
+  const remember = record => { attempt = record; };
+  fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/'));
+  await assert.rejects(create(fields, null, remember), /Not saved/);
+  const original = attempt;
+  await interruptEnding(target);
+  await assert.rejects(create(fields, attempt, remember), /ended Initiative/);
+  assert.deepEqual(await actions.history(original.entityId), []);
+  const {record} = await create({...fields, initiativeId: replacement.entityId}, attempt, remember);
+  await actions.open(); await initiatives.open();
+  assert.equal(record.entityId, original.entityId);
+  assert.equal(record.initiativeId, replacement.entityId);
+  assert.deepEqual(await allRecords(actions), [record]);
+  assert.deepEqual(await actions.history(original.entityId), [record]);
+});
