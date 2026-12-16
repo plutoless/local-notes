@@ -75,7 +75,7 @@ export class ActionRepository {
     this.ready = true;
     return {...workspace, ...recovery};
   }
-  async recover({readOnly = false, creationAttempt, timeoutMs = creationAttempt && creationReceiptTimeout} = {}) {
+  async recover({readOnly = false, creationAttempt, entityId = creationAttempt?.entityId, timeoutMs = creationAttempt && creationReceiptTimeout} = {}) {
     const workspace = this.workspaceId, generation = this.workspaceGeneration;
     const checkWorkspace = () => {
       if (generation !== this.workspaceGeneration) throw Error('Workspace changed during record recovery');
@@ -186,10 +186,10 @@ export class ActionRepository {
     }
     this.heads = new Map(records.map(record => [record.entityId, record.revision]));
     this.progress?.(`${this.collection} index ready`);
-    if (creationAttempt) {
-      const id = creationAttempt.entityId;
-      return {warnings, current: records.find(record => record.entityId === id),
-        committed: revisions.get(id)?.has(creationAttempt.revision) || false};
+    if (entityId) {
+      const current = records.find(record => record.entityId === entityId);
+      if (creationAttempt) return {warnings, current, committed: revisions.get(entityId)?.has(creationAttempt.revision) || false};
+      return {warnings, current};
     }
     return {warnings};
   }
@@ -315,7 +315,7 @@ export class ActionRepository {
       const record = retry || this.prepare(fields, previous, this.resolving);
       delete record.syncState; this.resolving = null;
       this.validate(record);
-      if (!retry && beforeCommit) await beforeCommit(record, previous);
+      if (beforeCommit) await beforeCommit(record, previous);
       return this.#writeRecord(record);
     });
   }
