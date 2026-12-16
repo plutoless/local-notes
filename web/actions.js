@@ -1,7 +1,7 @@
 import {revisionState, conflictView} from './revision-graph.js';
 import {safePath} from './core.js';
 // Draft-backed creation retains the Workspace, entity and revision needed to retry.
-const creationReceiptTimeout = 15_000;
+const storageReceiptTimeout = 15_000;
 const indexNeedsRebuild = error => /INDEX_REBUILD_REQUIRED|malformed|not a database|corrupt/i.test(error.message);
 // The native index can return the same JSON object with a different key order.
 function canonicalRecordJSON(record) {
@@ -75,7 +75,16 @@ export class ActionRepository {
     this.ready = true;
     return {...workspace, ...recovery};
   }
-  async recover({readOnly = false, creationAttempt, entityId = creationAttempt?.entityId, timeoutMs = creationAttempt && creationReceiptTimeout} = {}) {
+  refreshCachedWorkspace() {
+    return this.serialize(async () => {
+      if (!this.needsRefresh) return {warnings: []};
+      // This refresh shares the save queue. A lost reply must leave it available for retries.
+      const result = await this.recover({timeoutMs: storageReceiptTimeout});
+      this.needsRefresh = false;
+      return result;
+    });
+  }
+  async recover({readOnly = false, creationAttempt, entityId = creationAttempt?.entityId, timeoutMs = creationAttempt && storageReceiptTimeout} = {}) {
     const workspace = this.workspaceId, generation = this.workspaceGeneration;
     const checkWorkspace = () => {
       if (generation !== this.workspaceGeneration) throw Error('Workspace changed during record recovery');
@@ -249,7 +258,7 @@ export class ActionRepository {
 
   async creationCommitted(attempt) {
     if (attempt.workspaceId !== this.workspaceId) throw Error('Workspace changed; reopen the draft');
-    const {files, warnings = []} = await this.request('actionFiles', {workspaceId: attempt.workspaceId}, creationReceiptTimeout);
+    const {files, warnings = []} = await this.request('actionFiles', {workspaceId: attempt.workspaceId}, storageReceiptTimeout);
     const path = `revisions/${attempt.entityId}/${attempt.revision}.json`;
     if (Object.hasOwn(files, path)) {
       const record = this.validate(JSON.parse(files[path]));
@@ -328,12 +337,12 @@ export class ActionRepository {
         throw Error('Workspace changed; reopen the draft');
       }
       if (!attempt) {
-        if (this.needsRefresh) await this.recover({timeoutMs: creationReceiptTimeout});
+        if (this.needsRefresh) await this.recover({timeoutMs: storageReceiptTimeout});
         this.needsRefresh = false;
         const record = this.prepare(fields);
         if (beforeCommit) await beforeCommit(record, null);
         remember(record);
-        return this.#writeRecord(record, creationReceiptTimeout);
+        return this.#writeRecord(record, storageReceiptTimeout);
       }
 
       this.validate(attempt);
@@ -346,9 +355,9 @@ export class ActionRepository {
       if (current?.revision !== parent) throw Error('Record changed; reopen it before editing');
 
       if (beforeCommit) await beforeCommit(edited, current);
-      if (!changed) return this.#writeRecord(attempt, creationReceiptTimeout);
+      if (!changed) return this.#writeRecord(attempt, storageReceiptTimeout);
       remember(edited);
-      return this.#writeRecord(edited, creationReceiptTimeout);
+      return this.#writeRecord(edited, storageReceiptTimeout);
     });
   }
 

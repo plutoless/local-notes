@@ -15,6 +15,7 @@ const browser = await chromium.launch({executablePath: process.env.CHROME_PATH})
 try {
   const page = await browser.newPage();
   let denyVerification = true, withheldIndexRevision, failure, submitted, unavailableSource = false, historyUnavailable = false;
+  let withholdCachedIndex = false;
   await page.clock.install();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -36,6 +37,10 @@ try {
         throw Error('Write unavailable');
       }
       const result = await workspace.adapter(request.cmd, request);
+      if (withholdCachedIndex && request.cmd === 'actionIndex' && request.entityType === 'action' && request.records) {
+        withholdCachedIndex = false;
+        return null; // Focus refreshed the durable index after reload, but its reply was lost.
+      }
       if (request.cmd === 'actionIndex' && request.record &&
           (failure === 'index' || withheldIndexRevision === request.record.revision)) {
         submitted = request.record;
@@ -89,9 +94,15 @@ try {
     ['action', 'description', 'data-entity-id', ActionRepository],
     ['initiative', 'title', 'data-initiative-id', InitiativeRepository]
   ]) {
-    async function openList() {
+    async function openList({loseFocusRefresh = false} = {}) {
       await page.reload();
       await page.locator('.home-tools').waitFor();
+      if (loseFocusRefresh) {
+        withholdCachedIndex = true;
+        await page.clock.fastForward(1_100);
+        await page.waitForFunction(() => window.withheldReplies.length > 0);
+        await page.clock.fastForward(16_000);
+      }
       await page.locator('[data-view=' + kind + 's]').click();
     }
     const control = name => page.locator('#' + kind + '-' + name);
@@ -186,7 +197,7 @@ try {
             assert.ok(originalReplies.length);
             assert.equal(await input.inputValue(), expected);
             historyUnavailable = false;
-            await openList();
+            await openList({loseFocusRefresh: stage === 'index'});
             await control('recover').click();
             assert.equal(await input.inputValue(), expected);
             await page.evaluate(ids => { window.repliesFromPreviousDocument = ids; }, originalReplies);
