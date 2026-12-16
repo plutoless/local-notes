@@ -159,7 +159,7 @@ export class ActionRepository {
     if (creationAttempt && incomplete(creationAttempt.entityId)) throw Error('Revision history unavailable; retry after storage recovers');
     for (const [id, history] of revisions) {
       const state = revisionState(history);
-      if (incomplete(id)) state.incomplete = true;
+      if (incomplete(id) || incompatible.has(id)) state.incomplete = true;
       if (state.incomplete || state.cyclic || state.tips.length !== 1) {
         warnings.push(`${id}: ${state.incomplete ? 'Incomplete revision history' : 'Divergent or cyclic revisions retained; synchronization resolution is required'}`);
         this.conflicts.set(id, {...state, versions: [...history.values()], incompatible: incompatible.get(id)});

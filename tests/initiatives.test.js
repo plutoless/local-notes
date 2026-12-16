@@ -439,14 +439,14 @@ test('a rejected write still requests review if its follow-up recovery fails', a
     assert.equal((await allRecords(initiatives))[0].status, 'active');
   } finally { await fixture.close(); }
 });
-test('an incoming current-file copy cannot be overtaken by a guarded write', async () => {
+for (const renamed of [false, true]) test(`an incoming ${renamed ? 'renamed' : 'conflict'} copy cannot be overtaken by a guarded write`, async () => {
   const fixture = await storageFixture();
   try {
     const actions = new ActionRepository(fixture.adapter);
     await actions.open();
     const original = (await actions.save({description: 'Reviewed'})).record;
     const incoming = actions.prepare({...original, description: 'Peer edit'}, original);
-    const path = join(fixture.root, 'LocalNotesData', 'actions', original.entityId + '.sync-conflict-peer.json');
+    const path = join(fixture.root, 'LocalNotesData', 'actions', renamed ? 'renamed-copy.json' : original.entityId + '.sync-conflict-peer.json');
     await writeFile(path, JSON.stringify(incoming));
     const next = actions.prepare({...original, status: 'canceled'}, original);
     assert.equal((await fixture.adapter('actionWrite', guardedWrite(original, next))).stale, true);
@@ -472,15 +472,38 @@ test('contradictory current and immutable copies cannot hide an unfinished Actio
       const reader = new ActionRepository(async (cmd, args) => {
         const result = await fixture.adapter(cmd, args);
         if (cmd === 'actionFiles') {
-          const entries = Object.entries(result.files).sort(([a], [b]) => a.localeCompare(b));
-          result.files = Object.fromEntries(reverse ? entries.reverse() : entries);
+          // Incremental recovery enumerates stamps even when no files changed.
+          const entries = Object.entries(result.stamps).sort(([a], [b]) => a.localeCompare(b));
+          result.stamps = Object.fromEntries(reverse ? entries.reverse() : entries);
         }
         return result;
       });
       await reader.open();
-      const choices = {[task.entityId]: {kind: 'canceled', revision: task.revision}};
-      await assert.rejects(endInitiative(initiatives, reader, initiative, choices), /conflict/);
+      // Even without a draft choice, the unfinished copy must block ending.
+      await assert.rejects(endInitiative(initiatives, reader, initiative, {}), /conflict/);
       assert.equal((await allRecords(initiatives))[0].status, 'active');
     }
+  } finally { await fixture.close(); }
+});
+test('a missing reviewed Action needs review unless a tombstone verifies its removal', async () => {
+  const fixture = await storageFixture();
+  try {
+    const actions = new ActionRepository(fixture.adapter), initiatives = new InitiativeRepository(fixture.adapter);
+    await actions.open(); await initiatives.open();
+    const initiative = (await initiatives.save({title: 'Orders', goal: '', progress: '', status: 'active'})).record;
+    const action = (await actions.save({description: 'Reviewed', initiativeId: initiative.entityId})).record;
+    const choices = {[action.entityId]: {kind: 'completed', revision: action.revision}};
+    const data = join(fixture.root, 'LocalNotesData');
+    const revisionPath = join(data, 'revisions', action.entityId, action.revision + '.json');
+    await unlink(join(data, 'actions', action.entityId + '.json'));
+    await unlink(revisionPath);
+    await assert.rejects(endInitiative(initiatives, actions, initiative, choices), /Actions changed/);
+    assert.equal((await allRecords(initiatives))[0].status, 'active');
+    await writeFile(revisionPath, JSON.stringify(action));
+    await actions.open();
+    await actions.remove(action);
+    await endInitiative(initiatives, actions, initiative, choices);
+    assert.equal((await allRecords(initiatives))[0].status, 'ended');
+    assert.equal((await actions.history(action.entityId)).length, 2);
   } finally { await fixture.close(); }
 });
