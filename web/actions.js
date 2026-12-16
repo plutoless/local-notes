@@ -222,7 +222,8 @@ export class ActionRepository {
     if (entityId) {
       const current = records.find(record => record.entityId === entityId);
       if (creationAttempt) return {warnings, current, committed: revisions.get(entityId)?.has(creationAttempt.revision) || false};
-      return {warnings, current};
+      // A scoped repair may deliberately leave other durable rows ahead of the index.
+      return {warnings, current, visible};
     }
     return {warnings};
   }

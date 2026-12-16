@@ -163,7 +163,8 @@ export class CandidateReview {
     }
     return sources;
   }
-  async checkActionDestination(candidate, target) {
+  async checkTarget(candidate, target) {
+    if (target?.entityType === 'topic') return this.targets.topic.checkCreationName(target);
     if (!attachedUnfinishedAction(target)) return;
     const initiatives = this.targets.initiative;
     if (initiatives.workspaceId !== candidate.workspaceId) throw Error('Workspace changed; reopen the candidate');
@@ -224,7 +225,7 @@ export class CandidateReview {
         targetFingerprint: fingerprint(JSON.stringify({description: current.description, placement: current.placement})),
         approvedFingerprint: fingerprint(JSON.stringify({description: description.trim(), targetId, decision})), target};
       const saved = (await this.candidates.save({...current, review}, current, null, false,
-        () => this.checkActionDestination(current, target))).record;
+        () => this.checkTarget(current, target))).record;
       return this.finish(saved);
     });
   }
@@ -248,7 +249,7 @@ export class CandidateReview {
       await this.evidence(candidate);
       // Keep a competing review as a branch without overwriting the reviewed target.
       const competing = history.length && !target.parents.includes(repo.heads.get(target.entityId));
-      await repo.save({}, null, target, false, record => this.checkActionDestination(candidate, record), recovery);
+      await repo.save({}, null, target, false, record => this.checkTarget(candidate, record), recovery);
       if (competing) {
         await repo.recover(recovery);
         throw Error('Target changed; resolve synchronization conflict before finishing review');

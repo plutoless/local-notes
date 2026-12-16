@@ -104,6 +104,12 @@ export class TopicRepository extends ActionRepository {
     }});
   }
 
+  async checkCreationName(record) {
+    if (record.workspaceId !== this.workspaceId) throw Error('Workspace changed; reopen the candidate');
+    const {visible} = await this.recover({readOnly: true, repairEntityId: record.entityId});
+    requireAvailableTopicName(visible, record.description, record.entityId);
+  }
+
   createTopic(fields, attempt, remember) {
     return this.saveCreation(fields, attempt, remember, async record => {
       // A retry has already reconciled. A fresh creation can follow a discarded lost receipt.

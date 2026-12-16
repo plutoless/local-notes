@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CandidateRepository, CandidateReview, Organization, batchesFor, validateResponse, validateCandidate} from '../web/organization.js';
 import {allRecords, endInitiative, moveReferences} from '../web/initiatives.js';
+import {Library} from '../web/library.js';
 import {storageFixture} from './action-adapter.js';
 const text = 'Evidence for a real next step.';
 const batch = batchesFor([{path: 'reference.md', text}])[0];
@@ -282,4 +283,65 @@ test('an isolated Candidate repair failure leaves the next decision recoverable'
    } finally { await s.f.close(); }
   });
  }
+});
+
+
+test('a Topic Candidate respects the Library name even before the durable Topic reaches the index', async () => {
+ const s = await setup();
+ try {
+  const candidate = await s.candidate('topic');
+  const library = new Library(s.adapter); await library.open();
+  const atlas = library.topics.prepare({description: 'Atlas', sources: []});
+  await s.adapter('actionWrite', {workspaceId: atlas.workspaceId,
+   path: `revisions/${atlas.entityId}/${atlas.revision}.json`, text: JSON.stringify(atlas)});
+  assert.deepEqual(await allRecords(library.topics), []);
+  await assert.rejects(s.review.decide(candidate, 'confirm', {description: ' Atlas '}), /同名主题/);
+  assert.deepEqual(await s.candidates.history(candidate.entityId), [candidate]);
+  await assert.rejects(library.saveTopic(' Atlas '), /同名主题/);
+  const saved = await s.review.decide(candidate, 'confirm', {description: 'atlas'});
+  await s.review.decide(candidate, 'confirm', {description: 'atlas'});
+  const reopened = new Library(s.adapter); await reopened.open();
+  assert.equal(saved.review.state, 'done');
+  assert.equal(saved.review.target.description, 'atlas');
+  assert.deepEqual(await reopened.topics.history(saved.review.target.entityId), [saved.review.target]);
+  assert.deepEqual(await reopened.topics.history(atlas.entityId), [atlas]);
+  assert.equal(reopened.records.length, 2);
+ } finally { await s.f.close(); }
+});
+
+test('a competing Topic blocks only the pending first write, while a saved Topic gets its receipt', async () => {
+ const s = await setup();
+ try {
+  const pending = [];
+  for (const name of ['Atlas', 'Harbor', 'Summit']) {
+   const candidate = await s.candidate('topic');
+   s.f.fail((cmd, args) => {
+    if (cmd !== 'actionWrite' || !args.path.startsWith('revisions/')) return false;
+    const record = JSON.parse(args.text);
+    return name === 'Harbor' ? record.review?.state === 'done' : record.entityType === 'topic';
+   });
+   await assert.rejects(s.review.decide(candidate, 'confirm', {description: name}), /Not saved/);
+   pending.push((await s.candidates.query({entityId: candidate.entityId})).actions[0]);
+  }
+  const [blocked, written, healthy] = pending;
+  const topics = s.review.targets.topic;
+  const peer = topics.prepare({description: 'Atlas', sources: []});
+  await s.adapter('actionWrite', {workspaceId: peer.workspaceId,
+   path: `revisions/${peer.entityId}/${peer.revision}.json`, text: JSON.stringify(peer)});
+  assert.deepEqual(await allRecords(topics), [written.review.target]);
+
+  const failures = await s.review.recover();
+  assert.deepEqual([...failures.keys()], [blocked.entityId]);
+  assert.match(failures.get(blocked.entityId).message, /同名主题/);
+  await s.candidates.open(); await s.review.open();
+  assert.match((await s.review.recover(blocked)).get(blocked.entityId).message, /同名主题/);
+  assert.deepEqual((await s.candidates.query({entityId: blocked.entityId})).actions, [blocked]);
+  assert.deepEqual(await topics.history(blocked.review.target.entityId), []);
+  assert.deepEqual(await topics.history(peer.entityId), [peer]);
+  for (const record of [written, healthy]) {
+   const [saved] = (await s.candidates.query({entityId: record.entityId})).actions;
+   assert.deepEqual(saved.review, {...record.review, state: 'done'});
+   assert.deepEqual(await topics.history(record.review.target.entityId), [record.review.target]);
+  }
+ } finally { await s.f.close(); }
 });
