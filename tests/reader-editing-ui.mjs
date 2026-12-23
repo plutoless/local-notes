@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {readFile, writeFile, mkdir} from 'node:fs/promises';
@@ -52,7 +53,7 @@ try {
   const prefix = '# 样书装订记录\r\n\r\n';
   const markdown = prefix + [heading, emphasis, plain].join('\r\n\r\n') + neighbor;
   await writeFile(sourcePath, markdown);
-  await page.goto('https://notes.test/'); await open(); await page.locator('#mode').click();
+  await openFullWorkspace(page); await open(); await page.locator('#mode').click();
   const field = page.getByLabel('笔记正文', {exact:true});
   const source = markdown.slice(prefix.length).replaceAll('\r\n','\n');
   const select = (start,end=start) => field.evaluate((n,[a,b]) => n.setSelectionRange(a,b,'backward'), [start,end]);
@@ -203,7 +204,7 @@ try {
   const original='# 浏览器编辑验收 Chinese English\n\n## 保留原文\n\n- [ ] 原文复选框\n\n'+'中文 English 长段落。\n\n'.repeat(70);
   await writeFile(sourcePath,original);
   await page.addInitScript(()=>{window.browserKeys=[];document.addEventListener('keydown',e=>window.browserKeys.push({key:e.key,isTrusted:e.isTrusted,target:e.target.id}),true);});
-  await page.goto('https://notes.test/');await open();
+  await openFullWorkspace(page);await open();
   await page.setViewportSize({width:393,height:852});
   await page.locator('#mode').click();const body=page.locator('#body');await body.waitFor();
   const initial=await body.inputValue();

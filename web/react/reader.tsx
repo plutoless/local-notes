@@ -7,7 +7,7 @@ import {ParagraphEditor, type ParagraphPort} from './paragraph-editor';
 import {noteSource, type BodyInput} from './note-source';
 import {Button} from './components';
 import {Feedback} from './presentation';
-export interface ReaderModel {attachmentStatus?:{message:string; retry?:boolean; diagnostic?:string}; attachmentPreview?:string; noteGeneration?:number; path:string; title:string; body:string; backLabel:string; reading:boolean; html:string; status:string; statusKind:string; statusDetail:string; saveHidden:boolean; statusHidden:boolean; capture:boolean; searchFallback:boolean; initiative:boolean; initiativeActionDisabled:boolean}
+export interface ReaderModel {attachmentStatus?:{message:string; retry?:boolean; diagnostic?:string}; attachmentPreview?:string; noteGeneration?:number; path:string; title:string; body:string; backLabel:string; wikiBack?:boolean; reading:boolean; html:string; status:string; statusKind:string; statusDetail:string; saveHidden:boolean; statusHidden:boolean; capture:boolean; searchFallback:boolean; initiative:boolean; initiativeActionDisabled:boolean}
 type ReaderAction = 'retryAttachment'|'back'|'capture'|'save'|'mode'|'noteAction'|'passageAction'|'changed'|'remember';
 export function readerView(container:HTMLElement) {
   const callbacks:Partial<Record<ReaderAction,()=>void>>={};
@@ -58,7 +58,7 @@ export function readerView(container:HTMLElement) {
     return <>
       <div className="reader-header">
         <div className="toolbar reader-toolbar">
-          <div className="reader-breadcrumb">
+          <div className="reader-breadcrumb" data-history={model.wikiBack || undefined}>
             <Button id="back" className="quiet ui-compact" onClick={invoke('back')} aria-label={`返回：${model.backLabel}`}>{model.backLabel}</Button>
             <span className="reader-breadcrumb-title"><span aria-hidden="true">/</span>{model.title || '无标题'}</span>
           </div>

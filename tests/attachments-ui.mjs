@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 // A browser controls delayed receipts and the actual selection. Native paste
 // and drag delivery are exercised separately in the isolated Mac package.
 import assert from 'node:assert/strict';
@@ -55,7 +56,7 @@ try {
     await route.fulfill({body:await readFile(join(assets,name)), contentType:manifest[name]});
   });
   const open = async () => {
-    await page.goto('https://notes.test/');
+    await openFullWorkspace(page);
     await page.locator('[data-view=notes]').click();
     await page.locator('#items [data-path="reference.md"]').click();
     await page.locator('#reading').waitFor();

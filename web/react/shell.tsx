@@ -33,6 +33,7 @@ export function ShellContent({model:m, callbacks:c}:{model:ShellModel; callbacks
       <div className="shell-nav-group">{m.desktop && pageButton('recent')}{readingPages.map(pageButton)}</div>
       <div className="shell-nav-group">{managementPages.map(pageButton)}<span id="shell-utilities" className="contents"/></div>
     </nav>
+    {m.desktop && <Button id="show-notes" className="quiet ui-compact">返回简洁笔记</Button>}
     <DirectoryOptions root={m.root} choose={c.choose} folderIcon={c.icon('folder')}/>
   </>;
 }

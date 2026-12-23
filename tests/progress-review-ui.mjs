@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import assert from 'node:assert/strict';
 import {mkdir, readFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
@@ -67,7 +68,7 @@ try {
     assert.ok(!(await dialog.innerText()).includes('预算不得发送'));
   };
   try {
-    await page.goto('https://notes.test/');
+    await openFullWorkspace(page);
     await open();
     assert.equal(await page.locator('#workspace-progress').innerText(), current);
     assert.match(await page.locator('#workspace-activity').innerText(), /3 篇工作笔记.*1 项行动/);

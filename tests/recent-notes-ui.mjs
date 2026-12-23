@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import assert from 'node:assert/strict';
 import {mkdir, readFile, stat, utimes, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -52,7 +53,7 @@ try {
   const selected = path => page.waitForFunction(path => document.querySelector('#items [aria-current=true]')?.dataset.path === path, path);
   const recent = page.getByRole('button', {name: '最近笔记', exact: true});
   const body = page.getByLabel('笔记正文', {exact: true});
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.locator('[data-view=notes]').click();
   await page.getByLabel('归档范围', {exact: true}).selectOption('only');
   await page.waitForFunction(() => document.querySelector('#library-page').textContent.includes('已索引：1'));

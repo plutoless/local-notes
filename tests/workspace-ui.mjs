@@ -1,4 +1,4 @@
-import {routePackagedPage} from './packaged-page.js';
+import {openFullWorkspace, routePackagedPage} from './packaged-page.js';
 import {openToday} from './note-preview.js';
 import {enterNoteEditing} from './form-journeys.js';
 import {closeSavedAction, closeNoteInfo, captureNote, moveNote} from './form-journeys.js';
@@ -59,7 +59,7 @@ try {
   await page.addInitScript(() => { window.NotesNative = {request: async message => { const request = JSON.parse(message); window.nativeReply(request.id, await window.bridge(request)); if (request.cmd === 'read') window.__readDelivered = true; if (request.cmd === 'actionQuery' && request.search === 'Only in workspace B') window.__heldQueryDelivered = true; }}; });
   await routePackagedPage(page);
   await mkdir('docs/validation/workspace-design', {recursive: true});
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await openToday(page);
   assert.equal(await page.getByRole('heading', {name: '今天', exact: true}).count(), 1);
   assert.equal(await page.getByRole('button', {name: '打开行动：确定本周最重要的两件事', exact: true}).count(), 1);

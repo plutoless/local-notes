@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import assert from 'node:assert/strict';
 import {readFile, writeFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
@@ -50,7 +51,7 @@ try {
     await route.fulfill({body: await readFile(new URL('../build/web/' + name, import.meta.url)),
       contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
   });
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.locator('[data-view=organize]').click();
   const selection = page.locator('#ai-selection input'), send = page.locator('#ai-send');
   async function preview() {

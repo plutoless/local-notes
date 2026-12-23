@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import {readFile, writeFile, mkdir} from 'node:fs/promises';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
@@ -41,7 +42,7 @@ try {
   };
  });
  await page.route('https://notes.test/**',async route=>{const name=new URL(route.request().url()).pathname.slice(1)||'index.html';await route.fulfill({body:await readFile(new URL('../build/web/'+name,import.meta.url)),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});});
- await page.goto('https://notes.test/');
+ await openFullWorkspace(page);
  await page.locator('#items [data-path]').first().waitFor();
  await page.waitForFunction(()=>!document.querySelector('#library-progress').textContent);
  const selectionStart = calls.length;

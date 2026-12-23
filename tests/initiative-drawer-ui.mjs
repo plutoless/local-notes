@@ -1,4 +1,4 @@
-import {routePackagedPage} from './packaged-page.js';
+import {openFullWorkspace, routePackagedPage} from './packaged-page.js';
 import {destinationJourney} from './action-destination-journey.js';
 import {endingJourney} from './initiative-ending-journey.js';
 import {closeSavedAction, closeNoteInfo, captureNote, moveNote} from './form-journeys.js';
@@ -45,7 +45,7 @@ try {
   });
   await page.addInitScript(() => { window.NotesNative = {request: async message => { const request = JSON.parse(message); window.nativeReply(request.id, await window.bridge(request)); }}; });
   await routePackagedPage(page, process.env.INITIATIVE_ASSETS_DIR);
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
   await page.locator('[data-view=initiatives]').click();
   await page.locator('#initiative-new').click();

@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {chromium} from 'playwright';
@@ -24,7 +25,7 @@ try {
  }catch(e){return {error:e.message};}});
  await page.addInitScript(()=>{window.NotesNative={request:async message=>{const r=JSON.parse(message);window.nativeReply(r.id,await window.bridge(r));}};});
  await page.route('https://notes.test/**',async route=>{const name=new URL(route.request().url()).pathname.slice(1)||'index.html';await route.fulfill({body:await readFile(new URL('../build/web/'+name,import.meta.url)),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});});
- await page.goto('https://notes.test/');await page.locator('[data-view=organize]').click();
+ await openFullWorkspace(page);await page.locator('[data-view=organize]').click();
  const card=name=>page.locator('[data-candidate]').filter({has:page.getByRole('heading',{name,exact:true})});
  const first=card('行动：确认的行动');
  await first.getByText('确认前编辑建议',{exact:true}).click();await first.getByLabel('编辑建议',{exact:true}).fill('本机草稿');

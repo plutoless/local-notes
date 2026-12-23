@@ -13,3 +13,12 @@ export async function routePackagedPage(page, root = fileURLToPath(new URL('../b
     await route.fulfill({body: await readFile(join(root, name)), contentType: manifest[name]});
   });
 }
+
+// These journeys exercise the full workspace after the user chose that layout.
+// Keep the default launch and preference round trip in notes-only-ui.mjs.
+export async function openFullWorkspace(page) {
+  await page.addInitScript(() => {
+    if (location.origin === 'https://notes.test') localStorage.setItem('desktop-layout', 'workspace');
+  });
+  return page.goto('https://notes.test/');
+}

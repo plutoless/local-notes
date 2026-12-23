@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import assert from 'node:assert/strict';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -42,7 +43,7 @@ async function reviewQuote(dueDate, defer = false) {
         contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
     });
     const organize = () => page.locator('[data-view=organize]').click();
-    await page.goto('https://notes.test/');
+    await openFullWorkspace(page);
     await organize();
     const card = page.getByRole('article', {name: '建议：' + commitment, exact: true});
     const check = path => page.locator('#ai-selection label').filter({hasText: path}).locator('input').check();

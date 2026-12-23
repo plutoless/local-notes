@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import {openToday} from './note-preview.js';
 import {readFile, writeFile, readdir, stat, mkdir, rename} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -55,7 +56,7 @@ try {
     if (!Object.hasOwn(manifest, name)) return route.abort();
     await route.fulfill({body: await readFile(join(assets, name)), contentType: manifest[name]});
   });
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
   await page.locator('[data-view=notes]').click();
   await page.locator('#items .card').first().waitFor();

@@ -1,4 +1,4 @@
-import {routePackagedPage} from './packaged-page.js';
+import {openFullWorkspace, routePackagedPage} from './packaged-page.js';
 import {readFile, writeFile, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
@@ -34,7 +34,7 @@ try {
 
   const text = '# 表格阅读 Synthetic reader\r\n\r\n## 中文和 English\r\n\r\n| 项目 | Code | 说明 | 更多 | 最后 |\r\n| --- | --- | --- | --- | --- |\r\n| A\\|B | `x|y` | 长中文'.replace('A\\\\|B','A\\|B') + '阅读'.repeat(70) + ' | C | D |\r\n\r\n- [ ] 原文任务\r\n\r\n[安全链接](https://example.com)\r\n\r\n~~~md\r\n| 假 | 表格 |\r\n| --- | --- |\r\n~~~\r\n\r\n' + ('长中文和 English 阅读段落。\r\n\r\n'.repeat(100));
   await writeFile(sourcePath,text);
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.locator('[data-view=notes]').click();
   await page.locator('#items .card').click();
   await page.locator('#reading').waitFor({state:'visible'});

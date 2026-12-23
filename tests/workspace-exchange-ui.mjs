@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir, readFile} from 'node:fs/promises';
@@ -87,7 +88,7 @@ test('two private capture profiles survive exchange and a reviewed plan merge', 
   });
   await deliver(await snapshot(b, drafts), a);
   await withBrowser(a, async page => {
-    await page.goto('https://notes.test/');
+    await openFullWorkspace(page);
     const sidebar = page.getByRole('region', {name:'今天', exact:true});
     await sidebar.getByText('今天还没有安排行动。', {exact:true}).waitFor();
     assert.equal(await sidebar.getByRole('listitem').count(), 0);
@@ -160,7 +161,7 @@ test('Today swaps adjacent rows after offline appends tie on two Macs', async t 
     });
   }
   await withBrowser(b, async page => {
-    await page.goto('https://notes.test/');
+    await openFullWorkspace(page);
     await page.locator('nav [data-view=focus]').click();
     const rows = page.locator('[data-focus-section=priorities]');
     const card = rows.locator('.card').filter({hasText:first.description});
@@ -194,7 +195,7 @@ test('a tied run crossing the visible Today page swaps only rows seven and eight
   const expected = ordered.map(row => row.entityId);
   [expected[6], expected[7]] = [expected[7], expected[6]];
   await withBrowser(a, async page => {
-    await page.goto('https://notes.test/');
+    await openFullWorkspace(page);
     await page.locator('nav [data-view=focus]').click();
     const rows = page.locator('[data-focus-section=priorities]');
     const card = rows.locator('.card').nth(6);
@@ -224,7 +225,7 @@ test('a change to the clicked Action prevents moving a tied neighbor on its beha
   await reopen(b, repo => repo.save({...first, description:'已改期'}, first));
   const incoming = await snapshot(b);
   await withBrowser(a, async page => {
-    await page.goto('https://notes.test/');
+    await openFullWorkspace(page);
     await page.locator('nav [data-view=focus]').click();
     const card = page.locator('[data-focus-section=priorities] .card').first();
     await card.locator('summary').click();

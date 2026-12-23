@@ -43,7 +43,7 @@ export class SearchScreen {
       if (this.panel.open && this.service.workspaceId) this.service.sync();
       this.service.refreshMeaning();
     });
-    document.addEventListener('keydown', event => { if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); this.open(); } });
+    document.addEventListener('keydown', event => { if (!event.defaultPrevented && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); this.open(); } });
   }
   paint() {
     const meaning = this.service.meaning;

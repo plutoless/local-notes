@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import {execFileSync} from 'node:child_process';
 import {readFile, writeFile, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -46,7 +47,7 @@ try {
   const text = '# 长中文阅读标题与 English source\n\n## 匹配原文 English selection\n\n[[second|阅读下一份很长的中文资料与 English alias]]\n\n| 一 | 二 | 三 | 四 | 五 |\n| --- | --- | --- | --- | --- |\n| 内容 | 内容 | 内容 | 内容 | 内容 |\n\n- [ ] 不应改变的任务\n\n' + '长中文 English 阅读段落。\n\n'.repeat(100);
   await writeFile(sourcePath,text);
   await writeFile(join(fixture.root,'second.md'),'# 第二份资料\n\n[[reference|返回原文]]');
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.locator('[data-view=notes]').click();
   await page.locator('#items [data-path="reference.md"]').click();
   await page.locator('#reading').waitFor({state:'visible'});

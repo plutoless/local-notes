@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import assert from 'node:assert/strict';
 import {access, mkdir, mkdtemp, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -85,7 +86,7 @@ async function start(seedLegacy = false) {
     if (!Object.hasOwn(manifest, name)) return route.abort();
     await route.fulfill({body: await readFile(join('build/web', name)), contentType: manifest[name]});
   });
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor();
 }
 

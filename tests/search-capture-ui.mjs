@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import assert from 'node:assert/strict';
 import {mkdir, readFile, readdir, unlink, writeFile} from 'node:fs/promises';
 import {dirname, join, resolve} from 'node:path';
@@ -47,7 +48,7 @@ try {
     if (!Object.hasOwn(manifest, path)) return route.abort();
     await route.fulfill({body: await readFile(join(assets, path)), contentType: manifest[path]});
   });
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.getByRole('heading', {name: '最近笔记', exact: true}).waitFor();
 
   const search = page.locator('#global-search');

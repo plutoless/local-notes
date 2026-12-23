@@ -1,4 +1,4 @@
-import {routePackagedPage} from './packaged-page.js';
+import {openFullWorkspace, routePackagedPage} from './packaged-page.js';
 import {showReaderDetails} from './form-journeys.js';
 import {readFile, writeFile, mkdir, rename} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -43,7 +43,7 @@ try {
   await writeFile(sourcePath, original);
   await mkdir(join(fixture.root,'folder'),{recursive:true});
   await writeFile(join(fixture.root,'folder/Second.md'),'# Second\n\nNested source');
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.locator('[data-view=notes]').click();
   await page.locator('#items [data-path="reference.md"]').click();
   const count = async () => (await activeFixture.adapter('actionQuery',{limit:100, workspaceId:(await activeFixture.adapter('workspace')).workspaceId})).actions;
