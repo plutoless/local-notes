@@ -155,7 +155,9 @@ export class ActionScreen {
     this.recoveredDraft = false;
     this.previous = null; this.retry = null; this.dirty = false;
     this.listRequest = (this.listRequest || 0) + 1;
-    const repository = new ActionRepository(native);
+    const repository = new ActionRepository(native, {onPlanWarnings: warnings => {
+      if (this.repository === repository) this.notice(warnings.join('\n'));
+    }});
     this.repository = repository;
     $('#action-editor').hidden = true;
     const workspace = await repository.open({cached, progress: message => { if (this.repository === repository) $('#index-state').textContent = progressLabel(message); }});

@@ -62,8 +62,8 @@ test('Mac index upgrades legacy and partially migrated query columns from confir
     const action = (await repository.save({description: 'Preserve selection', focusPosition: 1, initiativeId: 'initiative-a'})).record;
     const path = join(fixture.privateRoot, 'Workspaces', repository.workspaceId, 'actions.sqlite');
     for (const sql of [
-      'DROP INDEX focus_order; DROP INDEX initiative_filter; ALTER TABLE actions DROP COLUMN focus; ALTER TABLE actions DROP COLUMN initiative;',
-      'DROP INDEX focus_order; ALTER TABLE actions DROP COLUMN focus;'
+      'DROP INDEX plan_order; DROP INDEX focus_order; DROP INDEX initiative_filter; ALTER TABLE actions DROP COLUMN focus; ALTER TABLE actions DROP COLUMN initiative;',
+      'DROP INDEX plan_order; DROP INDEX focus_order; ALTER TABLE actions DROP COLUMN focus;'
     ]) {
       execFileSync('/usr/bin/sqlite3', [path, sql]);
       const reopened = new ActionRepository(fixture.adapter); await reopened.open({cached: true});
