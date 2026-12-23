@@ -147,6 +147,7 @@ let wikiHistory = [], wikiIntent = 0, readerSelection = null;
 function readerBackLabel() {
   if (wikiHistory.length) return '上一篇笔记';
   if (view === 'initiatives') return workspacePageLabels.initiatives;
+  if (!sourceOrigin && view === 'notes' && libraryScreen.order === 'recent') return '最近笔记';
   return workspacePageLabels[sourceOrigin?.view || view];
 }
 async function navigate(next) {

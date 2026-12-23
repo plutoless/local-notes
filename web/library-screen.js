@@ -11,9 +11,16 @@ export class LibraryScreen {
     this.favoritePaths = favoritePaths; this.openNote = openNote; this.notice = notice; this.isActive = isActive;
     this.library = new Library(native, () => { if (isActive()) this.render().catch(error => notice(error.message)); });
     this.order = 'current'; this.archives = 'include'; this.offset = 0; this.directory = '*'; this.topic = ''; this.search = ''; this.sequence = 0;
+    this.desktop = Boolean(window.webkit?.messageHandlers?.notes) || navigator.platform.startsWith('Mac');
     this.setupTopicDrawer();
     this.ui = libraryView($('#items'), $('#library-tools'), {
       filter: (key, value) => { this[key] = value; this.offset = 0; this.indexChanged = false; this.render(); },
+      toggleRecent: async () => {
+        this.switchCollection(this.order === 'recent' ? 'notes' : 'recent');
+        $('#search').value = this.search;
+        this.indexChanged = false;
+        await this.restore();
+      },
       refresh: async () => {
         this.refreshing = true; this.progress = '正在更新笔记列表…'; this.controls();
         try { await this.library.sync(); this.failed = false; await this.render(); }
@@ -168,7 +175,10 @@ export class LibraryScreen {
       return;
     }
     if (generation !== this.library.generation || sequence !== this.sequence || !this.isActive()) return;
-    $('#view-title').textContent = paths ? '收藏' : '笔记库'; $('#search').placeholder = '搜索标题与正文…'; $('#index-state').textContent = '';
+    const recent = this.order === 'recent';
+    $('#view-title').textContent = recent ? '最近笔记' : paths ? '收藏' : '笔记库';
+    $('#search').placeholder = recent ? '搜索笔记' : '搜索标题与正文…';
+    $('#index-state').textContent = '';
     directoryLabel(this.library.root || '本地笔记');
     const coverage = this.library.running || this.failed || this.library.warnings?.length ? '索引未完成' : '已索引';
     this.count = `${coverage}：${result.total ?? this.offset + result.notes.length}${result.total === undefined && result.hasMore ? '+' : ''}；本页 ${result.notes.length ? this.offset + 1 : 0}–${this.offset + result.notes.length}`;
@@ -182,27 +192,36 @@ export class LibraryScreen {
     const list = $('#items');
     const prefix = this.directory === '*' || this.directory === '' ? '' : this.directory + '/';
     const directories = !this.search && this.offset === 0 && this.directory !== '*' ? [...new Set((this.library.directories || []).filter(path => (path + '/_').startsWith(prefix) && (path + '/_').slice(prefix.length).includes('/')).map(path => prefix + path.slice(prefix.length).split('/')[0]))].sort() : [];
-    this.ui.rows({notes: result.notes.map(note => ({...note, archived: archivedPath(note.path)})), directories, root: !this.search && this.offset === 0 && this.directory === '*', selectedPath: this.selectedPath,
+    this.ui.rows({recent, notes: result.notes.map(note => ({...note, archived: archivedPath(note.path)})), directories, root: !recent && !this.search && this.offset === 0 && this.directory === '*', selectedPath: this.selectedPath,
       empty: !result.notes.length && !this.library.running ? (this.failed || this.library.warnings?.length ? '目录暂不可用，请检查目录后刷新。' : this.search ? '没有找到匹配的笔记。请换个关键词或清除搜索。' : this.archives !== 'include' ? '当前归档范围内没有符合条件的笔记。可切换「归档范围」或清除筛选。' : this.topic === 'uncategorized' ? '没有未分类的笔记。可切换到「全部主题」。' : this.topic ? '这个主题下还没有笔记。打开笔记后可在「笔记信息与整理」中关联主题。' : this.directory !== '*' ? '此目录下没有符合条件的笔记。可返回上一级目录或清除筛选。' : paths ? '还没有收藏的笔记。打开笔记，在「笔记信息与整理」中收藏。' : '笔记库为空。使用「随手记」创建第一篇笔记，或选择已有笔记目录。') : '',
       browse: directory => { this.directory = directory; this.offset = 0; return this.render(); },
-      open: path => { this.browseScroll = $('.collection').scrollTop; this.browseListScroll = $('#items').scrollTop; return this.openNote(path); }
+      open: async path => {
+        this.browseScroll = $('.collection').scrollTop;
+        this.browseListScroll = list.scrollTop;
+        await this.openNote(path);
+        if (recent && this.order === 'recent' && this.selectedPath === path && this.isActive()) {
+          list.querySelector('.selected')?.scrollIntoView({block: 'nearest'});
+        }
+      }
     });
     if (focusedPath) [...list.querySelectorAll('[data-path]')].find(node => node.dataset.path === focusedPath)?.focus({preventScroll: true});
     $('.collection').scrollTop = scroll; $('#items').scrollTop = listScroll;
 
   }
   controls() {
-    this.ui.controls({order: this.order, archives: this.archives, topic: this.topic, topics: this.library.records || [], directory: this.directory,
+    $('.app').classList.toggle('recent-notes', this.isActive() && this.order === 'recent');
+    this.ui.controls({showRecent: this.desktop && this.collection !== 'favorites', order: this.order, archives: this.archives, topic: this.topic, topics: this.library.records || [], directory: this.directory,
       progress: this.progress || '', detail: this.detail, count: this.count || '', refreshing: Boolean(this.refreshing), previous: Boolean(this.previous), next: Boolean(this.next)});
   }
   switchCollection(next) {
     this.sequence++;
+    this.collection = next;
     this.collectionContexts ||= new CollectionContexts();
     const context = this.collectionContexts.switch(next, this.captureContext());
     if (context) Object.assign(this, context);
   }
   resetCollections() { this.collectionContexts = new CollectionContexts(); this.switchCollection('notes'); }
-  release() { this.topicOpening = null; this.sequence++; this.ui.release(); }
+  release() { $('.app').classList.remove('recent-notes'); this.topicOpening = null; this.sequence++; this.ui.release(); }
   captureContext() {
     return {order: this.order, archives: this.archives, offset: this.offset, directory: this.directory, topic: this.topic, search: this.search, selectedPath: this.selectedPath, browseListScroll: $('#items').getClientRects().length ? $('#items').scrollTop : this.browseListScroll || 0, browseScroll: $('.collection').getClientRects().length ? $('.collection').scrollTop : this.browseScroll || 0};
   }
@@ -215,6 +234,7 @@ export class LibraryScreen {
     $('#items .selected')?.focus({preventScroll: true});
     $('.collection').scrollTop = this.browseScroll || 0;
     $('#items').scrollTop = this.browseListScroll || 0;
+    if (this.order === 'recent') $('#items .selected')?.scrollIntoView({block: 'nearest'});
   }
   async noteTopics(path, focusId = null, stillCurrent = () => true) {
     this.noteTopicPath = path;

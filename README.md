@@ -14,7 +14,9 @@ Try the samples first. When ready, select a dedicated notes subdirectory in your
 
 Confirmed actions start empty and are independent of Markdown checkboxes. Create and edit actions offline with To do, In progress, Waiting, Completed, and Canceled states; filter by state, reopen retired actions, and inspect immutable history. Actions have stable IDs, descriptions, optional initiative IDs, due dates and waiting conditions, and source references. A date is required before an unfinished action can appear overdue.
 
-The note editor retains local autosave, unsaved draft recovery, full-text search, recently edited and path-sorted lists, favorites, basic Markdown reading and checkbox editing, move/rename, external change detection, and saving conflicts as copies. Favorites and indexes do not synchronize across devices. Source files remain Markdown.
+Open **笔记库 → 最近笔记** (Library → Recent Notes) to see all indexed Notes, including unclassified and archived files. New and edited Notes appear first by file modification time. Reading a Note leaves its position unchanged. Open a Note to keep the list beside the editor. With focus in the list, use ↑ or ↓ to move and Return to open. Choose **返回笔记库** from Recent Notes to restore your Library filters.
+
+The note editor retains local autosave, unsaved draft recovery, full-text search, path-sorted lists, favorites, basic Markdown reading and checkbox editing, move/rename, external change detection, and saving conflicts as copies. Favorites and indexes do not synchronize across devices. Source files remain Markdown.
 
 Confirmed action JSON and full immutable revisions live in `LocalNotesData/` under the selected root. A workspace ID separates data, local indexes, and drafts across roots. SQLite lives in app-private storage outside the synchronized directory and is rebuilt from JSON. No old checkbox aggregation is migrated, and action state changes never check source Markdown boxes.
 
