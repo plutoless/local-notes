@@ -1,7 +1,8 @@
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {Input} from './ui/input';
-import {Textarea} from './ui/textarea';
+import {ParagraphEditor} from './paragraph-editor';
+import {noteSource} from './note-source';
 import {Button} from './components';
 export interface ReaderModel {path:string; title:string; body:string; backLabel:string; reading:boolean; html:string; status:string; statusKind:string; statusDetail:string; saveHidden:boolean; statusHidden:boolean; capture:boolean; searchFallback:boolean; initiative:boolean; initiativeActionDisabled:boolean}
 type ReaderAction = 'back'|'capture'|'save'|'mode'|'noteAction'|'passageAction'|'changed'|'remember';
@@ -12,6 +13,23 @@ export function readerView(container:HTMLElement) {
   let newInitiativeAction: typeof editInitiative = () => {};
   let wiki:(target:string, opener:HTMLElement)=>void=()=>{};
   let model:ReaderModel={path:'',title:'',body:'',backLabel:'笔记库',reading:false,html:'',status:'已保存到本地',statusKind:'saved',statusDetail:'',saveHidden:false,statusHidden:false,capture:false,searchFallback:false,initiative:false,initiativeActionDisabled:true};
+  let source = noteSource('', ''), markdown = '', composing = false;
+  function input(key: 'title'|'body', value: string) {
+    model = {...model, [key]: value};
+    render();
+    if (!composing) {
+      markdown = source.edit(model.title, model.body);
+      callbacks.changed?.();
+    }
+  }
+  // Never publish an IME candidate to draft recovery or the save timer.
+  container.addEventListener('compositionstart', () => { composing = true; });
+  container.addEventListener('compositionend', event => {
+    if (!composing) return;
+    composing = false;
+    const field = event.target as HTMLInputElement;
+    if (field.id === 'title' || field.id === 'body') input(field.id, field.value);
+  });
   let detailsOpen = false;
   function setDetailsOpen(open: boolean, restoreFocus = true) {
     if (detailsOpen === open) return false;
@@ -22,7 +40,6 @@ export function readerView(container:HTMLElement) {
   }
   function Reader() {
     const invoke=(action:ReaderAction)=>()=>callbacks[action]?.();
-    const input=(key:'title'|'body', value:string)=>{model={...model,[key]:value}; render(); callbacks.changed?.();};
     const dismissDetailsForReaderFocus = () => setDetailsOpen(false, false);
     return <>
       <div className="reader-header">
@@ -52,8 +69,11 @@ export function readerView(container:HTMLElement) {
       <div className={`document reader-document text-content bg-surface ${model.reading?'reader-mode':'editor-mode'}`}
         onFocus={dismissDetailsForReaderFocus}>
         {model.reading && <h1 className="reader-title">{model.title || '无标题'}</h1>}
-        <Input id="title" aria-label="笔记标题" placeholder="无标题" hidden={model.reading} readOnly={model.reading} value={model.title} onInput={e=>input('title',e.currentTarget.value)} onChange={()=>{}}/>
-        <Textarea id="body" aria-label="笔记正文" placeholder="输入笔记正文…" spellCheck={false} hidden={model.reading} value={model.body} onInput={e=>input('body',e.currentTarget.value)} onChange={()=>{}}/>
+        <div className="markdown-title" hidden={model.reading}>
+          {source.hasTitle(model.title) && <span aria-hidden="true"># </span>}
+          <Input id="title" aria-label="笔记标题" placeholder="无标题" hidden={model.reading} readOnly={model.reading} value={model.title} onInput={e=>input('title',e.currentTarget.value)} onChange={()=>{}}/>
+        </div>
+        <ParagraphEditor text={model.body} hidden={model.reading} input={value => input('body', value)}/>
         <article id="reading" tabIndex={model.searchFallback?-1:undefined} aria-label={model.searchFallback?'搜索匹配原文':'笔记阅读内容'} hidden={!model.reading} dangerouslySetInnerHTML={{__html:model.html}} onScroll={invoke('remember')} onClick={e=>{
           const node=(e.target as Element).closest<HTMLElement>('[data-wiki-target]');
           if(node){e.preventDefault();wiki(node.dataset.wikiTarget!,node);}
@@ -74,7 +94,14 @@ export function readerView(container:HTMLElement) {
       if (patch.path !== undefined || (patch.reading !== undefined && patch.reading !== model.reading)) detailsOpen = false;
       model={...model,...patch,...(patch.html!==undefined?{searchFallback:false}:{})};render();
     },
-    text(key:'title'|'body',value?:string){if(value!==undefined){model={...model,[key]:value};render();}return model[key];},
+    loadSource(text: string, path: string) {
+      composing = false;
+      source = noteSource(text, path);
+      markdown = text;
+      model = {...model, title: source.title, body: source.body};
+      render();
+    },
+    markdown: () => markdown,
     highlight(line:number,query:string,highlight:(container:HTMLElement,text:string,query:string)=>void){
       const template=document.createElement('template');template.innerHTML=model.html;
       const blocks=[...template.content.querySelectorAll<HTMLElement>('[data-source-line]')];

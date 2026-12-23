@@ -7,7 +7,7 @@ import {OrganizeScreen} from './organize-screen.js';
 import {SyncScreen} from './sync-screen.js';
 import {WorkspaceFavorites} from './library.js';
 import {LibraryScreen} from './library-screen.js';
-import {titleOf,withTitle,safePath,resolveWikiTarget,escapeHTML as esc,renderMarkdown} from './core.js';
+import {titleOf,safePath,resolveWikiTarget,escapeHTML as esc,renderMarkdown} from './core.js';
 import {native} from './bridge.js';
 import {captureControls, captureValues, createCapture, recoverCaptureDraft, sameCaptureDraft} from './task-drafts.js';
 import {InitiativeScreen} from './initiative-screen.js';
@@ -292,7 +292,7 @@ for (const container of [$('#shell-search-return'), actions.drawer.footer]) {
 function hideInitiatives() { $('#initiative-editor').hidden = true; $('#initiative-tools').hidden = true; }
 async function prepareInitiatives(cached = false) { if (!initiatives.repository.ready || initiatives.repository.workspaceId !== actions.repository.workspaceId) await initiatives.openWorkspace(cached); }
 async function note(cmd,args={}){const result=await native(cmd,{workspaceId:rootKey,...args});return cmd==='read'?noteReply(result):result;}
-function content(){return withTitle(reader.text('body'),reader.text('title')||'无标题');}
+function content(){return reader.markdown();}
 function updateStar(){infoUI.set({starred:favoritesFor(currentWorkspace).paths().has(current)});}
 async function openLinkedNote(path, actionSource) {
   if ($('.app').classList.contains('workspace') && initiatives.previous) return openContextNote(path, true, actionSource);
@@ -383,8 +383,7 @@ async function load(path, loaded = null, request = ++noteLoadRequest, recover = 
   blocked = false;
   const resolvingConflict = noteConflict.open;
   noteConflict.close();
-  reader.text('title', titleOf(r.text, path));
-  reader.text('body', r.text.replace(/^# .+\r?\n?/m, '').replace(/^\r?\n/, ''));
+  reader.loadSource(r.text, path);
   reader.set({path, initiative: view === 'initiatives' && Boolean(initiatives.previous)});
   infoUI.set({path});
   updateStar();
@@ -396,8 +395,7 @@ async function load(path, loaded = null, request = ++noteLoadRequest, recover = 
   noteBaseline = content();
   const draft = recover ? readDraft() : null;
   if (draft) {
-    reader.text('title', titleOf(draft.text, path));
-    reader.text('body', draft.text.replace(/^# .+\r?\n?/m, '').replace(/^\r?\n/, ''));
+    reader.loadSource(draft.text, path);
     dirty = content() !== noteBaseline;
     base = draft.base;
     blocked = base !== r.text;
@@ -481,8 +479,7 @@ function noteTask() {
     discard: () => {
       clearTimeout(timer); noteGeneration++; localStorage.removeItem(draftKey());
       base = savedText; blocked = false; dirty = false;
-      reader.text('title', titleOf(savedText, current));
-      reader.text('body', savedText.replace(/^# .+\r?\n?/m, '').replace(/^\r?\n/, ''));
+      reader.loadSource(savedText, current);
       noteBaseline = content(); noteConflict.close(); state('已放弃未保存更改'); updateReading();
     }};
 }

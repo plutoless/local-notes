@@ -1040,7 +1040,6 @@ body:has(#action-drawer[open]) .search-return-shell { display: none; }
   background: var(--canvas);
   border-right: 1px solid var(--workspace-divider);
 }
-.recent-notes.editing #title { margin-bottom: 16px; }
 .recent-notes.editing .collection > header { padding: 16px 16px 8px; }
 .recent-notes.editing #view-title { margin: 0; font-size: 18px; }
 .recent-notes.editing .collection > header > .ui-field { margin: 8px 0 0; }
@@ -1081,3 +1080,23 @@ body:has(#action-drawer[open]) .search-return-shell { display: none; }
   .recent-notes.editing .reader-breadcrumb-title { display: none; }
   .recent-notes.editing .reader-edit-tools { padding-inline: 8px; }
 }
+
+.markdown-title, .markdown-editor { position: relative; }
+.markdown-title { margin-bottom: 16px; }
+.markdown-title > span { display: none; }
+.markdown-title:focus-within > span { display: block; position: absolute; inset: 0 auto auto 12px; font-size: 26px; line-height: 44px; color: var(--muted); pointer-events: none; }
+.markdown-title > span + #title:focus { padding-left: 36px; }
+.paragraph-preview {
+  position: absolute; inset: 1px; padding: 12px; overflow: hidden;
+  pointer-events: none; user-select: none; visibility: hidden;
+  white-space: pre-wrap; overflow-wrap: break-word; font-size: 16px; line-height: 1.95;
+}
+.paragraph-preview .md-preview { visibility: visible; background: var(--canvas); box-shadow: 2px 0 var(--canvas), -2px 0 var(--canvas); }
+.paragraph-preview .md-marker { visibility: hidden; }
+.paragraph-preview .md-heading { color: var(--workspace-current-text); -webkit-text-stroke: .85px; }
+.paragraph-preview .md-heading::before {
+  content: ""; position: absolute; margin-top: .4em; height: 1.15em;
+  border-left: 3px solid var(--workspace-current-text); opacity: .55;
+}
+.paragraph-preview strong { font-weight: inherit; -webkit-text-stroke: .65px; }
+.paragraph-preview code { font: inherit; background: var(--selected); border-radius: 3px; }
