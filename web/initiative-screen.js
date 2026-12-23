@@ -75,13 +75,39 @@ export class InitiativeScreen {
   setupDrawer() {
     this.drawer = drawer({id: 'initiative-drawer', title: '新建事项', onDismiss: () => this.leaveDrawer()});
     this.drawer.panel.classList.add('ui-drawer-wide');
-    mountInitiativeControls(this.drawer.body, this.drawer.footer, $('#initiative-tools'), $('#workspace-context'));
+    this.showProgress = mountInitiativeControls(this.drawer.body, this.drawer.footer, $('#initiative-tools'), $('#workspace-context'));
+    $('#progress-start').onclick = () => this.draftProgress();
     this.contextViews = Object.fromEntries([
       ['#initiative-actions', initiativeActions], ['#initiative-retired', initiativeActions],
       ['#workspace-notes', initiativeLinks], ['#workspace-references', initiativeLinks]
     ].map(([selector, mount]) => [selector, mount($(selector))]));
     this.decisionsView = initiativeDecisions($('#initiative-decisions'));
     this.sourceReleases = [];
+  }
+  async draftProgress() {
+    const record = this.previous, repository = this.repository, actions = this.actions.repository;
+    const owner = this.actions.owner?.(), button = $('#progress-start');
+    const owns = () => record === this.previous && repository === this.repository && actions === this.actions.repository
+      && owner === this.actions.owner?.() && !this.dirty && !this.saving && !this.recoveryPending && !$('#workspace-context').hidden;
+    if (!record || button.disabled) return;
+    if (!owns()) { this.notice('请先处理事项的未保存编辑。', true); return; }
+    button.disabled = true;
+    try {
+      const {prepareProgressReview} = await import('./progress-review.js');
+      if (!owns()) return;
+      const review = await prepareProgressReview({adapter: native, record, repository, actions, owns});
+      if (!owns() || document.querySelector('dialog[open]')) return;
+      button.disabled = false;
+      this.showProgress(review, saved => {
+        if (!owns()) return;
+        this.form(saved, saved);
+        this.renderContext();
+        this.notice('进展已更新。');
+        Promise.all([this.list(), this.details()]).catch(() => this.notice('进展已保存，请重新打开事项刷新资料。', true));
+      });
+    } catch (error) {
+      if (owns()) this.notice('暂时无法核对拟稿资料，请重新打开事项后重试。', true);
+    } finally { button.disabled = false; }
   }
   release() { this.listGeneration++; this.rowsView?.release(); this.rowsView = null; }
   contextSnapshot() { return Object.fromEntries(Object.entries(this.contextViews).map(([selector, view]) => [selector, view.snapshot()])); }
@@ -415,6 +441,7 @@ export class InitiativeScreen {
     const record = this.previous;
     $('#workspace-activity').textContent = '';
     $('#workspace-title').textContent = record?.title || '新建事项';
+    $('#progress-start').hidden = !record || !!record.syncState;
     $('#workspace-progress').textContent = record?.progress || '尚未记录进展';
     $('#workspace-goal').textContent = record?.goal || '尚未填写目标';
     $('#workspace-state').textContent = record ? statusLabel(record.status) : '尚未保存';

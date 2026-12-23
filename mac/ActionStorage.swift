@@ -62,15 +62,19 @@ final class ActionStorage {
     }
     // The current file and index can lag a committed revision. Verify the sole
     // tip from immutable history while local revision writers share this lock.
-    private func reviewedHead(_ expected: String, in directory: URL, workspace: String) throws -> Bool {
+    private func reviewedHead(_ expected: String, in directory: URL, workspace: String, text: String) throws -> Bool {
         let id = directory.lastPathComponent
-        let current = try file("actions/\(id).json")
-        guard let action = try JSONSerialization.jsonObject(with: Data(contentsOf: current)) as? [String: Any],
-              action["revision"] as? String == expected else { return false }
+        guard let next = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let type = next["entityType"] as? String, type == "action" || type == "initiative",
+              next["workspaceId"] as? String == workspace, next["entityId"] as? String == id,
+              next["parents"] as? [String] == [expected] else { return false }
+        let current = try file("\(type)s/\(id).json")
+        guard let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: current)) as? [String: Any],
+              saved["revision"] as? String == expected else { return false }
         var records = [String: NSDictionary](), parents = [String: [String]](), children = [String: Int]()
         for url in try recordFiles(in: directory) {
             guard let record = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
-                  record["workspaceId"] as? String == workspace, record["entityType"] as? String == "action",
+                  record["workspaceId"] as? String == workspace, record["entityType"] as? String == type,
                   record["entityId"] as? String == id, let revision = record["revision"] as? String,
                   let ancestors = record["parents"] as? [String] else { return false }
             if let prior = records[revision] {
@@ -81,7 +85,7 @@ final class ActionStorage {
             parents[revision] = ancestors
             for parent in ancestors { children[parent, default: 0] += 1 }
         }
-        guard records[expected]?.isEqual(to: action) == true else { return false }
+        guard records[expected]?.isEqual(to: saved) == true else { return false }
         // Recovery recognizes renamed copies by entity ID, regardless of filename.
         for copy in try recordFiles(in: current.deletingLastPathComponent()) where copy != current {
             let value = try? JSONSerialization.jsonObject(with: Data(contentsOf: copy)) as? [String: Any]
@@ -113,7 +117,7 @@ final class ActionStorage {
             if fm.fileExists(atPath: url.path) {
                 guard try String(contentsOf: url, encoding: .utf8) == text else { throw failure("Immutable revision already exists") }
             } else {
-                if let expected, (try? reviewedHead(expected, in: directory, workspace: workspace)) != true { return false }
+                if let expected, (try? reviewedHead(expected, in: directory, workspace: workspace, text: text)) != true { return false }
                 let temporary = directory.appendingPathComponent("." + UUID().uuidString + ".tmp")
                 defer { try? fm.removeItem(at: temporary) }
                 try Data(text.utf8).write(to: temporary)

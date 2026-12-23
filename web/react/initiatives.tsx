@@ -7,6 +7,7 @@ import {Textarea} from './ui/textarea';
 import {statusLabel} from '../presentation-labels.js';
 import {ActionStatus, type ActionRecord, type ActionEntryPort} from './actions';
 import './initiative-workspace.css';
+import {progressDialog} from './progress-review';
 
 export interface InitiativeSource {path:string;quote:string;fingerprint:string;role:'working-note'|'reference'}
 export interface InitiativeFields {title:string;goal:string;progress:string;status:'active'|'later'|'ended';sources:InitiativeSource[]}
@@ -65,6 +66,8 @@ export function InitiativeContext(){return <>
             <Button id="workspace-overview" className="quiet ui-compact">编辑事项</Button>
           </div>
           <InitiativeSummary/>
+          <Button id="progress-start" className="quiet ui-compact" hidden>拟写进展</Button>
+          <div id="progress-panel"></div>
           <section className="workspace-section"><div className="section-heading"><h2>下一步行动</h2><Button className="quiet" id="initiative-new-action" aria-describedby="initiative-help">新建行动</Button></div>
             <p id="initiative-help">先保存事项，再添加行动或笔记；已结束事项不能添加行动。</p>
             <p id="initiative-actions-state" role="status"></p>
@@ -95,6 +98,7 @@ export function InitiativeTools() {
 export function mountInitiativeControls(body:HTMLElement,footer:HTMLElement,tools:HTMLElement,context:HTMLElement){
   const roots=[createRoot(body),createRoot(footer),createRoot(tools),createRoot(context)];
   flushSync(()=>{roots[0].render(<InitiativeEditor/>);roots[1].render(<><Button id="initiative-discard" className="quiet ui-compact">取消</Button><OfficialButton id="initiative-save" type="submit" form="initiative-form" className="ui-action primary ui-compact">保存事项</OfficialButton></>);roots[2].render(<InitiativeTools/>);roots[3].render(<InitiativeContext/>);});
+  return progressDialog(context.querySelector<HTMLElement>('#progress-panel')!);
 }
 export function InitiativeRows({records,selected,empty,open}:{records:InitiativeRecord[];selected?:string;empty:string;open:(record:InitiativeRecord)=>unknown}){return <>{records.map(record=><Button key={record.entityId} className={`quiet ui-row card initiative-list-row${selected===record.entityId?' selected':''}`} data-initiative-id={record.entityId} aria-current={selected===record.entityId?'true':'false'} onClick={()=>open(record)}><h3>{record.title}</h3><p>{statusLabel(record.status)}</p></Button>)}{!records.length && <p className="no-items">{empty}</p>}</>;}
 interface ContextLink extends InitiativeSource {warning?:string;resolvedPath?:string}
