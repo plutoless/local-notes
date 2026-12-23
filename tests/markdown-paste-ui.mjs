@@ -15,10 +15,10 @@ const errors = [], unexpected = [];
 let captured;
 const opened = [];
 const link = 'https://example.org/guide?q=1&lang=zh#intro';
-const rich = '<h2>走访计划</h2><ul><li><strong>周五</strong>看展</li><li><em>备选</em>场地</li></ul>'
+const rich = '<h1>调研提纲</h1><h2>走访计划</h2><ul><li><strong>周五</strong>看展</li><li><em>备选</em>场地</li></ul>'
   + '<ol start="3"><li><a href="https://example.org/a(b)?x=1&amp;y=2">路线</a></li></ol>';
-const code = '  if (ready) {\n\n\n\tshow("<tag>");\n  }';
-const source = '## 走访计划\n\n- **周五**看展\n- *备选*场地\n\n3. [路线](https://example.org/a%28b%29?x=1&y=2)';
+const code = '# keep me\n  if (ready) {\n\n\n\tshow("<tag>");\n  }';
+const source = '# 调研提纲\n\n## 走访计划\n\n- **周五**看展\n- *备选*场地\n\n3. [路线](https://example.org/a%28b%29?x=1&y=2)';
 const expected = source + '\n\n[' + link + '](' + link + ')\n\n```\n' + code + '\n```';
 
 // Synthetic paste events never touch the system clipboard. Use real files and
@@ -121,7 +121,7 @@ async function write(page, field, name) {
   assert.equal(await field.inputValue(), '替换');
   await field.dispatchEvent('compositionend');
   await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
-  await paste(field, {html:rich, plain:'走访计划 周五看展 备选场地 路线'});
+  await paste(field, {html:rich, plain:'调研提纲 走访计划 周五看展 备选场地 路线'});
   console.log(name, 'rich', JSON.stringify(await field.inputValue()));
   await field.press('Enter'); await field.press('Enter');
   await paste(field, {plain:link});
@@ -196,6 +196,7 @@ try {
     await page.locator(`#items [data-path="${file}"]`).click();
     const reading = page.locator('#reading');
     await reading.waitFor();
+    await reading.getByRole('heading', {name:'调研提纲', level:1, exact:true}).waitFor();
     assert.equal(await reading.locator('h2').innerText(), '走访计划');
     assert.equal(await reading.locator('ul li strong').innerText(), '周五');
     assert.equal(await reading.locator('ul li em').innerText(), '备选');
