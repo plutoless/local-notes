@@ -4,7 +4,7 @@ import {mkdir, readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {safePath} from '../web/core.js';
-import {dailyPlan} from '../web/actions.js';
+import {dailyPlan, planToday} from '../web/actions.js';
 import {profiles, snapshot, deliver, reopen} from './workspace-exchange.js';
 
 const assets = 'build/web';
@@ -128,5 +128,50 @@ test('two private capture profiles survive exchange and a reviewed plan merge', 
       assert.deepEqual(new Set(today[0].parents), new Set([local.revision, remote.revision]));
     });
     await snapshot(profile, drafts);
+  }
+});
+
+test('Today swaps adjacent rows after offline appends tie on two Macs', async t => {
+  const [a,b] = await profiles(t);
+  const day = '2026-12-28';
+  const append = (profile, description) => reopen(profile, async repo => {
+    const {record} = await repo.save({description});
+    return (await planToday(repo, record, day)).record;
+  });
+  const first = await append(a, '预订场地');
+  await deliver(await snapshot(a), b);
+  const left = await append(a, '确认展签');
+  const right = await append(b, '安排布展');
+  const [beforeA, beforeB] = await Promise.all([snapshot(a), snapshot(b)]);
+  await deliver(beforeA, b);
+  await deliver(beforeB, a);
+  const [second,third] = [left,right].sort((x,y) => x.entityId.localeCompare(y.entityId));
+  for (const profile of [a,b]) {
+    await reopen(profile, async repo => {
+      const {today} = await dailyPlan(repo, day);
+      assert.deepEqual(today, [first,second,third]);
+      assert.deepEqual(today.map(row => row.focusPosition), [1,2,2]);
+    });
+  }
+  await withBrowser(b, async page => {
+    await page.goto('https://notes.test/');
+    await page.locator('nav [data-view=focus]').click();
+    const rows = page.locator('[data-focus-section=priorities]');
+    const card = rows.locator('.card').filter({hasText:first.description});
+    await card.locator('summary').click();
+    await card.getByRole('button', {name:'下移'}).click();
+    await rows.locator('h3').first().getByText(second.description, {exact:true}).waitFor();
+    assert.deepEqual(await rows.locator('h3').allTextContents(), [second,first,third].map(row => row.description));
+    await page.screenshot({path:join(evidence,'offline-reorder.png'),animations:'disabled'});
+  });
+  await deliver(await snapshot(b), a);
+  for (const profile of [a,b]) {
+    await profile.removeIndex();
+    await reopen(profile, async repo => {
+      const {today} = await dailyPlan(repo, day);
+      assert.deepEqual(today.map(row => row.entityId), [second,first,third].map(row => row.entityId));
+      assert.deepEqual(today[0].parents, [second.revision]);
+      assert.deepEqual(today.slice(1), [first, third]);
+    });
   }
 });

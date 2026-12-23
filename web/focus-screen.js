@@ -1,5 +1,6 @@
+import {planNeighbors, planPage as readPlanPage, withRecordChange} from './actions.js';
 import {statusLabel} from './presentation.js';
-import {focusView, focusPosition, focusReturnIndex} from './assets/react-host.js';
+import {focusView, focusMoves, focusReturnIndex} from './assets/react-host.js';
 import {dailyPlan, isOverdue, leaveUnplanned, localDay, planToday} from './actions.js';
 const $ = selector => document.querySelector(selector);
 export class FocusScreen {
@@ -44,12 +45,8 @@ export class FocusScreen {
       }),
       plan: (action, control) => this.run(() => this.managePriority(control, repository => planToday(repository, action))),
       remove: (action, control) => this.run(() => this.managePriority(control, repository => leaveUnplanned(repository, action))),
-      move: (action, direction, control) => this.run(() => this.managePriority(control, repository => {
-        const index = this.priorityOrder.findIndex(record => record.entityId === action.entityId);
-        if (index < 0) return;
-        const position = focusPosition(this.priorityOrder, index, direction);
-        return repository.save({...action, focusPosition: position}, action);
-      })),
+      move: (action, direction, control) => this.run(() => this.managePriority(control,
+        repository => moveSelection(repository, action, direction))),
       more: () => this.run(async () => { this.limit = Math.min(99, this.limit + 50); await this.show(); }),
       page: offset => this.pageFocus(offset),
       waiting: () => this.run(() => this.showActions('waiting'), true),
@@ -207,4 +204,46 @@ export class FocusScreen {
           this.initiatives.previous?.entityId !== record.entityId) this.initiatives.setFocusReturn(null);
     }
   }
+}
+
+// Read past the visible page only if a tied group spans the neighbor range.
+async function moveSelection(repository, action, direction) {
+  const day = action.plannedDate;
+  if (day !== localDay()) throw Error('日期已变化，请重新查看今天。');
+  return withRecordChange(`daily-plan:${action.workspaceId}`, async () => {
+    const range = await planNeighbors(repository, action, {day});
+    const {actions} = range;
+    let moves;
+    while (!(moves = focusMoves(actions, range.index, direction, range.hasBefore, range.hasAfter))) {
+      const [left, right] = await Promise.all([
+        readPlanPage(repository, 'today', {day, before:actions[0], limit:50}),
+        readPlanPage(repository, 'today', {day, after:actions.at(-1), limit:50}),
+      ]);
+      actions.unshift(...left.actions);
+      actions.push(...right.actions);
+      range.index += left.actions.length;
+      range.hasBefore = left.hasMore;
+      range.hasAfter = right.hasMore;
+    }
+    for (const {index, position} of moves) {
+      const row = actions[index];
+      const saved = await repository.save({...row, focusPosition:position}, row, null, false, async () => {
+        // save() has just reconciled disk. Reject a changed anchor or gap
+        // even when it is the neighbor, not the clicked row, being written.
+        const current = await planNeighbors(repository, row, {day, inCommit:true});
+        for (let delta = -2; delta <= 2; delta++) {
+          const slot = index + delta;
+          if ((slot < 0 && range.hasBefore) || (slot >= actions.length && range.hasAfter)) continue;
+          if (current.actions[current.index + delta]?.revision !== actions[slot]?.revision) {
+            throw Error('计划已变化，请刷新后重试。');
+          }
+        }
+        if (Math.abs(index - range.index) > 2) {
+          await planNeighbors(repository, action, {day, radius:1, inCommit:true});
+        }
+        if (day !== localDay()) throw Error('日期已变化，请重新查看今天。');
+      });
+      actions[index] = saved.record;
+    }
+  });
 }
