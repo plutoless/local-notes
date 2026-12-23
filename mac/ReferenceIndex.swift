@@ -52,7 +52,13 @@ final class ReferenceIndex {
             } else if command == "referenceQuery" {
                 let order = request["order"] as? String ?? "current"
                 let title = "lower(substr(search,1,instr(search,char(10))-1))"
-                let ordering = order == "title" ? "\(title), path" : order == "path" ? "path" : "(\(archive)), path"
+                let ordering: String
+                switch order {
+                case "recent": ordering = "json_extract(record, '$.modified') DESC, path"
+                case "title": ordering = "\(title), path"
+                case "path": ordering = "path"
+                default: ordering = "(\(archive)), path"
+                }
                 sql += " ORDER BY \(ordering) LIMIT ? OFFSET ?"
             } else { sql += " ORDER BY path LIMIT ? OFFSET ?" }
             let limit = min(100, max(1, request["limit"] as? Int ?? 50))

@@ -195,3 +195,28 @@ test('source lookup defers a unique move while a queued scan is still checking t
     await fixture.close();
   }
 });
+
+test('Recent Notes orders edited and unclassified files across archive and page boundaries', async () => {
+  const fixture = await storageFixture();
+  const notes = [
+    {path: 'Inbox/未分类.md', modified: 103.2, size: 10},
+    {path: 'Archive/归档.md', modified: 103.4, size: 10},
+    {path: 'b.md', modified: 100, size: 10},
+    {path: 'a.md', modified: 100, size: 10},
+  ];
+  const library = new Library((cmd, args) => {
+    if (cmd === 'metadata') return {notes, root: fixture.root};
+    if (cmd === 'read') return {text: '# ' + args.path};
+    return fixture.adapter(cmd, args);
+  });
+  const page = async offset => (await library.query({order: 'recent', offset, limit: 1})).notes[0].path;
+  try {
+    await library.open();
+    await library.sync();
+    assert.deepEqual(await Promise.all([0, 1, 2, 3].map(page)), ['Archive/归档.md', 'Inbox/未分类.md', 'a.md', 'b.md']);
+    notes[2].modified = 104;
+    await library.sync();
+    assert.equal(await page(0), 'b.md');
+    assert.equal(await page(1), 'Archive/归档.md');
+  } finally { await fixture.close(); }
+});
