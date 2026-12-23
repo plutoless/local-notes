@@ -20,12 +20,61 @@ export const newUUID = () => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+export function localDay(date = new Date()) {
+  return [String(date.getFullYear()).padStart(4, '0'), String(date.getMonth() + 1).padStart(2, '0'),
+    String(date.getDate()).padStart(2, '0')].join('-');
+}
+function validDay(day) {
+  return typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)) &&
+    new Date(day).toISOString().slice(0, 10) === day;
+}
+export function canPlan(action) {
+  return !action.deleted && !action.syncState && ['todo', 'in-progress'].includes(action.status);
+}
+
+// Only current selections are indexed. A ranked legacy head with no day is
+// To Plan until handled. Reading never rewrites a revision or scans ancestors.
+export async function dailyPlan(repository, day = localDay()) {
+  if (!validDay(day)) throw Error('Invalid planned date');
+  const plan = {day, today: [], toPlan: [], prior: []};
+  for (let offset = 0; ; offset += 100) {
+    const page = await repository.query({focus: true, offset, limit: 100});
+    for (const action of page.actions) {
+      if (!canPlan(action) || action.focusPosition == null) continue;
+      if (action.plannedDate == null) plan.toPlan.push(action);
+      else if (action.plannedDate === day) plan.today.push(action);
+      else if (action.plannedDate < day) plan.prior.push(action);
+    }
+    if (!page.hasMore) return plan;
+  }
+}
+
+export async function planToday(repository, action, day = localDay(), owns = () => true) {
+  if (!canPlan(action)) throw Error('只有待办或进行中的行动可以加入今天。');
+  // Serialize the tail read and append across drawers and windows on this Mac.
+  return withRecordChange(`daily-plan:${action.workspaceId}`, async () => {
+    const {today} = await dailyPlan(repository, day);
+    if (!owns()) return null;
+    const existing = today.find(record => record.entityId === action.entityId);
+    if (existing && existing.revision === action.revision) return {record: existing};
+    const tail = today.at(-1)?.focusPosition ?? 0;
+    const focusPosition = tail + 1;
+    if (!(focusPosition > tail)) throw Error('无法在今天的计划末尾添加行动。');
+    return repository.save({...action, focusPosition, plannedDate: day}, action);
+  });
+}
+
+export function leaveUnplanned(repository, action) {
+  return repository.save({...action, focusPosition: null, plannedDate: null}, action);
+}
+
 export function validateAction(record) {
   if (record.formatVersion !== 1 || record.entityType !== 'action' || !uuid(record.entityId) || !uuid(record.revision) || !uuid(record.workspaceId)) throw Error('Invalid or unsupported action record');
   if (record.deleted !== undefined && typeof record.deleted !== 'boolean') throw Error('Invalid tombstone');
   if (!Array.isArray(record.parents) || record.parents.some(parent => !uuid(parent)) || record.parents.includes(record.revision)) throw Error('Invalid revision parents');
   if (!ACTION_STATES.includes(record.status) || typeof record.description !== 'string' || !record.description.trim()) throw Error('An action needs a description and valid state');
   if (record.focusPosition != null && (!Number.isFinite(record.focusPosition) || !['todo', 'in-progress'].includes(record.status))) throw Error('Invalid focus selection');
+  if (record.plannedDate != null && (record.focusPosition == null || !validDay(record.plannedDate))) throw Error('Invalid planned date');
   if (record.initiativeId !== null && (typeof record.initiativeId !== 'string' || !record.initiativeId.trim())) throw Error('Invalid initiative assignment');
   if (record.dueDate !== null && (!/^\d{4}-\d{2}-\d{2}$/.test(record.dueDate) || new Date(record.dueDate).toISOString().slice(0, 10) !== record.dueDate)) throw Error('Invalid due date');
   if (record.waitingOn !== null && typeof record.waitingOn !== 'string') throw Error('Invalid waiting condition');
@@ -33,7 +82,7 @@ export function validateAction(record) {
   if (typeof record.modifiedAt !== 'string' || !Number.isFinite(Date.parse(record.modifiedAt))) throw Error('Invalid modification time');
   return record;
 }
-export function isOverdue(action, today = new Date().toLocaleDateString('en-CA')) {
+export function isOverdue(action, today = localDay()) {
   return Boolean(action.dueDate && action.dueDate < today && !['completed', 'canceled'].includes(action.status));
 }
 
@@ -394,12 +443,16 @@ export class ActionRepository {
   }
   remove(previous) { return this.save({...previous, deleted: true}, previous); }
   prepare(fields, previous = null, parents = null) {
+    const focusPosition = this.entityType === 'action' && !fields.deleted && ['todo', 'in-progress'].includes(fields.status || 'todo')
+      ? (Object.hasOwn(fields, 'focusPosition') ? fields.focusPosition : previous?.focusPosition ?? null) : null;
+    const plannedDate = focusPosition == null ? null
+      : Object.hasOwn(fields, 'plannedDate') ? fields.plannedDate : previous?.plannedDate ?? null;
     return this.validate({
         ...fields,
         formatVersion: 1, entityType: this.entityType, workspaceId: this.workspaceId,
         entityId: previous?.entityId || this.newId(), revision: this.newId(), parents: parents || (previous ? [previous.revision] : []),
         description: (this.entityType === 'initiative' ? fields.title : fields.description || '').trim(), status: fields.status || 'todo', initiativeId: fields.initiativeId?.trim() || null,
-        focusPosition: this.entityType === 'action' && ['todo', 'in-progress'].includes(fields.status || 'todo') ? (Object.hasOwn(fields, 'focusPosition') ? fields.focusPosition : previous?.focusPosition ?? null) : null,
+        focusPosition, ...(this.entityType === 'action' ? {plannedDate} : {}),
         dueDate: fields.dueDate || null, waitingOn: fields.waitingOn?.trim() || null,
         sources: structuredClone(fields.sources || []), modifiedAt: this.now()
       });

@@ -1,0 +1,105 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {ActionRepository, dailyPlan, leaveUnplanned, localDay, planToday, validateAction} from '../web/actions.js';
+import {storageFixture} from './action-adapter.js';
+
+const friday = '2026-12-18';
+const ids = records => records.map(record => record.entityId);
+
+test('the local calendar determines Today, independent of revision timestamps and deadlines', () => {
+  assert.equal(localDay(new Date(2026, 0, 2, 0, 1)), '2026-01-02');
+  assert.equal(localDay(new Date(2026, 11, 31, 23, 59)), '2026-12-31');
+});
+
+test('an ordered pre-plan workspace upgrades without writing dates or recreating handled selections', async t => {
+  const fixture = await storageFixture();
+  t.after(() => fixture.close());
+  const legacy = new ActionRepository(fixture.adapter);
+  await legacy.open();
+  // Write the original serialized schema, with no plannedDate key even on selected records.
+  const seed = async (description, focusPosition) => {
+    const action = legacy.prepare({description, focusPosition, status:'in-progress', dueDate:'2026-12-01'});
+    delete action.plannedDate;
+    const text = JSON.stringify(action);
+    await legacy.request('actionWrite', {path:`revisions/${action.entityId}/${action.revision}.json`, text});
+    return action;
+  };
+  const a = await seed('Choose', 8), b = await seed('Leave', -1), c = await seed('Keep', 0);
+  const original = join(fixture.root, 'LocalNotesData', 'revisions', a.entityId, a.revision + '.json');
+  const reopen = async () => {
+    const connection = fixture.connect();
+    t.after(() => connection.close());
+    const repo = new ActionRepository(connection.adapter);
+    await repo.open();
+    return repo;
+  };
+  for (let i = 0; i < 2; i++) {
+    const repo = await reopen();
+    const plan = await dailyPlan(repo, friday);
+    assert.deepEqual(plan.today, []);
+    assert.deepEqual(plan.prior, []);
+    assert.deepEqual(plan.toPlan, [b,c,a]);
+    assert.deepEqual(await repo.history(a.entityId), [a]);
+  }
+  const repo = await reopen();
+  const chosen = (await planToday(repo, a, friday)).record;
+  const dropped = (await leaveUnplanned(repo, b)).record;
+  assert.deepEqual(chosen.parents, [a.revision]);
+  assert.deepEqual(dropped.parents, [b.revision]);
+  assert.equal(dropped.plannedDate, null);
+  assert.equal(dropped.focusPosition, null);
+  await fixture.removeIndex();
+  for (let i = 0; i < 2; i++) {
+    const fresh = await reopen();
+    const plan = await dailyPlan(fresh, friday);
+    assert.deepEqual(plan.today, [chosen]);
+    assert.deepEqual(plan.toPlan, [c]);
+    assert.equal((await fresh.history(b.entityId)).length, 2);
+    assert.equal((await fresh.history(a.entityId)).length, 2);
+    assert.equal(await readFile(original, 'utf8'), JSON.stringify(a));
+  }
+});
+
+test('selection is explicit, preserves ordinary edits and expires without changing Action history', async t => {
+  const fixture = await storageFixture();
+  t.after(() => fixture.close());
+  const repo = new ActionRepository(fixture.adapter, {now: () => '2023-03-01T02:00:00Z'});
+  await repo.open();
+  const original = (await repo.save({description:'Work', status:'in-progress', initiativeId:'research', dueDate:'2026-12-01'})).record;
+  const independent = (await repo.save({description:'Undated'})).record;
+  await repo.save({description:'Due today', dueDate:friday});
+  assert.deepEqual((await dailyPlan(repo, friday)).today, []);
+  const selected = (await planToday(repo, original, friday)).record;
+  const next = (await planToday(repo, independent, friday)).record;
+  assert.equal(selected.plannedDate, friday);
+  assert.equal(selected.dueDate, original.dueDate);
+  assert.equal(selected.status, original.status);
+  assert.equal(selected.initiativeId, original.initiativeId);
+  assert.equal(next.dueDate, null);
+  await assert.rejects(leaveUnplanned(repo, original), /changed/);
+  const edited = (await repo.save({description:'Clarified', status:selected.status, initiativeId:selected.initiativeId, dueDate:selected.dueDate}, selected)).record;
+  assert.equal(edited.plannedDate, friday);
+  const reopened = new ActionRepository(fixture.adapter);
+  await reopened.open();
+  assert.deepEqual((await dailyPlan(reopened, friday)).today, [edited, next]);
+  const monday = await dailyPlan(reopened, '2026-12-21');
+  assert.deepEqual(monday.today, []);
+  assert.deepEqual(ids(monday.prior), ids([edited, next]));
+  assert.equal((await reopened.history(edited.entityId)).length, 3);
+  const removed = (await leaveUnplanned(reopened, next)).record;
+  assert.deepEqual(removed.parents, [next.revision]);
+  for (const status of ['completed', 'canceled', 'waiting']) {
+    const retired = (await reopened.save({...edited, status}, (await reopened.query({entityId:edited.entityId})).actions[0])).record;
+    assert.equal(retired.focusPosition, null);
+    assert.equal(retired.plannedDate, null);
+    await assert.rejects(planToday(reopened, retired, friday));
+    await reopened.save({...retired, status:'todo'}, retired);
+    assert.deepEqual(await dailyPlan(reopened, friday), {day:friday, today:[], toPlan:[], prior:[]});
+  }
+  for (const plannedDate of ['2026-02-29', 'not-a-day', '2026-1-1', 42]) {
+    assert.throws(() => validateAction({...selected, plannedDate}), /planned date/);
+  }
+  assert.throws(() => validateAction({...selected, focusPosition:null}), /planned date/);
+});
