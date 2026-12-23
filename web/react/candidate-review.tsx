@@ -68,6 +68,7 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
   }
   return <>{model.cards.map(({record:r,error:cardError,description,dueDate,target,dirty,recovered,stale,disclosures,showEnded=false})=>{
     const editable=candidateEditable(r);
+    const dateConflict = r.candidateType === 'action' && new Set(r.sources.map(s => s.suggestedDate).filter(Boolean)).size > 1;
     const details=(label:string,children:React.ReactNode)=><details className="ui-disclosure" open={disclosures[label]??(label==='确认前编辑建议'&&dirty)} onToggle={e=>c.disclosure(r.entityId,label,e.currentTarget.open)}><summary>{label}</summary>{children}</details>;
     const destination = model.destinations.find(i => i.entityId === target);
     const selectedEnded = destination?.status === 'ended';
@@ -75,22 +76,31 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
     const message = cardError?.message || (editable && blockedAttachment && !showEnded ? candidateDestinationMessage(destination?.title, selectedEnded, false) : '');
     return <article key={`${r.workspaceId}:${r.entityId}`} className="suggestion-card" data-candidate={r.entityId} data-workspace={r.workspaceId} tabIndex={-1} onFocus={()=>c.activate(r.entityId)} aria-label={`建议：${r.description}`}>
       <h3>{types[r.candidateType]}：{r.description}</h3>
-      <div className="candidate-context">
+      <div className="candidate-context" data-date-conflict={dateConflict || undefined}>
         <dl className="candidate-assessment">
           <div><dt>建议归属</dt><dd>{r.placement}</dd></div>
           <div><dt>建议理由</dt><dd>{r.reasoning}</dd></div>
           <div className="candidate-relevance"><dt>当前适用性</dt><dd>{r.relevance}</dd></div>
         </dl>
         <div className="candidate-evidence">
-          <h4>来源证据</h4>
-          {r.sources.map((source,index) => <figure key={`${source.fragmentId}:${index}`}>
-            <blockquote>{source.quote}</blockquote>
-            {source.suggestedDate && <p>建议截止日期：<time dateTime={source.suggestedDate}>{source.suggestedDate}</time></p>}
-            <figcaption>
-              <span>{source.path} [{source.start}–{source.end}]</span>
-              <Button className="quiet ui-compact" disabled={model.busy} aria-label={`打开来源：${source.path}，建议：${r.description}`} onClick={e => c.source(source.path,e.currentTarget)}>打开来源</Button>
-            </figcaption>
-          </figure>)}
+          <h4>{dateConflict ? '来源中的截止日期不一致' : '来源证据'}</h4>
+          {dateConflict && editable && <p>请核对原文，选择一个日期，或留空确认。</p>}
+          <div className="candidate-passages">
+            {r.sources.map(({suggestedDate, ...source},index) => <figure key={`${source.fragmentId}:${index}`}>
+              <blockquote>{source.quote}</blockquote>
+              {suggestedDate && (dateConflict && editable
+                ? <Button className="quiet ui-compact candidate-date-choice" disabled={model.busy}
+                    aria-pressed={dueDate === suggestedDate}
+                    onClick={() => c.dueDate(r.entityId, suggestedDate)}>
+                    选择 <time dateTime={suggestedDate}>{suggestedDate}</time>
+                  </Button>
+                : <p>建议截止日期：<time dateTime={suggestedDate}>{suggestedDate}</time></p>)}
+              <figcaption>
+                <span>{source.path} [{source.start}–{source.end}]</span>
+                <Button className="quiet ui-compact" disabled={model.busy} aria-label={`打开来源：${source.path}，建议：${r.description}`} onClick={e => c.source(source.path,e.currentTarget)}>打开来源</Button>
+              </figcaption>
+            </figure>)}
+          </div>
         </div>
       </div>
       <p className="candidate-receipt ui-feedback" data-state={r.syncState?'failed':r.review?.state==='done'?'saved':undefined} role="status">{model.pendingId===r.entityId?'正在保存决定…':r.syncState?'存在同步冲突，请打开「同步检查」。':r.review?`处理决定：${receipts[r.review.decision]}，${r.review.state==='done'?'已保存':'待恢复'}`:'等待你确认'}</p>

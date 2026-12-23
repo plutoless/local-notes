@@ -17,7 +17,7 @@ function candidateProblem(error, pending) {
 }
 function candidateProblemMessage(error) {
   if (error instanceof CandidateSourceError && error.moved) return `「${error.path}」已移动，无法核验原来源。请在笔记信息中重试更新关联，或核对移动后的笔记并重新分析。`;
-  if (error instanceof CandidateSourceError) return `来源已变化或无法核验。请打开「${error.path}」核对后再试。`;
+  if (error instanceof CandidateSourceError) return `来源已变化或无法核验。请打开「${error.path}」核对后重新分析。`;
   if (error instanceof CandidateDestinationError) return candidateDestinationMessage(error.destination, error.ended, error.pending);
   if (/conflict/i.test(error.message)) return '存在同步冲突，请打开「同步检查」核对后再试。';
   if (/changed/i.test(error.message)) return '工作目录或内容已变化，请重新打开并核对。';
@@ -160,7 +160,7 @@ export class OrganizeScreen {
       covered: this.organization.covered || 0, batches: this.organization.batches || [], settingsPending: Boolean(this.settingsPending)});
   }
   invalidate() {
-    this.organization.batches = null; this.organization.covered = 0; this.state.request = '';
+    this.organization.clearPreview(); this.state.request = '';
     this.status('选择已更新，请重新预览后发送。');
   }
   openSettings() {

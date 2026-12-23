@@ -251,6 +251,16 @@ details { overflow-wrap: anywhere; }
 .candidate-assessment dd { margin: 0; }
 .candidate-relevance { border-inline-start: 2px solid var(--warning); padding-inline-start: 12px; }
 .candidate-evidence figure { margin: 0; }
+.candidate-context[data-date-conflict] { grid-template-columns: minmax(0, 1fr); }
+[data-date-conflict] .candidate-evidence > p { margin: 0 0 12px; font-size: 13px; color: var(--workspace-muted); }
+[data-date-conflict] .candidate-date-choice { margin-top: 8px; }
+[data-date-conflict] .candidate-date-choice[aria-pressed="true"] { background: var(--pressed); box-shadow: inset 0 0 0 1px currentColor; }
+@media (min-width: 701px) {
+  [data-date-conflict] .candidate-assessment { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  [data-date-conflict] .candidate-passages { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  [data-date-conflict] .candidate-passages figure + figure { border: 0; padding: 0; margin: 0; }
+  [data-date-conflict] .candidate-passages figure:nth-child(even) { border-inline-start: 1px solid var(--workspace-divider); padding-inline-start: 16px; }
+}
 .candidate-evidence figure + figure { border-top: 1px solid var(--workspace-divider); margin-top: 8px; padding-top: 8px; }
 .candidate-evidence blockquote { border-inline-start: 2px solid var(--line); margin: 0; padding-inline-start: 12px; white-space: pre-wrap; }
 .candidate-evidence figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin-top: 4px; }
