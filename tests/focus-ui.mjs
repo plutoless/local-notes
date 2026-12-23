@@ -1,3 +1,4 @@
+import {dailyPlanJourney} from './daily-plan-journey.js';
 import {closeSavedAction, closeNoteInfo, captureNote, moveNote} from './form-journeys.js';
 import {readFile, writeFile, readdir, stat, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -9,7 +10,7 @@ let activeFixture = fixture;
 const browser = await chromium.launch({headless: true, ...(process.env.CHROME_PATH ? {executablePath: process.env.CHROME_PATH} : {})});
 await mkdir('build', {recursive: true});
 try {
-  const page = await browser.newPage({viewport: {width: 1180, height: 800}});
+  const page = await browser.newPage({deviceScaleFactor: 2, viewport: {width: 1180, height: 800}});
   const bridgeCalls = [];
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   const sourcePath = join(fixture.root, 'reference.md');
@@ -235,5 +236,10 @@ try {
   console.log('Contrast ratios:', contrast);
   assert.deepEqual(errors, []);
   assert.equal(bridgeCalls.filter(c => ['list', 'read'].includes(c)).length, 1);
-  console.log('PASS: default Focus, empty selection, Action entry points, persisted order and next-step cue across expansion, paging, reorder, removal and reload, waiting condition without false overdue, source validation, and existing utilities.');
+  activeFixture = await storageFixture();
+  try {
+    await dailyPlanJourney(page, activeFixture);
+    assert.deepEqual(errors, []);
+  } finally { await activeFixture.close(); }
+  console.log('PASS: Today, empty selection, Action entry points, persisted order and next-step cue across expansion, paging, reorder, removal and reload, waiting condition without false overdue, source validation, and existing utilities.');
 } finally { await browser.close(); await fixture.close(); }
