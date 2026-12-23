@@ -15,7 +15,7 @@ export async function endingJourney(page, fixture) {
   }
   async function reload() {
     await page.reload();
-    await page.getByRole('heading', {name: '当前重点', level: 2, exact: true}).waitFor();
+    await page.getByRole('heading', {name: '今天', level: 2, exact: true}).waitFor();
     await page.locator('[data-view=initiatives]').click();
   }
   async function restore() {

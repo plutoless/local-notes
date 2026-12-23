@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {focusDirections, focusPosition, focusReturnIndex} from '../web/react/focus-model.ts';
+import {focusDirections, focusMoves, focusPosition, focusReturnIndex} from '../web/react/focus-model.ts';
 
 test('priority operations follow the full ordering across visible page boundaries', () => {
   assert.deepEqual(focusDirections(0, 1, false, false), []);
@@ -31,4 +31,25 @@ test('focus reordering rejects unavailable or unrepresentable slots before persi
   assert.throws(()=>focusPosition([{focusPosition:0}],0,0));
   assert.throws(()=>focusPosition([{focusPosition:1},{focusPosition:1+Number.EPSILON},{focusPosition:3}],2,-1));
   assert.throws(()=>focusPosition([{focusPosition:Number.MAX_VALUE},{focusPosition:1}],1,-1));
+});
+
+test('a move swaps only the requested pair, even inside or between tied groups', () => {
+  for (const ranks of [[1,2,2], [1,1,2], [1,1,2,2], [0,1,1,1,1,1,1,2], Array(11).fill(0)]) {
+    const original = ranks.map((_, index) => index);
+    for (const index of original) for (const direction of [-1,1]) {
+      const other = index + direction;
+      if (ranks[other] == null) continue;
+      const rows = ranks.map((focusPosition,id) => ({id,focusPosition}));
+      const expected = [...original];
+      [expected[index], expected[other]] = [other,index];
+      const moves = focusMoves(rows, index, direction);
+      if (ranks.length === 3) assert.equal(moves.length, 1);
+      for (const move of moves) {
+        rows[move.index].focusPosition = move.position;
+        const ordered = rows.toSorted((a,b) => a.focusPosition - b.focusPosition || a.id - b.id);
+        assert.deepEqual(ordered.map(row => row.id), move === moves.at(-1) ? expected : original);
+      }
+    }
+  }
+  assert.equal(focusMoves(Array(5).fill({focusPosition:2}), 2, 1, true, true), null);
 });

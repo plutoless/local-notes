@@ -22,7 +22,11 @@ export function conflictView(history, state) {
   record.deleted = false;
   record.description = `[${record.syncState === 'incomplete' ? 'Sync incomplete' : 'Conflict'}] ${record.description}`;
   if (record.entityType === 'initiative') record.title = record.description;
-  const positions = [...history.values()].map(version => version.focusPosition).filter(Number.isFinite);
-  record.focusPosition = record.entityType === 'action' && positions.length ? Math.min(...positions) : null;
+  // A placeholder is not a planning decision. Only the reviewed versions
+  // carry dates and positions until the user resolves the conflict.
+  if (record.entityType === 'action') {
+    record.focusPosition = null;
+    record.plannedDate = null;
+  }
   return record;
 }

@@ -1,3 +1,4 @@
+import {routePackagedPage} from './packaged-page.js';
 import {enterNoteEditing} from './form-journeys.js';
 import {readFile, writeFile, readdir, stat, mkdir, rename} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -8,7 +9,14 @@ const evidence = process.env.TASK_EVIDENCE_DIR || 'build/task-lifecycle';
 
 const fixture = await storageFixture();
 let activeFixture = fixture, alternateFixture;
-let delayTopic = false, releaseTopic, holdQuery = false, releaseQuery, startQuery;
+let pendingWrite, holdQuery = false, releaseQuery, startQuery;
+// A disabled form can precede the write by several async repository reads.
+function holdWrite() {
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  pendingWrite = {started, release};
+  const timeout = setTimeout(() => started.reject(Error('No queued actionWrite')), 10000);
+  return {started:started.promise.finally(() => clearTimeout(timeout)), release:release.resolve};
+}
 const queryStarted = new Promise(resolve=>{startQuery=resolve;});
 let holdNote = false, releaseNote, failNote = false, holdRead = false, releaseRead, startRead;
 let readStarted = new Promise(resolve => {startRead=resolve;});
@@ -25,7 +33,12 @@ try {
       if (request.cmd === 'read' && request.path === 'slow.md' && holdRead) { holdRead=false; startRead(); await new Promise(resolve=>{releaseRead=resolve;}); }
       if (request.cmd === 'save' && failNote) throw Error('Injected note write failure');
       if (request.cmd === 'save' && holdNote) { holdNote = false; await new Promise(resolve => { releaseNote = resolve; }); }
-      if (request.cmd === 'actionWrite' && delayTopic) { delayTopic = false; await new Promise(resolve=>{releaseTopic=resolve;}); }
+      if (request.cmd === 'actionWrite' && pendingWrite) {
+        const write = pendingWrite;
+        pendingWrite = null;
+        write.started.resolve();
+        await write.release.promise;
+      }
       if (request.cmd === 'workspace' || request.cmd === 'metadata' || (request.cmd.startsWith('action') || request.cmd.startsWith('reference'))) {
         const result = await activeFixture.adapter(request.cmd, request);
         if(delayedQuery) await page.evaluate(()=>window.delayedQueryReturned=true);
@@ -51,11 +64,7 @@ try {
     } catch (error) { return {error: error.message}; }
   });
   await page.addInitScript(() => { window.NotesNative = {request: async message => { const request = JSON.parse(message); window.nativeReply(request.id, await window.bridge(request));if(request.cmd==='read'){window.readCompletions ||= {};window.readCompletions[request.path]=(window.readCompletions[request.path]||0)+1;}if(request.path==='slow.md')window.slowReadReturned=true; }}; });
-  await page.route('https://notes.test/**', async route => {
-    const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';
-    if (!['assets/react-host.js', 'assets/react-host.css', 'index.html', 'style.css', 'app.js', 'global-search.js', 'search-screen.js', 'presentation-labels.js', 'directory-label.js', 'presentation.js', 'task-drafts.js', 'core.js', 'bridge.js', 'actions.js', 'action-screen.js', 'initiatives.js', 'initiative-screen.js', 'library.js', 'library-screen.js', 'focus-screen.js', 'reading-history.js', 'revision-graph.js', 'sync-screen.js', 'organization.js', 'organize-screen.js'].includes(name)) return route.abort();
-    await route.fulfill({body: await readFile(process.env.INITIATIVE_ASSETS_DIR ? join(process.env.INITIATIVE_ASSETS_DIR, name) : new URL('../build/web/' + name, import.meta.url)), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
-  });
+  await routePackagedPage(page, process.env.INITIATIVE_ASSETS_DIR);
   const workspace = await fixture.adapter('workspace');
   const {ActionRepository} = await import('../web/actions.js');
   const repository = new ActionRepository(fixture.adapter); await repository.open();
@@ -70,7 +79,7 @@ try {
     await enterNoteEditing(page);
   };
   await page.goto('https://notes.test/');
-  await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  await page.getByRole('heading',{name:'最近笔记',exact:true,level:1}).waitFor();
   await page.locator('[data-view=notes]').click();
   await openReference();
   await page.locator('#editor').waitFor({state:'visible'});
@@ -106,7 +115,7 @@ try {
   await page.locator('[data-view=focus]').click();
   await page.locator('[data-view=notes]').evaluate(n=>n.click());
   assert.equal(await page.locator('#editor').isVisible(),true);
-  releaseNote();await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  releaseNote();await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
   assert.match(await readFile(sourcePath,'utf8'),/延迟提交的笔记/);await retained();
   await page.locator('[data-view=notes]').click();await openReference();
   failNote=true;await page.locator('#body').evaluate(n=>{n.value='失败笔记';n.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-view=focus]').click();});
@@ -122,7 +131,7 @@ try {
   // Capture invalid/failing input can always be discarded, and never returns on reload.
   await page.locator('#new').click();await page.locator('#capture-title').fill('放弃的随手记');
   await page.keyboard.press('Escape');await choose('放弃更改并离开');
-  await page.reload();await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  await page.reload();await page.getByRole('heading',{name:'最近笔记',exact:true,level:1}).waitFor();
   await page.locator('#new').click();assert.equal(await page.locator('#capture-title').inputValue(),'');
   await page.locator('#capture-title').fill('保存后离开的随手记');await page.keyboard.press('Escape');await choose('保存并离开');
   assert.equal(await page.locator('#note-task-drawer').evaluate(n=>n.open),false);
@@ -135,10 +144,10 @@ try {
   await page.keyboard.press('Escape');await choose('保存并离开');
   await decision.waitFor();await choose('放弃更改并离开');
   await page.locator('#library-create-topic').click();assert.equal(await page.locator('#topic-name').inputValue(),'');
-  await page.locator('#topic-name').fill('主题延迟写入');delayTopic=true;
+  await page.locator('#topic-name').fill('主题延迟写入');const topicWrite = holdWrite();
   await page.locator('#topic-drawer .primary').click();await page.waitForFunction(()=>document.querySelector('#topic-name').disabled);
   await page.keyboard.press('Escape');assert.equal(await page.locator('#topic-drawer').evaluate(n=>n.open),true);
-  releaseTopic();await page.locator('#topic-drawer').waitFor({state:'hidden'});await retained();
+  await topicWrite.started; topicWrite.release();await page.locator('#topic-drawer').waitFor({state:'hidden'});await retained();
   if(await page.locator('#notice button').isVisible()) await page.locator('#notice button').click();
   // Explicitly opening another action must retain an unrelated recovered draft.
   await page.locator('[data-view=focus]').click();await page.getByRole('button',{name:'全部行动',exact:true}).click();
@@ -146,25 +155,26 @@ try {
   await page.locator('#action-description').fill('要放弃的行动');await page.keyboard.press('Escape');await choose('放弃更改并离开');
   await page.locator('#action-new').click();assert.equal(await page.locator('#action-description').inputValue(),'');
   await page.locator('#action-description').fill('保存并离开的行动');await page.keyboard.press('Escape');await choose('保存并离开');
-  await page.getByRole('heading',{name:'保存并离开的行动',exact:true}).click();
+  await page.locator('#items [data-entity-id]').getByText('保存并离开的行动',{exact:true}).click();
   await page.locator('#action-drawer').waitFor({state:'visible'});
   const description=await page.locator('#action-description').inputValue();
   await page.locator('#action-description').fill('');await page.keyboard.press('Escape');await choose('保存并离开');await decision.waitFor();await choose('放弃更改并离开');
-  await page.getByRole('heading',{name:description,exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});assert.equal(await page.locator('#action-description').inputValue(),description);await page.keyboard.press('Escape');
-  await page.getByRole('heading',{name:description,exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});
-  await page.locator('#action-description').fill('延迟提交的行动');delayTopic=true;
+  await page.locator('#items [data-entity-id]').getByText(description,{exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});assert.equal(await page.locator('#action-description').inputValue(),description);await page.keyboard.press('Escape');
+  await page.locator('#items [data-entity-id]').getByText(description,{exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});
+  await page.locator('#action-description').fill('延迟提交的行动');const actionWrite = holdWrite();
   await page.locator('#action-save').click();await page.waitForFunction(()=>document.querySelector('#action-form').inert);
   await page.locator('[data-view=focus]').evaluate(n=>n.click());
   await page.locator('[data-view=notes]').evaluate(n=>n.click());
   assert.equal(await page.locator('#action-drawer').evaluate(n=>n.open),true);
-  releaseTopic();await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  await actionWrite.started; actionWrite.release();await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
   await repository.recover();assert.equal((await repository.query({search:'延迟提交的行动'})).actions.length,1);
   assert.equal(await page.evaluate(()=>window.hasUnsavedChanges()),false);
   await retained();
   // Initiative metadata: discarded invalid fields do not remove the saved record.
   await page.locator('[data-view=initiatives]').click();await page.locator('#initiative-new').click();
   await page.locator('#initiative-title').fill('事项三向离开');await page.keyboard.press('Escape');await choose('保存并离开');
-  await page.getByRole('heading',{name:'事项三向离开',exact:true}).click();await page.locator('#workspace-overview').click();
+  await page.locator('#items [data-initiative-id]').filter({hasText:'事项三向离开'}).click();
+  await page.locator('#workspace-overview').click();
   await page.locator('#initiative-title').fill('');await page.keyboard.press('Escape');await choose('放弃更改并离开');
   await page.locator('#workspace-overview').click();await page.locator('#initiative-drawer').waitFor({state:'visible'});assert.equal(await page.locator('#initiative-title').inputValue(),'事项三向离开');await page.keyboard.press('Escape');
   holdQuery=true;await page.locator('#workspace-overview').click();await queryStarted;
@@ -177,16 +187,16 @@ try {
   await page.locator('[data-view=focus]').click();await page.getByRole('button',{name:'全部行动',exact:true}).click();
   await page.locator('#action-new').click();await page.locator('#action-description').fill('创建后继续编辑');await page.locator('#action-save').click();
   await page.locator('#action-save-state').filter({hasText:/^已保存到本地$/}).waitFor();await page.locator('#action-description').fill('创建后未提交的后续编辑');
-  await page.reload();await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();await page.getByRole('button',{name:'全部行动',exact:true}).click();
+  await page.reload();await page.getByRole('heading',{name:'最近笔记',exact:true,level:1}).waitFor();await page.getByRole('button',{name:'全部行动',exact:true}).click();
   // Recovery is explicit; record A may be offered first, and stays uncommitted.
   const draftEntries=await page.evaluate(()=>Object.entries(localStorage).filter(([key])=>key.startsWith('action-draft:')));
   const followup=draftEntries.find(([,value])=>value.includes('创建后未提交的后续编辑'));assert.ok(followup);assert.ok(!followup[0].endsWith(':new'));
   const created=(await repository.query({search:'创建后继续编辑'})).actions[0];
-  await page.getByRole('heading',{name:'创建后继续编辑',exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});assert.equal(await page.locator('#action-description').inputValue(),'创建后未提交的后续编辑');
+  await page.locator('#items [data-entity-id]').getByText('创建后继续编辑',{exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});assert.equal(await page.locator('#action-description').inputValue(),'创建后未提交的后续编辑');
   await page.keyboard.press('Escape');await choose('放弃更改并离开');await retained();
   await page.locator('#action-new').click();await page.keyboard.press('Escape');
   await page.locator('#new').click();await page.locator('#capture-title').fill('x');await page.locator('#capture-title').fill('');
-  assert.equal(await page.evaluate(()=>window.hasUnsavedChanges()),false);await page.reload();await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();await page.locator('#new').click();
+  assert.equal(await page.evaluate(()=>window.hasUnsavedChanges()),false);await page.reload();await page.getByRole('heading',{name:'最近笔记',exact:true,level:1}).waitFor();await page.locator('#new').click();
   assert.equal(await page.evaluate(()=>window.hasUnsavedChanges()),false);await page.keyboard.press('Escape');
   await writeFile(join(fixture.root,'slow.md'),'# 延迟读取\n\n旧读取');
   await page.locator('[data-view=notes]').click();await page.locator('#library-refresh').click();

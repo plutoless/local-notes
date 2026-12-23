@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 // Exercise the shipped controller, including its generated presentation import.
 import {FocusScreen} from '../build/web/focus-screen.js';
+import {localDay} from '../web/actions.js';
 
 test('a released or replaced home cannot reclaim the visible legacy list after a delayed query', async()=>{
   const previous=globalThis.document;
@@ -66,11 +67,15 @@ test('late pagination failure preserves replacement loading status and navigatio
     for(const replaced of [false,true]) {
       let reject;const pending=new Promise((_,fail)=>reject=fail);
       const repository={query:()=>pending}, actions={repository}, notices=[];
-      const screen=new FocusScreen(actions,{repository},()=>{},message=>notices.push(message));screen.active=true;screen.focusOffset=0;
-      const result=screen.pageFocus(99);
-      if(replaced){screen.release();actions.repository={};screen.focusOffset=0;globalThis.document.querySelector('#index-state').textContent='新工作区正在载入…';}
+      const screen=new FocusScreen(actions,{repository},()=>{},message=>notices.push(message));screen.active=true;
+      screen.pageRepository=repository;
+      screen.request=1;
+      screen.model={day:localDay(), pages:{earlier:{actions:[{entityId:'kept'}], offset:99, limit:99, hasMore:true}}};
+      const result=screen.pageFocus('earlier',198,99);
+      if(replaced){screen.release();actions.repository={};globalThis.document.querySelector('#index-state').textContent='新工作区正在载入…';}
       reject(Error('Controlled pagination failure'));await result;
-      assert.equal(screen.focusOffset,0);
+      assert.equal(screen.model.pages.earlier.offset,99);
+      assert.equal(screen.model.pages.earlier.actions[0].entityId,'kept');
       assert.equal(globalThis.document.querySelector('#index-state').textContent,replaced?'新工作区正在载入…':'');
       assert.deepEqual(notices,replaced?[]:['Controlled pagination failure']);
     }
@@ -91,4 +96,43 @@ test('superseded home reads do not propagate stale errors, while current reads r
     response=Promise.reject(Error('Released query failure'));
     const released=screen.show();screen.release();assert.equal(await released,undefined);
   }finally{globalThis.document=previous;}
+});
+
+test('a group page and a background refresh can finish in either order without losing focus or loading state', async () => {
+  const previous = globalThis.document;
+  const nodes = new Map();
+  const row = {dataset:{focusRow:'next'}, closest:()=>null, focus() { globalThis.document.activeElement = this; }};
+  const node = () => ({classList:{add(){}, remove(){}}, closest:()=>null, querySelectorAll:()=>[row]});
+  globalThis.document = {activeElement:node(), querySelector(selector) {
+    if (!nodes.has(selector)) nodes.set(selector, node());
+    return nodes.get(selector);
+  }};
+  try {
+    for (const pageFirst of [true, false]) {
+      globalThis.document.activeElement = node();
+      const pending = Promise.withResolvers();
+      let pause = false;
+      const repository = {query:async ({planGroup, offset}) => {
+        if (pause && planGroup === 'earlier' && Boolean(offset) !== pageFirst) await pending.promise;
+        const entityId = offset ? 'next' : pause ? 'refreshed' : 'first';
+        return {actions:[{entityId}], hasMore:!offset};
+      }};
+      const screen = new FocusScreen({repository}, {repository}, () => {}, assert.fail);
+      screen.active = true;
+      screen.mount = () => {};
+      try {
+        await screen.show();
+        pause = true;
+        const refresh = screen.show();
+        const page = screen.pageFocus('earlier', 99, 99);
+        await (pageFirst ? page : refresh);
+        pending.resolve();
+        await Promise.all([page, refresh]);
+        assert.equal(screen.model.pages.earlier.actions[0].entityId, 'next');
+        assert.equal(screen.model.pages.today.actions[0].entityId, 'refreshed');
+        assert.equal(globalThis.document.querySelector('#index-state').textContent, '');
+        assert.equal(globalThis.document.activeElement, row);
+      } finally { screen.release(); }
+    }
+  } finally { globalThis.document = previous; }
 });

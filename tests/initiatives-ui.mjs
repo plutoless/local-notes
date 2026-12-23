@@ -1,3 +1,5 @@
+import {routePackagedPage} from './packaged-page.js';
+import {activityJourney} from './initiative-activity-journey.js';
 import {showReaderDetails, enterNoteEditing} from './form-journeys.js';
 import {closeSavedAction, closeNoteInfo, captureNote, moveNote} from './form-journeys.js';
 import {readFile, writeFile, readdir, stat, mkdir, rename, rm} from 'node:fs/promises';
@@ -7,7 +9,7 @@ import {chromium} from 'playwright';
 import {InitiativeRepository} from '../web/initiatives.js';
 import {storageFixture} from './action-adapter.js';
 const fixture = await storageFixture();
-let activeFixture = fixture;
+let activeFixture = fixture, partialScan;
 const browser = await chromium.launch({headless: true, ...(process.env.CHROME_PATH ? {executablePath: process.env.CHROME_PATH} : {})});
 await mkdir('build', {recursive: true});
 try {
@@ -24,6 +26,7 @@ try {
       if (request.cmd === 'actionQuery' && request.entityType === 'initiative' && queryGate) { const gate = queryGate; queryGate = null; await gate; }
       if (request.cmd === 'workspace' || request.cmd === 'metadata' || (request.cmd.startsWith('action') || request.cmd.startsWith('reference'))) {
         const result = await activeFixture.adapter(request.cmd, request);
+        if (request.cmd === 'metadata' && partialScan) return partialScan(result);
         return result;
       }
       const workspace = await activeFixture.adapter('workspace');
@@ -46,13 +49,12 @@ try {
     } catch (error) { return {error: error.message, code: error.code}; }
   });
   await page.addInitScript(() => { window.NotesNative = {request: async message => { const request = JSON.parse(message); window.nativeReply(request.id, await window.bridge(request)); if (request.cmd === 'actionQuery' && request.search === 'Only in workspace B') window.__heldQueryDelivered = true; }}; });
-  await page.route('https://notes.test/**', async route => {
-    const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';
-    if (!['assets/react-host.js', 'assets/react-host.css', 'index.html', 'style.css', 'app.js', 'global-search.js', 'meaning-search.js', 'search-screen.js', 'presentation-labels.js', 'directory-label.js', 'presentation.js', 'task-drafts.js', 'core.js', 'bridge.js', 'actions.js', 'action-screen.js', 'initiatives.js', 'initiative-screen.js', 'library.js', 'library-screen.js', 'focus-screen.js', 'reading-history.js', 'revision-graph.js', 'sync-screen.js', 'organization.js', 'organize-screen.js'].includes(name)) return route.abort();
-    await route.fulfill({body: await readFile(new URL('../build/web/' + name, import.meta.url)), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
-  });
+  await routePackagedPage(page);
+  activeFixture = await storageFixture();
+  try { await activityJourney(page, activeFixture, bridgeCalls, scan => { partialScan = scan; }); }
+  finally { partialScan = null; await activeFixture.close(); activeFixture = fixture; }
   await page.goto('https://notes.test/');
-  await page.getByRole('heading', {name: '当前重点', exact: true, level: 2}).waitFor();
+  await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor();
   await page.locator('nav [data-view=focus]').click(); await page.getByRole('button', {name: '全部行动', exact: true}).click();
   await page.getByText('还没有行动。', {exact: false}).waitFor();
   const metadata = async () => { await closeSavedAction(page); if (!await page.locator('#initiative-drawer').evaluate(n=>n.open)) await page.locator('#workspace-overview').click(); await page.locator('#initiative-drawer').waitFor({state:'visible'}); };
@@ -137,7 +139,7 @@ try {
   await page.locator('#initiative-save').click();
   await page.locator('#initiative-save-state').filter({hasText: /未保存的编辑仍保留/}).waitFor({state:'attached'});
   assert.equal(await page.locator('#initiative-title').inputValue(), 'Release planning');
-  await page.reload(); await page.getByRole('heading', {name: '当前重点', exact: true, level: 2}).waitFor(); await page.locator('nav [data-view=focus]').click(); await page.getByRole('button', {name: '全部行动', exact: true}).click();
+  await page.reload(); await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor(); await page.locator('nav [data-view=focus]').click(); await page.getByRole('button', {name: '全部行动', exact: true}).click();
   await closeSavedAction(page); await closeNoteInfo(page); await page.locator('[data-view="initiatives"]').click();
   await page.getByRole('button',{name:'恢复事项草稿',exact:true}).click(); await page.locator('#initiative-save-state').filter({hasText: /已恢复事项草稿/}).waitFor({state:'attached'});
   const receipt = page.locator('#initiative-committed-actions');
@@ -202,7 +204,7 @@ try {
   await page.locator('#action-initiative').selectOption(initiativeId);
   fixture.fail((cmd, args) => cmd === 'actionWrite' && args.path.startsWith('revisions/'));
   await page.locator('#action-save').click(); await page.locator('#action-save-state').filter({hasText:/未保存的编辑仍保留/}).waitFor();
-  await page.reload(); await page.getByRole('heading', {name: '当前重点', exact: true, level: 2}).waitFor(); await page.locator('nav [data-view=focus]').click(); await page.getByRole('button', {name: '全部行动', exact: true}).click(); await page.getByRole('button',{name:'恢复行动草稿',exact:true}).click(); await page.getByText(/已恢复行动草稿/).waitFor();
+  await page.reload(); await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor(); await page.locator('nav [data-view=focus]').click(); await page.getByRole('button', {name: '全部行动', exact: true}).click(); await page.getByRole('button',{name:'恢复行动草稿',exact:true}).click(); await page.getByText(/已恢复行动草稿/).waitFor();
   assert.equal(await page.locator('#action-initiative').inputValue(), initiativeId);
   await page.locator('#action-save').click(); await page.locator('#action-save-state').filter({hasText: /^已保存到本地$/}).waitFor();
   await page.locator('#action-open-initiative').click();
@@ -273,7 +275,7 @@ try {
   await rename(sourcePath, join(fixture.root, 'moved-reference.md'));
   await rm(join(fixture.privateRoot, 'Workspaces', workspaceId, 'references.sqlite'));
   await page.reload();
-  await page.getByRole('heading', {name: '当前重点', exact: true, level: 2}).waitFor();
+  await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor();
   await closeSavedAction(page); await closeNoteInfo(page); await page.locator('[data-view="initiatives"]').click();
   await page.locator('#items [data-initiative-id]').filter({hasText:'Release planning'}).click();
   await metadata();

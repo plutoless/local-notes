@@ -6,8 +6,9 @@ export {readerView} from './reader';
 export {mountLibraryCatalogue} from './catalogue';
 export {noteReply} from './library-model';
 
+export {todaySidebar} from './today-sidebar';
 export {focusView} from './focus';
-export {focusPosition, focusReturnIndex} from './focus-model';
+export {focusMoves, focusReturnIndex} from './focus-model';
 export {shellView, shellUpdate} from './shell';
 export {organizationView} from './organization';
 export {syncView, fileConflictView} from './sync';
@@ -23,7 +24,7 @@ export {CollectionContexts} from './browse-context';
 export {searchView} from './search';
 export {searchRows} from './search-model';
 
-export {mountInitiativeControls, initiativeRows, initiativeLinks, initiativeActions, initiativeDecisions, mountInitiativeSource, openInitiativeAction} from './initiatives';
+export {mountInitiativeControls, initiativeRows, initiativeLinks, initiativeNoteCheck, initiativeActions, initiativeDecisions, mountInitiativeSource, openInitiativeAction} from './initiatives';
 export {initiativeSources, initiativeEnding} from './initiative-model';
 
 export {candidateReviewView} from './candidate-review';
@@ -32,6 +33,8 @@ export {readCandidateDraft, candidateDestinationMessage} from '../candidate-revi
 export {drawerContent, leaveContent} from './overlays';
 export {actionControl, feedbackContent} from './presentation';
 export {mountDocument} from './document';
-export {taskFormView} from './note-forms';
+export {captureBarView, taskFormView} from './note-forms';
 export {mountFoundationCatalogue} from './foundation-catalogue';
 export {receiptView} from './presentation';
+export {attachmentFiles, readAttachment, attachmentMarkdown, bindNoteAttachments, bindCaptureAttachments} from '../attachments.js';
+export {bindMarkdownPaste} from './markdown-paste';

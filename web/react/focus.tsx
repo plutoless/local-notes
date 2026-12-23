@@ -4,21 +4,24 @@ import {flushSync} from 'react-dom';
 import {Button} from './components';
 import {ActionStatus} from './actions';
 import {focusDirections} from './focus-model';
+import {PlanControls, PriorSelections, type ChangePage, type PlanGroup, type PlanPage} from './prior-selections';
 import './focus-workspace.css';
 
-export interface FocusAction {entityId:string; description:string; status:string; dueDate?:string|null; waitingOn?:string|null; focusPosition:number|null}
+export interface FocusAction {entityId:string; description:string; status:string; dueDate?:string|null; waitingOn?:string|null; plannedDate?:string|null; focusPosition:number|null}
 export interface FocusInitiative {entityId:string; title:string; progress?:string}
 export interface ReadingEntry {path:string; title:string; fingerprint:string; scroll:Record<string,number>}
 interface Page<T> {actions:T[]; hasMore:boolean}
 export interface FocusModel {
-  focused:Page<FocusAction>; waiting:Page<FocusAction>; initiatives:Page<FocusInitiative>;
-  recent:ReadingEntry[]; limit:number; offset:number; priorityBusy?:boolean;
+  day:string; pages:Record<PlanGroup, PlanPage>;
+  waiting:Page<FocusAction>; initiatives:Page<FocusInitiative>;
+  recent:ReadingEntry[]; priorityBusy?:boolean;
 }
 export interface FocusCallbacks {
   openAction:(action:FocusAction|null, opener:HTMLButtonElement)=>unknown; navigate:(view:string)=>unknown;
   createInitiative:()=>unknown; openInitiative:(record:FocusInitiative, opener:HTMLButtonElement)=>unknown;
+  plan:(action:FocusAction, control:HTMLButtonElement)=>unknown;
   recover:()=>unknown; remove:(action:FocusAction, control:HTMLButtonElement)=>unknown; move:(action:FocusAction,direction:number,control:HTMLButtonElement)=>unknown;
-  more:()=>unknown; page:(offset:number)=>unknown; waiting:()=>unknown;
+  page:ChangePage; waiting:()=>unknown;
   resume:(entry:ReadingEntry, opener:HTMLButtonElement)=>unknown; removeReading:(path:string, control:HTMLButtonElement)=>unknown;
   status:(value:string)=>string; overdue:(action:FocusAction)=>boolean;
 }
@@ -47,11 +50,11 @@ function FocusDisclosure({className, focusKey, title, label, description, childr
 
 export function FocusContent({model:m, callbacks:c}:{model:FocusModel; callbacks:FocusCallbacks}) {
   const descriptionId = useId();
-  const visibleCount = Math.min(m.focused.actions.length, m.limit);
-  const hasNext = m.focused.hasMore || m.focused.actions.length > m.limit;
-  const actionRow = (action:FocusAction, index?:number) => {
+  const {today} = m.pages;
+  const actionRow = (action:FocusAction, position?:number|'toPlan'|'prior', showDate = false) => {
+    const index = typeof position === 'number' ? position : undefined;
     const overdue = Boolean(action.dueDate && c.overdue(action));
-    const isNext = m.offset === 0 && index === 0;
+    const isNext = today.offset === 0 && index === 0;
     const rowId = `${descriptionId}-${action.entityId}`;
     const description = [isNext && `${rowId}-next`, `${rowId}-status`, action.waitingOn && `${rowId}-waiting`].filter(Boolean).join(' ');
     return <div className="card focus-row" key={action.entityId}>
@@ -63,21 +66,25 @@ export function FocusContent({model:m, callbacks:c}:{model:FocusModel; callbacks
           </span>
           <span className="row-meta focus-action-meta" id={`${rowId}-status`}>
             <ActionStatus status={action.status} label={c.status(action.status)}/>
-            {action.dueDate && <span className={overdue ? 'action-overdue' : undefined}>{action.dueDate}{overdue && ' · 已逾期'}</span>}
+            {showDate && action.plannedDate && <time dateTime={action.plannedDate}>计划于 {action.plannedDate}</time>}
+            {action.dueDate && <span className={overdue ? 'action-overdue' : undefined}>截止 {action.dueDate}{overdue && ' · 已逾期'}</span>}
           </span>
           {action.waitingOn && <span className="waiting-condition" id={`${rowId}-waiting`}>{action.waitingOn}</span>}
         </span>
       </Button>
-      {index !== undefined && <FocusDisclosure className="row-menu" focusKey={'action:' + action.entityId} label={`管理：${action.description}`}>
-        {focusDirections(index, visibleCount, m.offset > 0, hasNext).map(direction =>
+      {position !== undefined && <FocusDisclosure className="row-menu" focusKey={'action:' + action.entityId} label={`管理：${action.description}`}>
+        {index === undefined
+          ? <Button disabled={m.priorityBusy} className="quiet ui-compact" onClick={event => c.plan(action, event.currentTarget)}>{position === 'prior' ? '继续到今天' : '加入今天'}</Button>
+          : focusDirections(index, today.actions.length, today.offset > 0, today.hasMore).map(direction =>
           <Button disabled={m.priorityBusy} key={direction} className="quiet ui-compact" onClick={event => c.move(action, direction, event.currentTarget)}>{direction < 0 ? '上移' : '下移'}</Button>)}
-        <Button disabled={m.priorityBusy} className="danger ui-compact" onClick={event => c.remove(action, event.currentTarget)}>移出重点</Button>
+        <Button disabled={m.priorityBusy} className="danger ui-compact" onClick={event => c.remove(action, event.currentTarget)}>{index === undefined ? '暂不安排' : '移出今天'}</Button>
       </FocusDisclosure>}
     </div>;
   };
   return <>
     <header className="home-tools">
-      <h2 className="ui-heading">当前重点</h2>
+      <h2 className="ui-heading">今天</h2>
+      <time className="plan-day" dateTime={m.day}>{m.day}</time>
       <Button busyOnAction className="quiet ui-compact focus-new-action" onClick={event => c.openAction(null, event.currentTarget)}>新建行动</Button>
       <Button busyOnAction className="quiet ui-compact" onClick={() => c.navigate('actions')}>全部行动</Button>
       <FocusDisclosure className="home-utilities" focusKey="utilities" title="更多操作">
@@ -88,16 +95,13 @@ export function FocusContent({model:m, callbacks:c}:{model:FocusModel; callbacks
     </header>
     <section className="focus-priorities" data-focus-section="priorities">
       <h2 className="ui-heading">优先处理</h2>
-      {!m.focused.actions.length && <div className="focus-empty">
-        <p>暂无重点行动。</p><Button busyOnAction className="quiet ui-compact" onClick={() => c.navigate('actions')}>选择重点行动</Button>
+      {!today.actions.length && <div className="focus-empty">
+        <p>今天还没有安排行动。</p><Button busyOnAction className="quiet ui-compact" onClick={() => c.navigate('actions')}>选择行动</Button>
       </div>}
-      {m.focused.actions.slice(0, m.limit).map((action, index) => actionRow(action, index))}
-      {m.limit < 99 && hasNext && <Button busyOnAction onClick={c.more}>展开更多重点行动</Button>}
-      {(m.offset > 0 || m.limit === 99) && <div className="ui-pagination">
-        <Button busyOnAction disabled={!m.offset} onClick={() => c.page(Math.max(0, m.offset - 99))}>上一页</Button>
-        <Button busyOnAction disabled={m.limit !== 99 || !hasNext} onClick={() => c.page(m.offset + 99)}>下一页</Button>
-      </div>}
+      {today.actions.map((action, index) => actionRow(action, index))}
+      <PlanControls group="today" page={today} change={c.page} busy={m.priorityBusy}/>
     </section>
+    <PriorSelections pages={m.pages} actionRow={actionRow} change={c.page} busy={m.priorityBusy}/>
     <section data-focus-section="waiting">
       <h2 className="ui-heading">等待与跟进</h2>
       {!m.waiting.actions.length && <p className="focus-empty">没有等待中的行动。</p>}

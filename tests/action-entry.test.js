@@ -27,14 +27,14 @@ test('focus membership remains pending for leave and a superseded result cannot 
     for(const stale of [false,true]) {
       let resolveQuery, resolveSave;
       const screen=Object.create(ActionScreen.prototype);
-      const current={entityId:'original',focusPosition:null};
+      const current={entityId:'original',revision:'before',status:'todo',focusPosition:null};
       screen.previous=current;screen.editRequest=1;screen.save=async()=>true;
       screen.repository={query:()=>new Promise(resolve=>resolveQuery=resolve),save:()=>new Promise(resolve=>resolveSave=resolve)};
       const shown=[];screen.showForm=record=>shown.push(record);screen.state=()=>{};
       const pending=screen.changeFocus();
-      await Promise.resolve();await Promise.resolve();
+      await new Promise(resolve=>setImmediate(resolve));
       assert.ok(screen.task().pending(),'leave observes the operation');
-      resolveQuery({actions:[]});await Promise.resolve();await Promise.resolve();
+      resolveQuery({actions:[]});await new Promise(resolve=>setImmediate(resolve));
       if(stale){screen.previous={entityId:'replacement'};screen.editRequest++;}
       resolveSave({record:{...current,focusPosition:1}});await pending;
       assert.equal(shown.length,stale?0:1);assert.equal(screen.saving,null);
@@ -88,4 +88,23 @@ test('a source detour is tied to the open Action and its accepted input', async 
   screen.dirty = false;
   screen.drawer.panel.open = false;
   assert.equal(accepted.owns(), false);
+});
+
+test('a drawer left open past midnight refreshes its choice without scheduling the Action', async () => {
+  const previousDocument = globalThis.document;
+  const nodes = new Map();
+  globalThis.document = {querySelector(selector) {
+    if (!nodes.has(selector)) nodes.set(selector, {});
+    return nodes.get(selector);
+  }};
+  try {
+    const screen = Object.create(ActionScreen.prototype);
+    const previous = {entityId:'yesterday', status:'todo', focusPosition:1, plannedDate:'2001-01-01'};
+    let refreshed, message;
+    Object.assign(screen, {previous, planDay:previous.plannedDate, repository:{}, save:async () => true,
+      showForm:record => { refreshed = record; }, state:value => { message = value; }});
+    assert.equal(await screen.changeFocus(), false);
+    assert.equal(refreshed, previous);
+    assert.match(message, /日期已更新/);
+  } finally { globalThis.document = previousDocument; }
 });

@@ -29,3 +29,14 @@ test('search source anchors retain authored offsets across tables',()=>{
   const html=renderMarkdown('# Header\n\nA | B\n--- | ---\nx | y\nz | q\n\nAfter',{sourceLines:true,readOnly:true});
   assert.match(html,/<h1 data-source-line="0">/);assert.match(html,/<div data-source-line="2"/);assert.match(html,/<tr data-source-line="4">/);assert.match(html,/<tr data-source-line="5">/);assert.match(html,/<p data-source-line="7">After/);
 });
+
+test('lone CR, LF and CRLF share reader source lines, fenced code and checkbox positions', () => {
+  const text = '# 标题\r\r正文\n# 第二节\r\n```\r# comment\r- [ ] literal\r```\r- [ ] actual';
+  const html = renderMarkdown(text,{sourceLines:true,readOnly:true});
+  assert.match(html, /<h1 data-source-line="0">标题<\/h1>/);
+  assert.match(html, /<p data-source-line="2">正文<\/p>/);
+  assert.match(html, /<h1 data-source-line="3">第二节<\/h1>/);
+  assert.match(html, /<pre data-source-line="4"><code># comment\n- \[ \] literal/);
+  assert.deepEqual(tasksOf(text),[{line:8,done:false,text:'actual'}]);
+  assert.equal(toggleTask(text,8,true),text.replace('[ ] actual','[x] actual'));
+});

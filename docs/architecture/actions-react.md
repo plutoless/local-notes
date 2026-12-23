@@ -31,3 +31,31 @@ no alternate palette, package or runtime dependency was introduced. Chinese copy
 read-only Markdown markers and existing source quote/path/fingerprint contracts
 remain unchanged. Native OS input compatibility is release-deferred by current
 validation policy; browser storage tests do not exercise WKWebView transport.
+
+## Today and older Action revisions
+
+The desktop Today screen keeps the existing `focus` route. An eligible Action
+with a finite `focusPosition` and a local `plannedDate` (YYYY-MM-DD) belongs to
+that day's ordered plan. Deadlines and modification times never assign a day.
+The existing SQLite selection index orders ranks by position and then entity ID.
+The Action drawer and Today menus append immutable revisions through the same
+repository and retain the existing conflict checks.
+
+A ranked Action with no established day appears in To Plan. Reading the list
+does not stamp a date or create a revision. Choosing an item sets both fields.
+Removing it or leaving an eligible state clears both fields on the next revision.
+
+Older clients can omit the day on ordinary edits. After verifying the revision
+graph, the index can recover the latest explicit day through a single-parent
+chain of eligible, ranked revisions. A reorder can change the rank without
+dropping the day. An explicit null day, removal, loss of eligibility or a merge
+without a date ends the search. A missing rank always means unplanned, even
+when an older client retained a stale date.
+
+Unresolved Actions stay out of all plan groups. Only current alternatives in
+Sync Check can inherit across a fork. Every tip must have the same rank and
+trace back to the same dated revision through continuous eligible selections
+with no conflicting date. A gap, cycle, removal, explicit null or intervening
+merge prevents that inference. Each branch retains its own explicit choices.
+Review leaves the original JSON intact. Saving the reviewed choice creates
+one revision with all reviewed tips as parents.

@@ -1,3 +1,5 @@
+import {markdownAttachments} from '../core.js';
+import {useEffect, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {Input} from './ui/input';
@@ -6,18 +8,38 @@ import {Button} from './components';
 import {OfficialButton} from './ui/button';
 import {Field, FieldLabel, FieldDescription, FieldError} from './ui/field';
 
+type Preview = (file:string) => Promise<{mime:string; base64:string}>;
+function CaptureImage({file,label,read}:{file:string;label:string;read:Preview}) {
+  const [src, setSource] = useState<string>();
+  useEffect(() => {
+    let active = true;
+    read(file).then(({mime,base64}) => { if (active) setSource('data:' + mime + ';base64,' + base64); })
+      .catch(() => { if (active) setSource(''); });
+    return () => { active = false; };
+  }, [file,read]);
+  return src ? <img src={src} alt={label}/> : <span>{src === '' ? '图片不可用' : label}</span>;
+}
+
 export interface NoteField {
+  preview?:Preview; retry?:()=>void;
   id:string; label?:string; placeholder?:string; value?:string; multiline?:boolean; hidden?:boolean;
   help?:string; error?:string; optional?:boolean; required?:boolean; invalid?:boolean; disabled?:boolean; describedBy?:string;
 }
 export function NoteFields({fields,change}:{fields:NoteField[];change?:(id:string,value:string)=>void}) {
+  const path = fields.find(f => f.id === 'capture-path')?.value;
   return <>{fields.map(f=>{
+    const links = f.preview && path ? markdownAttachments(f.value || '', path) : [];
     const props={id:f.id,placeholder:f.placeholder,value:f.value || '',required:f.required,disabled:f.disabled,onChange:()=>{},'aria-invalid':f.invalid || undefined,'aria-describedby':[f.describedBy,f.help?f.id+'-help':null,f.error?f.id+'-error':null].filter(Boolean).join(' ') || undefined,
       onInput:(e:React.FormEvent<HTMLInputElement|HTMLTextAreaElement>)=>change?.(f.id,e.currentTarget.value)};
     const input=f.multiline?<Textarea {...props} rows={7}/>:<Input {...props} type={f.hidden?'hidden':'text'}/>;
     return f.hidden?<span key={f.id} hidden>{input}</span>:<Field key={f.id} data-invalid={f.invalid || undefined}>
       <FieldLabel htmlFor={f.id}>{f.label}{f.optional && <span className="note-task-optional">可选</span>}</FieldLabel>
       {input}
+      {f.retry && <Button className="quiet ui-compact" onClick={f.retry}>重试插入</Button>}
+      {links.length > 0 && <div className="capture-previews">
+        {links.map(({image,label,file},i) =>
+          image ? <CaptureImage key={file+i} file={file} label={label} read={f.preview!}/> : <span key={file+i}>{label}</span>)}
+      </div>}
       {f.help && <FieldDescription id={f.id+'-help'}>{f.help}</FieldDescription>}
       {f.error && <FieldError id={f.id+'-error'}>{f.error}</FieldError>}
     </Field>;
@@ -102,4 +124,22 @@ export function taskFormView(body:HTMLElement,footer:HTMLElement,options:TaskFor
     cancel={options.cancel} cancelLabel={options.cancelLabel} submitLabel={submitLabel}/>));
   setSubmitLabel(options.submitLabel);
   return {setSubmitLabel,form:body.querySelector<HTMLFormElement>('form')!,status:body.querySelector<HTMLElement>(`#${options.statusId}`)!,error:options.errorId?body.querySelector<HTMLElement>(`#${options.errorId}`)!:null,submit:footer.querySelector<HTMLButtonElement>('button[type=submit]')!};
+}
+
+export function captureBarView(container:HTMLElement, start:()=>void, discard:()=>void, resume:()=>void) {
+  const root = createRoot(container);
+  function render(temporary:boolean, disabled:boolean, confirm = false) {
+    flushSync(() => root.render(confirm ? <>
+      <span>放弃临时记录？</span>
+      <Button key="discard" className="danger ui-compact" onClick={discard}>确认放弃</Button>
+      <Button key="edit" className="quiet ui-compact" onClick={resume}>继续编辑</Button>
+    </> : temporary ? <>
+      <span>临时记录 · 原草稿已保留</span>
+      <Button key="edit" className="quiet ui-compact" disabled={disabled} onClick={() => render(true, false, true)}>放弃这条</Button>
+    </> : <>
+      <span>随手记</span>
+      <Button className="quiet ui-compact" disabled={disabled} onClick={start}>另记一条</Button>
+    </>));
+  }
+  return render;
 }

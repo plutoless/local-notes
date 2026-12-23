@@ -1,17 +1,45 @@
+import {createRef, useLayoutEffect} from 'react';
+import {loadAttachmentImages} from '../attachments.js';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {Input} from './ui/input';
-import {Textarea} from './ui/textarea';
+import {ParagraphEditor, type ParagraphPort} from './paragraph-editor';
+import {noteSource, type BodyInput} from './note-source';
 import {Button} from './components';
-export interface ReaderModel {path:string; title:string; body:string; backLabel:string; reading:boolean; html:string; status:string; statusKind:string; statusDetail:string; saveHidden:boolean; statusHidden:boolean; capture:boolean; searchFallback:boolean; initiative:boolean; initiativeActionDisabled:boolean}
-type ReaderAction = 'back'|'capture'|'save'|'mode'|'noteAction'|'passageAction'|'changed'|'remember';
+import {Feedback} from './presentation';
+export interface ReaderModel {attachmentStatus?:{message:string; retry?:boolean; diagnostic?:string}; attachmentPreview?:string; noteGeneration?:number; path:string; title:string; body:string; backLabel:string; reading:boolean; html:string; status:string; statusKind:string; statusDetail:string; saveHidden:boolean; statusHidden:boolean; capture:boolean; searchFallback:boolean; initiative:boolean; initiativeActionDisabled:boolean}
+type ReaderAction = 'retryAttachment'|'back'|'capture'|'save'|'mode'|'noteAction'|'passageAction'|'changed'|'remember';
 export function readerView(container:HTMLElement) {
   const callbacks:Partial<Record<ReaderAction,()=>void>>={};
   let openInfo: (opener: HTMLButtonElement) => void = () => {};
   let editInitiative: (opener: HTMLButtonElement) => void = () => {};
   let newInitiativeAction: typeof editInitiative = () => {};
+  let attachment: (command:string, file:string)=>Promise<unknown> = async () => {};
   let wiki:(target:string, opener:HTMLElement)=>void=()=>{};
   let model:ReaderModel={path:'',title:'',body:'',backLabel:'笔记库',reading:false,html:'',status:'已保存到本地',statusKind:'saved',statusDetail:'',saveHidden:false,statusHidden:false,capture:false,searchFallback:false,initiative:false,initiativeActionDisabled:true};
+  const paragraph = createRef<ParagraphPort>();
+  let source = noteSource('', ''), markdown = '';
+  let composing: BodyInput | null = null;
+  function input(key: 'title'|'body', value: string, edit?: BodyInput) {
+    model = {...model, [key]: value};
+    render();
+    if (!composing) {
+      markdown = source.edit(model.title, model.body, edit);
+      callbacks.changed?.();
+    }
+  }
+  // Never publish an IME candidate to draft recovery or the save timer.
+  container.addEventListener('compositionstart', event => {
+    const field = event.target as HTMLTextAreaElement;
+    composing = {start: field.selectionStart, end: field.selectionEnd};
+  });
+  container.addEventListener('compositionend', event => {
+    if (!composing) return;
+    const edit = composing;
+    composing = null;
+    const field = event.target as HTMLInputElement;
+    if (field.id === 'title' || field.id === 'body') input(field.id, field.value, edit);
+  });
   let detailsOpen = false;
   function setDetailsOpen(open: boolean, restoreFocus = true) {
     if (detailsOpen === open) return false;
@@ -21,8 +49,11 @@ export function readerView(container:HTMLElement) {
     return true;
   }
   function Reader() {
+    useLayoutEffect(() => {
+      const surface = container.querySelector(model.reading ? '#reading' : '#attachment-preview');
+      if (surface) return loadAttachmentImages(surface, attachment);
+    }, [model.html, model.reading, model.attachmentPreview, model.noteGeneration]);
     const invoke=(action:ReaderAction)=>()=>callbacks[action]?.();
-    const input=(key:'title'|'body', value:string)=>{model={...model,[key]:value}; render(); callbacks.changed?.();};
     const dismissDetailsForReaderFocus = () => setDetailsOpen(false, false);
     return <>
       <div className="reader-header">
@@ -47,14 +78,26 @@ export function readerView(container:HTMLElement) {
         {model.initiative && model.initiativeActionDisabled && <span id="reader-initiative-action-help">重新开启事项后可新建行动。</span>}
         <Button id="capture-return" className="quiet ui-compact" hidden={!model.capture} onClick={invoke('capture')}>保存并返回原任务</Button>
         <Button id="note-save" className="secondary ui-compact" hidden={model.saveHidden} onClick={invoke('save')}>保存笔记</Button>
-        <span id="save-state" role="status" hidden={model.statusHidden} data-state={model.statusKind}>{model.status}{model.statusDetail&&<details><summary>查看详情</summary><pre>{model.statusDetail}</pre></details>}</span>
+        <span id="save-state" role="status" hidden={model.statusHidden || (!!model.attachmentStatus && model.statusKind === 'saved')} data-state={model.statusKind}>{model.status}{model.statusDetail&&<details><summary>查看详情</summary><pre>{model.statusDetail}</pre></details>}</span>
       </div>
-      <div className={`document reader-document text-content bg-surface ${model.reading?'reader-mode':'editor-mode'}`}
+      {model.attachmentStatus && <div className="attachment-status ui-feedback" role="status"
+        data-state={model.attachmentStatus.diagnostic ? 'failed' : 'saving'}>
+        <Feedback message={model.attachmentStatus.message} diagnostic={model.attachmentStatus.diagnostic}/>
+        {model.attachmentStatus.retry && !model.reading && <Button className="quiet ui-compact" onClick={invoke('retryAttachment')}>重试插入</Button>}
+      </div>}
+      <div onClick={event=>{
+        const button = (event.target as Element).closest<HTMLElement>('[data-attachment]');
+        if (button) void attachment('attachmentOpen', button.dataset.attachment!);
+      }} className={`document reader-document text-content bg-surface ${model.reading?'reader-mode':'editor-mode'}`}
         onFocus={dismissDetailsForReaderFocus}>
         {model.reading && <h1 className="reader-title">{model.title || '无标题'}</h1>}
-        <Input id="title" aria-label="笔记标题" placeholder="无标题" hidden={model.reading} readOnly={model.reading} value={model.title} onInput={e=>input('title',e.currentTarget.value)} onChange={()=>{}}/>
-        <Textarea id="body" aria-label="笔记正文" placeholder="输入笔记正文…" spellCheck={false} hidden={model.reading} value={model.body} onInput={e=>input('body',e.currentTarget.value)} onChange={()=>{}}/>
-        <article id="reading" tabIndex={model.searchFallback?-1:undefined} aria-label={model.searchFallback?'搜索匹配原文':'笔记阅读内容'} hidden={!model.reading} dangerouslySetInnerHTML={{__html:model.html}} onScroll={invoke('remember')} onClick={e=>{
+        <div className="markdown-title" hidden={model.reading}>
+          {source.hasTitle(model.title) && <span aria-hidden="true"># </span>}
+          <Input id="title" aria-label="笔记标题" placeholder="无标题" hidden={model.reading} readOnly={model.reading} value={model.title} onInput={e=>input('title',e.currentTarget.value)} onChange={()=>{}}/>
+        </div>
+        {!model.reading && model.attachmentPreview && <div id="attachment-preview" role="group" aria-label="笔记附件" dangerouslySetInnerHTML={{__html:model.attachmentPreview}}/>}
+        <ParagraphEditor ref={paragraph} text={model.body} hidden={model.reading} input={(value, edit) => input('body', value, edit)}/>
+        <article id="reading" data-separate-title={source.hasTitle(model.title) || undefined} tabIndex={model.searchFallback?-1:undefined} aria-label={model.searchFallback?'搜索匹配原文':'笔记阅读内容'} hidden={!model.reading} dangerouslySetInnerHTML={{__html:model.html}} onScroll={invoke('remember')} onClick={e=>{
           const node=(e.target as Element).closest<HTMLElement>('[data-wiki-target]');
           if(node){e.preventDefault();wiki(node.dataset.wikiTarget!,node);}
         }}/>
@@ -68,13 +111,23 @@ export function readerView(container:HTMLElement) {
     on(action:ReaderAction, callback:()=>void){callbacks[action]=callback;},
     info(callback: typeof openInfo){openInfo=callback;},
     initiative(edit: typeof editInitiative, createAction: typeof newInitiativeAction){editInitiative=edit;newInitiativeAction=createAction;},
+    attachment(callback:typeof attachment){attachment=callback;},
     wiki(callback:typeof wiki){wiki=callback;},
     dismissDetails(){return setDetailsOpen(false);},
     set(patch:Partial<ReaderModel>){
       if (patch.path !== undefined || (patch.reading !== undefined && patch.reading !== model.reading)) detailsOpen = false;
       model={...model,...patch,...(patch.html!==undefined?{searchFallback:false}:{})};render();
     },
-    text(key:'title'|'body',value?:string){if(value!==undefined){model={...model,[key]:value};render();}return model[key];},
+    loadSource(text: string, path: string) {
+      composing = null;
+      source = noteSource(text, path);
+      markdown = text;
+      model = {...model, title: source.title, body: source.body};
+      render();
+    },
+    markdown: () => markdown,
+    body: () => model.body,
+    syncSelection: () => paragraph.current?.syncSelection(),
     highlight(line:number,query:string,highlight:(container:HTMLElement,text:string,query:string)=>void){
       const template=document.createElement('template');template.innerHTML=model.html;
       const blocks=[...template.content.querySelectorAll<HTMLElement>('[data-source-line]')];

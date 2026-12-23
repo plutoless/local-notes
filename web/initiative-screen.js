@@ -1,7 +1,7 @@
-import {initiativeSources, initiativeEnding, mountInitiativeControls, initiativeRows, initiativeLinks, initiativeActions, initiativeDecisions, mountInitiativeSource, openInitiativeAction, receiptView} from './assets/react-host.js';
+import {initiativeSources, initiativeEnding, mountInitiativeControls, initiativeRows, initiativeLinks, initiativeNoteCheck, initiativeActions, initiativeDecisions, mountInitiativeSource, openInitiativeAction, receiptView} from './assets/react-host.js';
 import {recoverTaskDraft} from './task-drafts.js';
-import {destinationProblem, pageAvailability, requestTaskLeave, statusLabel, errorFeedback, progressLabel, drawer} from './presentation.js';
-import {InitiativeRepository, allRecords, endInitiative, EndingReviewError, EndingConflictError, InitiativeDestinationError, unfinished, fingerprint, sourceState} from './initiatives.js';
+import {destinationProblem, pageAvailability, requestTaskLeave, statusLabel, errorFeedback, progressLabel, drawer, bindModal} from './presentation.js';
+import {InitiativeRepository, initiativeChanges, allRecords, endInitiative, EndingReviewError, EndingConflictError, InitiativeDestinationError, unfinished, fingerprint, sourceState} from './initiatives.js';
 import {native} from './bridge.js';
 const $ = selector => document.querySelector(selector);
 // Older drafts recorded only the IDs of committed Actions.
@@ -75,13 +75,74 @@ export class InitiativeScreen {
   setupDrawer() {
     this.drawer = drawer({id: 'initiative-drawer', title: '新建事项', onDismiss: () => this.leaveDrawer()});
     this.drawer.panel.classList.add('ui-drawer-wide');
-    mountInitiativeControls(this.drawer.body, this.drawer.footer, $('#initiative-tools'), $('#workspace-context'));
+    this.showProgress = mountInitiativeControls(this.drawer.body, this.drawer.footer, $('#initiative-tools'), $('#workspace-context'));
+    $('#progress-start').onclick = () => this.draftProgress();
     this.contextViews = Object.fromEntries([
       ['#initiative-actions', initiativeActions], ['#initiative-retired', initiativeActions],
+      ['#workspace-note-check', initiativeNoteCheck],
       ['#workspace-notes', initiativeLinks], ['#workspace-references', initiativeLinks]
     ].map(([selector, mount]) => [selector, mount($(selector))]));
     this.decisionsView = initiativeDecisions($('#initiative-decisions'));
     this.sourceReleases = [];
+  }
+  async draftProgress() {
+    const record = this.previous, repository = this.repository, actions = this.actions.repository;
+    const owner = this.actions.owner?.(), button = $('#progress-start');
+    const owns = () => record === this.previous && repository === this.repository && actions === this.actions.repository
+      && owner === this.actions.owner?.() && !this.dirty && !this.saving && !this.recoveryPending && !$('#workspace-context').hidden;
+    if (!record || button.disabled) return;
+    if (!owns()) { this.notice('请先处理事项的未保存编辑。', true); return; }
+    button.disabled = true;
+    try {
+      const {prepareProgressReview} = await import('./progress-review.js');
+      if (!owns()) return;
+      const review = await prepareProgressReview({adapter: native, record, repository, actions, owns});
+      if (!owns() || document.querySelector('dialog[open]')) return;
+      button.disabled = false;
+      this.openProgressReview(review, button, saved => {
+        if (!owns()) return;
+        this.form(saved, saved);
+        this.renderContext();
+        this.notice('进展已更新。');
+        Promise.all([this.list(), this.details()]).catch(() => this.notice('进展已保存，请重新打开事项刷新资料。', true));
+      });
+    } catch (error) {
+      if (owns()) this.notice('暂时无法核对拟稿资料，请重新打开事项后重试。', true);
+    } finally { button.disabled = false; }
+  }
+  openProgressReview(review, button, accepted) {
+    let edited = false, saving = null;
+    const finish = () => {
+      this.progressTask = null;
+      edited = false;
+      panel.close();
+      clear();
+      if (button.isConnected) button.focus({preventScroll:true});
+    };
+    // Leaving a draft must never translate into a Progress approval.
+    const task = {label:'进展草稿', discardOnly:true, dirty:() => edited, pending:() => saving,
+      discard:() => { edited = false; },
+      close:() => {
+        if (this.progressTask !== task) return;
+        finish();
+        return review.cancel().catch(() => {});
+      }};
+    const dismiss = () => requestTaskLeave(task);
+    const accept = text => {
+      const submission = review.accept(text).then(saved => {
+        finish();
+        accepted(saved);
+      });
+      // The dialog reports the error. A concurrent leave must still protect
+      // the proposal if the submitted write fails.
+      saving = submission.catch(() => { edited = true; }).finally(() => { saving = null; });
+      return submission;
+    };
+    const {panel, clear} = this.showProgress({review, dismiss, accept, edit:dirty => { edited = dirty; }});
+    bindModal(panel, dismiss);
+    panel.showModal();
+    this.progressTask = task;
+    panel.querySelector('input')?.focus();
   }
   release() { this.listGeneration++; this.rowsView?.release(); this.rowsView = null; }
   contextSnapshot() { return Object.fromEntries(Object.entries(this.contextViews).map(([selector, view]) => [selector, view.snapshot()])); }
@@ -133,7 +194,7 @@ export class InitiativeScreen {
         this.previous = context.previous;
         if (context.views) this.restoreSnapshot(context.views);
         for (const [selector, text] of Object.entries(context.text)) $(selector).textContent = text;
-        if (context.committed) this.renderContext();
+        if (context.committed && context.views) this.renderContext();
         this.selectContext(context.selectedContext); this.detailKind = context.detailKind;
         for (const [selector, hidden] of Object.entries(context.hidden)) $(selector).hidden = hidden;
         $('.app').className = context.classes;
@@ -209,13 +270,15 @@ export class InitiativeScreen {
     if (origin?.action || origin?.path) this.selectContext(origin.action || node?.dataset.initiativeSource || origin.path);
     (node || $('#workspace-title')).focus({preventScroll: true});
     $('main').scrollTop = origin?.mainScroll || 0;
+    // An edit can move a working note from the end of its scrollport to the top.
+    if (node?.dataset.sourceRole === 'working-note') node.scrollIntoView({block: 'nearest', inline: 'nearest'});
   }
   async returnContext() {
     if (await this.beforeEdit() && await this.flush() && await this.actions.flush()) this.restoreContext();
   }
   setFocusReturn(origin) {
     this.focusReturn = origin;
-    $('#workspace-back').textContent = origin ? '‹ 当前重点' : '‹ 事项列表';
+    $('#workspace-back').textContent = origin ? '‹ 今天' : '‹ 事项列表';
   }
   restoreList() {
     const row = [...$('#items').querySelectorAll('[data-initiative-id]')].find(node => node.dataset.initiativeId === this.previous?.entityId);
@@ -361,7 +424,7 @@ export class InitiativeScreen {
       actionId: record && this.actions.previous?.initiativeId === record.entityId ? this.actions.previous.entityId : null,
       ...layout, previous: this.previous,
       views: this.contextSnapshot(),
-      text: Object.fromEntries(['#workspace-title', '#workspace-progress', '#workspace-goal', '#workspace-state', '#initiative-help', '#initiative-actions-state'].map(selector => [selector, $(selector).textContent]))
+      text: Object.fromEntries(['#workspace-title', '#workspace-progress', '#workspace-activity', '#workspace-goal', '#workspace-state', '#initiative-help', '#initiative-actions-state'].map(selector => [selector, $(selector).textContent]))
     };
     this.draftKey = recovered?.key || `initiative-draft:${this.repository.workspaceId}:${record?.entityId || 'new'}`;
     const draft = JSON.parse(localStorage.getItem(this.key()) || 'null');
@@ -413,7 +476,10 @@ export class InitiativeScreen {
   }
   renderContext() {
     const record = this.previous;
+    $('#workspace-activity').textContent = '';
+    this.contextViews['#workspace-note-check'].render({});
     $('#workspace-title').textContent = record?.title || '新建事项';
+    $('#progress-start').hidden = !record || !!record.syncState;
     $('#workspace-progress').textContent = record?.progress || '尚未记录进展';
     $('#workspace-goal').textContent = record?.goal || '尚未填写目标';
     $('#workspace-state').textContent = record ? statusLabel(record.status) : '尚未保存';
@@ -426,6 +492,40 @@ export class InitiativeScreen {
     }
   }
 
+  async noteInventory(record) {
+    try { return await native('metadata', {workspaceId: record.workspaceId}); }
+    catch (error) { return {notes: [], failure: error.message || String(error)}; }
+  }
+
+  showActivity(record, linked, {notes, warnings, failure}) {
+    const view = this.contextViews['#workspace-notes'];
+    const check = this.contextViews['#workspace-note-check'];
+    // Reorder the current rows so retry preserves move evidence and source warnings.
+    const model = view.snapshot();
+    view.render({...model, sources: initiativeSources(model.sources, 'working-note', notes)});
+    const changes = initiativeChanges(record, this.repository, linked, notes, {includeDualRole: true});
+    const items = [];
+    if (changes.notes.length) items.push(`${changes.notes.length} 篇工作笔记`);
+    if (changes.actions.length) items.push(`${changes.actions.length} 项行动`);
+    $('#workspace-activity').textContent = items.length ? `${items.join('、')}有变化，看看是否需要更新进展。` : '';
+    if (!failure && !warnings?.length) { check.render({}); return; }
+
+    const retry = async () => {
+      const owner = this.actions.owner?.(), generation = this.editGeneration;
+      const inventory = await this.noteInventory(record);
+      if (this.previous !== record || this.editGeneration !== generation || this.actions.owner?.() !== owner ||
+          check.snapshot().retry !== retry) return;
+      const focused = document.activeElement === $('#workspace-note-check button');
+      this.showActivity(record, linked, inventory);
+      if (focused && !check.snapshot().retry) $('#workspace-progress').focus();
+    };
+    check.render({
+      message: failure ? '暂时无法核对工作笔记的更新时间。请检查目录后重试。'
+        : '工作笔记核对不完整，部分变化可能未显示。请检查目录权限后重试。',
+      diagnostic: failure || warnings.join('\n'), retry
+    });
+  }
+
   async details() {
     const generation = this.editGeneration, owner = this.actions.owner?.(), repository = this.repository;
     const ownsDetails = () => record === this.previous && generation === this.editGeneration && owner === this.actions.owner?.() && repository === this.repository;
@@ -436,13 +536,16 @@ export class InitiativeScreen {
     if (!record) { clear(); status.textContent = ''; this.ending(); return; }
     if (this.actionContextId !== record.entityId) clear();
     status.textContent = '正在载入行动…';
-    let linked, initiatives;
+    let linked, initiatives, inventory;
     try {
-      [linked, initiatives] = await Promise.all([
+      [linked, initiatives, inventory] = await Promise.all([
         $('#initiative-status').value === 'ended' && record.status !== 'ended'
           ? this.actions.repository.recoverMembers(record.entityId)
           : allRecords(this.actions.repository, {initiativeId: record.entityId}),
-        allRecords(this.repository)
+        repository.refreshCachedWorkspace().then(() => allRecords(repository)),
+        record.sources.some(source => source.role === 'working-note')
+          ? this.noteInventory(record)
+          : {notes: []}
       ]);
     } catch (error) {
       if (ownsDetails()) status.textContent = '行动暂不可用，请重新打开事项。';
@@ -451,6 +554,7 @@ export class InitiativeScreen {
     if (!ownsDetails()) return;
     this.actionContextId = record.entityId;
     status.textContent = '';
+    this.showActivity(record, linked, inventory);
     const open = async (action, opener) => {
       this.rememberContext(opener);
       if (await this.beforeEdit() && await this.flush() && await this.actions.flush()) {
@@ -627,7 +731,6 @@ export class InitiativeScreen {
             this.drawerContext.text = {};
           }
           if (!await this.closeDrawer()) return false;
-          if (this.previous?.entityId === saved.entityId) { this.previous = saved; this.renderContext(); }
         }
         return true;
       } catch (error) {

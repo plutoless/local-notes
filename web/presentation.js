@@ -82,6 +82,7 @@ export function escapeInComposition(target) {
 // Icons are fixed presentation assets, never generated from user content.
 export function icon(name) {
   const paths = {
+    recent: '<path d="M3 10 12 3l9 7v10H3zM9 20v-7h6v7"/>',
     focus: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8 12 3 3 5-6"/>',
     notes: '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 16h7"/>',
     actions: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
@@ -139,7 +140,7 @@ export async function requestTaskLeave(task) {
     await task.pending?.();
     let failure = '';
     while (task.dirty()) {
-      const choice = await taskLeaveChoice(task.label, failure, task.committed?.(), task.focusOrigin?.());
+      const choice = await taskLeaveChoice(task, failure);
       if (choice === 'continue') return false;
       if (choice === 'discard') { await task.discard(); break; }
       try {
@@ -151,14 +152,15 @@ export async function requestTaskLeave(task) {
   } finally { leavingTask = false; task.resume?.(); }
 }
 
-function taskLeaveChoice(label, failure, committed, focusOrigin) {
+function taskLeaveChoice(task, failure) {
   return new Promise(resolve => {
-    const origin = focusOrigin || document.activeElement;
+    const origin = task.focusOrigin?.() || document.activeElement;
     const selection = typeof origin?.selectionStart === 'number'
       ? [origin.selectionStart, origin.selectionEnd, origin.selectionDirection] : null;
     const panel = document.createElement('dialog'); panel.id = 'task-leave-decision'; panel.className = 'task-leave-decision ui-panel ui-modal';
     panel.setAttribute('aria-labelledby', 'task-leave-title');
-    const content = leaveContent(panel, {label, failure, committed:Boolean(committed)}, finish);
+    const content = leaveContent(panel, {label:task.label, failure, committed:Boolean(task.committed?.()),
+      discardOnly:task.discardOnly}, finish);
     const {keep} = content;
     document.body.append(panel);
     bindModal(panel, () => finish('continue'));

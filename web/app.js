@@ -1,4 +1,4 @@
-import {readerView, noteReply, shellView, shellUpdate, fileConflictView, noteFieldsView, classificationView, noteInformationView, actionControl, mountDocument, taskFormView} from './assets/react-host.js';
+import {todaySidebar, bindMarkdownPaste, bindCaptureAttachments, bindNoteAttachments, readerView, noteReply, shellView, shellUpdate, fileConflictView, noteFieldsView, classificationView, noteInformationView, actionControl, mountDocument, taskFormView} from './assets/react-host.js';
 import {ReadingHistory} from './reading-history.js';
 import {SearchScreen} from './search-screen.js';
 import {bindDirectoryLabel, requestTaskLeave, taskLeavePending, feedback, errorFeedback, bindModal, escapeInComposition, icon, drawer} from './presentation.js';
@@ -6,19 +6,22 @@ import {workspacePageLabels} from './presentation-labels.js';
 import {OrganizeScreen} from './organize-screen.js';
 import {SyncScreen} from './sync-screen.js';
 import {WorkspaceFavorites} from './library.js';
-import {LibraryScreen} from './library-screen.js';
-import {titleOf,withTitle,safePath,resolveWikiTarget,escapeHTML as esc,renderMarkdown} from './core.js';
+import {homePlan} from './today-sidebar.js';
+import {LibraryScreen, isMacDesktop} from './library-screen.js';
+import {titleOf,safePath,resolveWikiTarget,escapeHTML as esc,renderMarkdown} from './core.js';
 import {native} from './bridge.js';
-import {captureControls, captureValues, createCapture, recoverCaptureDraft, sameCaptureDraft} from './task-drafts.js';
+import {captureReader, discardCaptureFiles, captureControls, captureValues, createCapture, resumeCapture, sameCaptureDraft, startTemporaryCapture} from './task-drafts.js';
 import {InitiativeScreen} from './initiative-screen.js';
 import {allRecords, captureNoteMove, moveReferences, fingerprint} from './initiatives.js';
 import {FocusScreen} from './focus-screen.js';
 import {ActionScreen} from './action-screen.js';
-import {newUUID} from './actions.js';
+import {newUUID, storageReceiptTimeout} from './actions.js';
 mountDocument(document.querySelector('#application-root'));
 const $=s=>document.querySelector(s);
 const noteConflict = $('#conflict');
-let rootKey='',legacyRoot='',currentWorkspace='',workspaceGeneration=0,pageGeneration=0,notes=[],current=null,base='',dirty=false,view='focus',timer,saving=null,noteConflictPending=null,blocked=false,readMode=false,noteGeneration=0,noteLoadRequest=0,noteBaseline='',savedText='';
+const desktop = isMacDesktop();
+document.documentElement.classList.toggle('mac-desktop', desktop);
+let rootKey='',legacyRoot='',currentWorkspace='',workspaceGeneration=0,pageGeneration=0,notes=[],current=null,base='',dirty=false,view=desktop?'recent':'focus',timer,saving=null,noteConflictPending=null,blocked=false,readMode=false,noteGeneration=0,noteLoadRequest=0,noteBaseline='',savedText='';
 const favoritesFor = workspaceId => new WorkspaceFavorites(localStorage, workspaceId);
 const sessionLinkRepairs = new Map();
 const linkRepairKey = workspaceId => 'pending-note-move:' + workspaceId;
@@ -68,7 +71,28 @@ function sourceMoveToken(workspaceId, path) {
 }
 const editor = $('#editor');
 const reader = readerView(editor);
+const attachments = bindNoteAttachments($('#body'), {
+  context: () => visibleNote() && currentWorkspace === rootKey ? {
+    workspaceId:rootKey, path:current, key:JSON.stringify([rootKey, current, noteGeneration, workspaceGeneration, pageGeneration])
+  } : null,
+  request: (cmd, args) => native(cmd, args, 30000),
+  status: (message, {retry, diagnostic} = {}) => reader.set({
+    attachmentStatus: message ? {message, retry, diagnostic} : undefined
+  }),
+  notice: message => notice(message, true)
+});
+reader.on('retryAttachment', attachments.retry);
+reader.attachment(async (cmd, file) => {
+  const generation = noteGeneration;
+  if (!visibleNote() || currentWorkspace !== rootKey) return;
+  try { return await native(cmd, {file, workspaceId:currentWorkspace}, 30000); }
+  catch (error) {
+    if (cmd === 'attachmentRead') throw error;
+    if (generation === noteGeneration) notice('无法打开附件，请检查文件是否完整。', true, error.message);
+  }
+});
 const readerComposing = escapeInComposition(editor);
+bindMarkdownPaste(editor, readerComposing);
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !event.defaultPrevented && !readerComposing(event) &&
       visibleNote() && !document.querySelector('dialog[open]') && reader.dismissDetails()) {
@@ -84,7 +108,7 @@ function notice(message, userFacing = false, diagnostic = '') {
   target.append(close.host);
 }
 shellView($('#shell'), {navigate: next => navigate(next).catch(error => notice(error.message)), capture: () => openCapture(),
-  search: () => globalSearch.open(), choose: () => chooseWorkspace(), icon});
+  search: () => globalSearch.open(), choose: () => chooseWorkspace(), icon}, desktop);
 const releaseDirectoryLabel = bindDirectoryLabel(root => shellUpdate({root}));
 const globalSearch = new SearchScreen({
   capture: captureSearchInvocation,
@@ -96,12 +120,17 @@ const globalSearch = new SearchScreen({
 });
 const search = $('#search');
 
-const libraryScreen = new LibraryScreen(openNote, notice, () => ['notes', 'favorites'].includes(view), workspaceId => view === 'favorites' ? [...favoritesFor(workspaceId).paths()] : undefined);
+const isLibraryView = page => ['recent', 'notes', 'favorites'].includes(page);
+const libraryScreen = new LibraryScreen(openNote, notice, () => isLibraryView(view), workspaceId => view === 'favorites' ? [...favoritesFor(workspaceId).paths()] : undefined);
 libraryScreen.topicOwner = () => choosingWorkspace ? null : `${workspaceGeneration}:${pageGeneration}:${noteLoadRequest}:${visibleNote() ? current : ''}`;
 const actions = new ActionScreen(notice);
 actions.owner = () => `${workspaceGeneration}:${pageGeneration}:${view}`;
 const initiatives = new InitiativeScreen(actions, notice, path => openLinkedNote(path), openCapture,
   () => libraryScreen.library.sourceInventory(), () => flush());
+libraryScreen.recentInitiatives = async () => {
+  await prepareInitiatives();
+  return initiatives.repository;
+};
 reader.initiative(
   opener => initiatives.edit(initiatives.previous, true, null, opener).catch(error => notice(error.message)),
   opener => initiatives.createAction(opener).catch(error => notice(error.message))
@@ -132,9 +161,18 @@ const syncScreen = new SyncScreen(() => [actions.repository, initiatives.reposit
   if (view === 'organize') { if (organize.repository.ready) await organize.candidates(); }
   else await refresh();
 });
+const sidebar = homePlan(async () => {
+  if (!actions.repository.ready) await actions.openWorkspace(true);
+  return actions.repository;
+}, todaySidebar($('#today-sidebar'),
+  () => focus.showActions().catch(error => notice(error.message)),
+  () => navigate('focus').catch(error => notice(error.message)),
+  () => sidebar.refresh()));
 function selectNavigation(next) {
+  sidebar.release();
+  $('.app').classList.toggle('desktop-home', next === 'recent');
   libraryScreen.switchCollection(next);
-  if (!['notes','favorites'].includes(next)) libraryScreen.release();
+  if (!isLibraryView(next)) libraryScreen.release();
   pageGeneration++;
   initiatives.setFocusReturn(null);
   if (next !== 'focus') focus.release();
@@ -147,7 +185,7 @@ let wikiHistory = [], wikiIntent = 0, readerSelection = null;
 function readerBackLabel() {
   if (wikiHistory.length) return '上一篇笔记';
   if (view === 'initiatives') return workspacePageLabels.initiatives;
-  if (!sourceOrigin && view === 'notes' && libraryScreen.order === 'recent') return '最近笔记';
+  if (!sourceOrigin && (view === 'recent' || view === 'notes') && libraryScreen.order === 'recent') return '最近笔记';
   return workspacePageLabels[sourceOrigin?.view || view];
 }
 async function navigate(next) {
@@ -163,9 +201,11 @@ async function navigate(next) {
   $('#organize-tools').hidden = next !== 'organize';
   if (next === 'initiatives') initiatives.detailKind = 'overview';
   $('.app').classList.toggle('workspace', next === 'initiatives'); $('#workspace-context').hidden = next !== 'initiatives';
-  view = next; $('.app').classList.toggle('home', next === 'focus'); $('#index-state').textContent = '正在载入…'; $('#library-tools').hidden = !['notes', 'favorites'].includes(next); focus.active = next === 'focus'; actions.active = next === 'actions'; initiatives.active = next === 'initiatives';
-  hideInitiatives(); $('#action-editor').hidden = true; $('#action-tools').hidden = !actions.active; $('#search').hidden = focus.active; $('#search').setAttribute('aria-label', {notes:'搜索笔记', favorites:'搜索收藏', actions:'搜索行动', initiatives:'搜索事项', organize:'搜索笔记'}[next] || '搜索内容');
-  $('.app').classList.remove('editing'); await refresh();
+  view = next; $('.app').classList.toggle('home', next === 'focus'); $('#index-state').textContent = '正在载入…'; $('#library-tools').hidden = !isLibraryView(next); focus.active = next === 'focus'; actions.active = next === 'actions'; initiatives.active = next === 'initiatives';
+  hideInitiatives(); $('#action-editor').hidden = true; $('#action-tools').hidden = !actions.active; $('#search').hidden = focus.active; $('#search').setAttribute('aria-label', {recent:'搜索笔记', notes:'搜索笔记', favorites:'搜索收藏', actions:'搜索行动', initiatives:'搜索事项', organize:'搜索笔记'}[next] || '搜索内容');
+  $('.app').classList.remove('editing');
+  if (next === 'recent') $('#editor').hidden = true;
+  await refresh();
   if (request !== noteLoadRequest) return false;
   if (next === 'actions') { $('#view-title').tabIndex = -1; $('#view-title').focus(); }
   return true;
@@ -239,10 +279,10 @@ async function openSearchSource(result, origin, valid) {
   if (source.type === 'note') {
     if (!await load(source.path, {text: source.text}, request = ++noteLoadRequest, false) || !owns()) return false;
     if (!readMode) $('#mode').click();
-    reader.set({html:renderMarkdown(source.text, {sourceLines: true, readOnly: true})});
+    reader.set({html:renderMarkdown(source.text, {notePath:source.path, sourceLines: true, readOnly: true})});
     const query = globalSearch.input.value.trim();
     const matchOffset = source.position + Math.max(0, source.passage.toLowerCase().indexOf(query.toLowerCase()));
-    const line = source.text.slice(0, matchOffset).split('\n').length - 1;
+    const line = source.text.slice(0, matchOffset).split(/\r\n?|\n/).length - 1;
     const match = reader.highlight(line, query, (container,text,query) => globalSearch.highlight(container,text,query));
     match.scrollIntoView({block: 'center'}); match.focus({preventScroll: true});
   } else if (source.type === 'initiative') {
@@ -270,7 +310,7 @@ async function restoreSearchInvocation(origin, valid) {
     if (!await load(origin.note, null, request = ++noteLoadRequest) || !owns()) return false;
     if (readMode !== origin.reading) $('#mode').click();
   }
-  if (['notes', 'favorites'].includes(origin.view)) { await libraryScreen.restoreContext(origin.browse); if (!owns()) return false; }
+  if (isLibraryView(origin.view)) { await libraryScreen.restoreContext(origin.browse); if (!owns()) return false; }
   if (origin.view === 'actions') { Object.assign(actions, origin.actionList); await actions.list(); if (!owns()) return false; }
   if (origin.view === 'initiatives') { Object.assign(initiatives, origin.initiativeList); await initiatives.list(); if (!owns()) return false; }
   $('.app').className = origin.classes; initiatives.contextReturn = origin.contextReturn; initiatives.detailKind = origin.detailKind;
@@ -292,7 +332,7 @@ for (const container of [$('#shell-search-return'), actions.drawer.footer]) {
 function hideInitiatives() { $('#initiative-editor').hidden = true; $('#initiative-tools').hidden = true; }
 async function prepareInitiatives(cached = false) { if (!initiatives.repository.ready || initiatives.repository.workspaceId !== actions.repository.workspaceId) await initiatives.openWorkspace(cached); }
 async function note(cmd,args={}){const result=await native(cmd,{workspaceId:rootKey,...args});return cmd==='read'?noteReply(result):result;}
-function content(){return withTitle(reader.text('body'),reader.text('title')||'无标题');}
+function content(){return reader.markdown();}
 function updateStar(){infoUI.set({starred:favoritesFor(currentWorkspace).paths().has(current)});}
 async function openLinkedNote(path, actionSource) {
   if ($('.app').classList.contains('workspace') && initiatives.previous) return openContextNote(path, true, actionSource);
@@ -350,7 +390,7 @@ reader.on('capture', async () => {
   if (origin.opener?.isConnected && origin.opener.getClientRects().length) origin.opener.focus();
   else document.querySelector('nav .active')?.focus();
 });
-async function refresh(){if(view!=='initiatives') initiatives.release();if (!['notes','favorites'].includes(view)) libraryScreen.release(); const requestedView=view;const generation=workspaceGeneration;$('.app').classList.toggle('library-view',['notes','favorites'].includes(view));$('.app').classList.toggle('home', view === 'focus'); $('.app').classList.toggle('organization-view', view === 'organize'); $('.app').classList.toggle('workspace', view === 'initiatives'); $('#workspace-context').hidden = view !== 'initiatives' || (!initiatives.previous && !initiatives.dirty);
+async function refresh(){if(view!=='initiatives') initiatives.release();if (!isLibraryView(view)) libraryScreen.release(); const requestedView=view;const generation=workspaceGeneration;$('.app').classList.toggle('library-view',isLibraryView(view));$('.app').classList.toggle('home', view === 'focus'); $('.app').classList.toggle('organization-view', view === 'organize'); $('.app').classList.toggle('workspace', view === 'initiatives'); $('#workspace-context').hidden = view !== 'initiatives' || (!initiatives.previous && !initiatives.dirty);
 if(view==='initiatives' && ((initiatives.detailKind === 'note' && !$('#editor').hidden) || (initiatives.detailKind === 'action' && !$('#action-editor').hidden))){await initiatives.list(); await initiatives.details(); return;}
 if(view==='organize'){await organize.show(libraryScreen.library);return;}
 if(view==='focus'){
@@ -364,8 +404,15 @@ if(view==='focus'){
   await focus.show();
   clearTimeout(focus.backgroundTimer); focus.backgroundTimer=setTimeout(()=>refreshBackground().catch(e=>notice(e.message)),1000);
   return;
-}if(view==='initiatives'){initiatives.release();await actions.show({recover:false});actions.active=false;actions.release();await prepareInitiatives();await initiatives.show();return;}if(view==='actions'){await actions.show();await prepareInitiatives();await actions.assignments();if(generation===workspaceGeneration)rootKey=actions.repository.workspaceId;return;}const workspace=await native('workspace');if(generation!==workspaceGeneration)return;rootKey=workspace.workspaceId;legacyRoot=workspace.root==='Sample'?'Sample · 样本笔记':workspace.root||'';await libraryScreen.show();}
-function render(){if(['notes','favorites'].includes(view))libraryScreen.render().catch(e=>notice(e.message));}
+}if(view==='initiatives'){initiatives.release();await actions.show({recover:false});actions.active=false;actions.release();await prepareInitiatives();await initiatives.show();return;}if(view==='actions'){await actions.show();await prepareInitiatives();await actions.assignments();if(generation===workspaceGeneration)rootKey=actions.repository.workspaceId;return;}
+  const workspace = await native('workspace');
+  if (generation !== workspaceGeneration || requestedView !== view) return;
+  rootKey = workspace.workspaceId;
+  legacyRoot = workspace.root === 'Sample' ? 'Sample · 样本笔记' : workspace.root || '';
+  if (view === 'recent' && $('#editor').hidden) void sidebar.refresh();
+  await libraryScreen.show();
+}
+function render(){if(isLibraryView(view))libraryScreen.render().catch(e=>notice(e.message));}
 async function load(path, loaded = null, request = ++noteLoadRequest, recover = true, committed = resetWikiNavigation) {
   reader.set({capture:false});
   const workspaceId = rootKey;
@@ -375,6 +422,7 @@ async function load(path, loaded = null, request = ++noteLoadRequest, recover = 
   readingOwner = null;
   clearTimeout(timer);
   noteGeneration++;
+  attachments.reset();
   currentWorkspace = workspaceId;
   current = path;
   base = r.text;
@@ -383,21 +431,20 @@ async function load(path, loaded = null, request = ++noteLoadRequest, recover = 
   blocked = false;
   const resolvingConflict = noteConflict.open;
   noteConflict.close();
-  reader.text('title', titleOf(r.text, path));
-  reader.text('body', r.text.replace(/^# .+\r?\n?/m, '').replace(/^\r?\n/, ''));
+  reader.loadSource(r.text, path);
   reader.set({path, initiative: view === 'initiatives' && Boolean(initiatives.previous)});
   infoUI.set({path});
   updateStar();
   libraryScreen.selectedPath = path;
   $('#empty').hidden = true;
   $('#editor').hidden = false;
+  sidebar.release();
   $('.app').classList.add('editing');
   state('已保存到本地');
   noteBaseline = content();
   const draft = recover ? readDraft() : null;
   if (draft) {
-    reader.text('title', titleOf(draft.text, path));
-    reader.text('body', draft.text.replace(/^# .+\r?\n?/m, '').replace(/^\r?\n/, ''));
+    reader.loadSource(draft.text, path);
     dirty = content() !== noteBaseline;
     base = draft.base;
     blocked = base !== r.text;
@@ -474,23 +521,28 @@ async function save() {
   })();
   return saving;
 }
-function visibleNote() { return Boolean(current && !$('#editor').hidden && ['notes', 'favorites', 'initiatives'].includes(view)); }
+function visibleNote() { return Boolean(current && !$('#editor').hidden && (isLibraryView(view) || view === 'initiatives')); }
 function noteTask() {
-  return {label: '笔记', dirty: () => dirty, pending: () => saving || noteConflictPending,
+  return {label: '笔记', dirty: () => dirty,
+    pending: () => {
+      const work = [saving, noteConflictPending, attachments.pending()].filter(Boolean);
+      if (work.length) return Promise.all(work);
+    },
     suspend: () => clearTimeout(timer), save,
     discard: () => {
       clearTimeout(timer); noteGeneration++; localStorage.removeItem(draftKey());
       base = savedText; blocked = false; dirty = false;
-      reader.text('title', titleOf(savedText, current));
-      reader.text('body', savedText.replace(/^# .+\r?\n?/m, '').replace(/^\r?\n/, ''));
+      reader.loadSource(savedText, current);
       noteBaseline = content(); noteConflict.close(); state('已放弃未保存更改'); updateReading();
     }};
 }
 function activeTask() {
   // The frontmost editing surface owns the leave intent. Hidden/recovered
   // editors remain private and never participate in this decision.
+  if (initiatives.progressTask) return initiatives.progressTask;
   if (organize.settingsDrawer.panel.open) return organize.settingsTask();
   if (shortDrawer.panel.open) return shortTaskAdapter();
+  if (libraryScreen.linkDrawer?.panel.open) return libraryScreen.linkTask();
   if (libraryScreen.topicDrawer.panel.open) return libraryScreen.topicTask();
   if (actions.drawer.panel.open) return actions.task();
   if (initiatives.drawer.panel.open) return initiatives.task();
@@ -528,6 +580,7 @@ function selectedReaderRange() {
   return range;
 }
 document.addEventListener('selectionchange', () => {
+  if (!readMode && visibleNote()) reader.syncSelection();
   const range = selectedReaderRange();
   if (visibleNote() && range?.text) readerSelection = range;
 });
@@ -580,7 +633,7 @@ async function createReadingAction(passage, opener) {
     const start = Math.min(...lines), end = Math.max(...lines);
     const next = [...document.querySelectorAll('#reading [data-source-line]')].map(node => Number(node.dataset.sourceLine)).filter(line => line > end).sort((a,b) => a-b)[0];
     // Quote complete original blocks, never rendered text with Markdown stripped.
-    quote = (original.match(/[^\n]*(?:\n|$)/g) || []).slice(start, next).join('').replace(/\r?\n$/, '');
+    quote = (original.match(/[^\r\n]*(?:\r\n?|\n|$)/g) || []).slice(start, next).join('').replace(/(?:\r\n?|\n)$/, '');
     if (!quote || !original.includes(quote)) { notice('无法定位选段原文，请重新选择段落。'); return; }
     description = selected.text;
   }
@@ -687,7 +740,18 @@ async function resumeReading(entry, focusRow) {
   }
 }
 
-function updateReading(){readerSelection=null;reader.set({html:renderMarkdown(readMode && !dirty ? savedText : content(), {readOnly: true, sourceLines: true})});}
+function updateAttachmentPreview() {
+  const body = reader.body(), preview = [];
+  if (body.includes('Attachments/')) renderMarkdown(body, {notePath:current, attachments:preview});
+  reader.set({attachmentPreview:preview.join('')});
+}
+function updateReading() {
+  readerSelection = null;
+  if (!readMode) updateAttachmentPreview();
+  // An unchanged Note can reopen with the same HTML. Start its image reads
+  // only after the editor is visible and the final document is installed.
+  reader.set({noteGeneration, html:renderMarkdown(readMode && !dirty ? savedText : content(), {notePath:current, readOnly:true, sourceLines:true})});
+}
 function updateNoteToolbar() {
   reader.set({saveHidden:readMode && !dirty,statusHidden:readMode && !dirty && !blocked});
 }
@@ -702,14 +766,14 @@ function setNoteMode(reading) {
     readingOwner = {...readingOwner, fingerprint:fingerprint(savedText), title:titleOf(savedText,current)}; rememberReading();
   }
 }
-reader.on('changed', changed);
+reader.on('changed', () => { changed(); updateAttachmentPreview(); });
 $('#search').oninput=()=>{if(view==='initiatives'){initiatives.search=$('#search').value;initiatives.offset=0;initiatives.list().catch(e=>notice(e.message));}else if(view==='actions'){actions.search=$('#search').value;actions.offset=0;actions.list().catch(e=>notice(e.message));}else {libraryScreen.search=$('#search').value;libraryScreen.offset=0;render();}};
 
 async function revealCapturedNote(path) {
   try {
     const workspace = workspaceGeneration, originPage = pageGeneration;
     if (!await flush() || workspace !== workspaceGeneration || originPage !== pageGeneration) return;
-    const origin = {browse: ['notes','favorites'].includes(view) ? libraryScreen.captureContext() : null, view, actionReturn: actions.returnToFocus, opener: document.activeElement, initiative: view === 'initiatives' ? initiatives.previous : null, action: view === 'actions' ? actions.previous : null, note: !$('#editor').hidden ? current : null, reading: readMode};
+    const origin = {browse: isLibraryView(view) ? libraryScreen.captureContext() : null, view, actionReturn: actions.returnToFocus, opener: document.activeElement, initiative: view === 'initiatives' ? initiatives.previous : null, action: view === 'actions' ? actions.previous : null, note: !$('#editor').hidden ? current : null, reading: readMode};
     focus.active = false; $('#search').hidden = false; view = 'notes'; selectNavigation('notes'); $('#search').setAttribute('aria-label', '搜索笔记'); actions.active = false; initiatives.active = false; hideInitiatives();
     $('#action-tools').hidden = true; $('#action-editor').hidden = true;
     const page = pageGeneration, request = ++noteLoadRequest, opening = shortTaskOpening;
@@ -735,12 +799,20 @@ const shortDrawer = drawer({id: 'note-task-drawer', title: '随手记', onDismis
 shortDrawer.panel.classList.add('note-task-sheet');
 const {form:shortForm,status:shortStatus,submit:shortSubmit} = taskFormView(shortDrawer.body,shortDrawer.footer,{id:'note-task-form',statusId:'note-task-status',cancel:()=>leaveShortTask()});
 const shortFields = noteFieldsView(shortForm);
+bindMarkdownPaste(shortForm, escapeInComposition(shortForm));
+const interruptAction = window.webkit?.messageHandlers?.notes && actionControl('另记一条', () => shortTask?.interrupt?.(), {density:'compact'});
+if (interruptAction) shortDrawer.footer.prepend(interruptAction.host);
+function updateInterrupt() {
+  if (!interruptAction) return;
+  interruptAction.control.hidden = !shortTask?.interrupt;
+  interruptAction.control.disabled = Boolean(shortSaving || shortTask?.staging || !shortDirty());
+}
 function shortInput() { return JSON.stringify(Object.fromEntries(Object.entries(shortTask.values()).filter(([id]) => !shortForm.querySelector('#' + id)?.matches('input[type=hidden]')))); }
 function shortDirty() { return Boolean(shortTask && shortInput() !== shortTask.initial); }
 function readShortDraft(key) {
   try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
 }
-function discardShortDraft(task) {
+function discardShortDraft(task, cleanup = true) {
   try { localStorage.removeItem(task.key); }
   catch (error) {
     if (!task.quickCapture) throw error;
@@ -748,10 +820,12 @@ function discardShortDraft(task) {
     try { localStorage.setItem(task.key, 'null'); }
     catch { shortStatus.textContent = '本机草稿未能清除，请重试。'; return false; }
   }
+  if (cleanup && task.quickCapture) discardCaptureFiles(task.values(), rootKey, native)?.catch(() =>
+    notice('本机附件未能清理。', true));
   return true;
 }
 function closeShortTask() {
-  if (shortSaving) return false;
+  if (shortSaving || shortTask?.staging) return false;
   if (shortTask?.savedCapture) {
     try {
       const draft = JSON.parse(localStorage.getItem(shortTask.key));
@@ -766,25 +840,22 @@ function shortTaskAdapter() {
   const task = shortTask;
   const owns = () => task === shortTask;
   return {label: shortDrawer.panel.querySelector('h2')?.textContent || '当前编辑',
-    dirty: () => owns() && shortDirty(), pending: () => owns() ? shortSaving : undefined,
+    dirty: () => owns() && shortDirty(), pending: () => owns() ? shortSaving || task.files?.pending() : undefined,
     committed: () => Boolean(task?.committed),
     save: () => !owns() || saveShortTask(false),
     discard: () => !owns() || closeShortTask(), close: () => !owns() || closeShortTask()};
 }
 function leaveShortTask() { return shortTask ? requestTaskLeave(shortTaskAdapter()) : Promise.resolve(true); }
-function openShortTask({title, controls, key, values, save, opener, submit = '保存', quickCapture = false, savedCapture = null}) {
+function openShortTask({title, controls, key, values, save, opener, submit = '保存', quickCapture = false, temporary = false, interrupt}) {
   if (shortTask || document.querySelector('dialog[open]')) return;
   shortTaskOpening++;
   shortDrawer.panel.classList.toggle('quick-capture-sheet', quickCapture);
   shortFields.show(controls);
   shortStatus.replaceChildren();
   shortStatus.removeAttribute('data-state');
-  shortTask = {key, values, save, quickCapture}; shortTask.initial = shortInput();
+  shortTask = {key, values, save, quickCapture, temporary, interrupt}; shortTask.initial = shortInput();
   const draft = readShortDraft(key);
-  if (savedCapture && sameCaptureDraft(draft, savedCapture)) {
-    shortTask.savedCapture = savedCapture;
-    shortStatus.textContent = '上次的笔记已保存。';
-  } else if (draft) {
+  if (draft) {
     for (const [id, value] of Object.entries(draft)) { const input = shortForm.querySelector('#' + id); if (input) shortFields.set(id,{value}); }
     shortStatus.textContent = '已恢复未保存草稿，请核对后保存。';
     if (draft.committed) {
@@ -792,6 +863,7 @@ function openShortTask({title, controls, key, values, save, opener, submit = '�
       shortStatus.textContent = '笔记已创建，请重试关联。';
     }
   }
+  updateInterrupt();
   shortDrawer.setTitle(title); shortSubmit.textContent = shortTask.committed ? '重试关联' : submit;
   shortDrawer.open(shortForm.querySelector('input:not([type=hidden]),textarea,button'), opener);
 }
@@ -803,25 +875,34 @@ function lockCapturedNote(task) {
 shortForm.oninput = () => {
   if (!shortTask?.key) return;
   shortTask.savedCapture = null;
+  updateInterrupt();
   if (shortForm.querySelector('#capture-title[aria-invalid=true]') && $('#capture-body').value.trim()) {
     shortFields.set('capture-title',{invalid:false,error:undefined});
   }
   try {
     const dirty = shortDirty();
-    if (dirty) localStorage.setItem(shortTask.key, JSON.stringify(shortTask.values()));
-    else if (!discardShortDraft(shortTask)) return;
+    if (dirty || shortTask.temporary) localStorage.setItem(shortTask.key, JSON.stringify(shortTask.values()));
+    else if (!discardShortDraft(shortTask, false)) return;
     shortStatus.textContent = dirty ? '尚未保存' : '';
   }
   catch { shortStatus.textContent = '草稿无法在关闭后恢复，请保持窗口打开并保存。'; }
 };
+shortForm.addEventListener('keydown', event => {
+  if (shortTask?.files && event.metaKey && event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    if (!event.repeat) saveShortTask(true);
+  }
+});
 shortForm.onsubmit = event => { event.preventDefault(); saveShortTask(true); };
 function saveShortTask(openSaved) {
   if (shortSaving) return shortSaving;
+  if (shortTask?.staging) return Promise.resolve(false);
   if (!shortTask) return Promise.resolve(true);
   const task = shortTask;
   let reveal;
   const write = (async () => {
     await Promise.resolve();
+    updateInterrupt();
     shortForm.inert = true; shortSubmit.disabled = true; shortStatus.removeAttribute('data-state'); shortStatus.textContent = '正在保存…';
     try {
       const afterSave = await task.save();
@@ -843,6 +924,7 @@ function saveShortTask(openSaved) {
       return false;
     } finally {
       shortSaving = false;
+      updateInterrupt();
       shortForm.inert = false;
       shortSubmit.disabled = false;
       if (openSaved && shortTask === task) {
@@ -865,10 +947,12 @@ let captureOpening = 0;
 window.releaseQuickCapture = () => {
   captureOpening++;
   if (!shortTask?.quickCapture) return true;
-  if (shortSaving || taskLeavePending()) return false;
+  if (shortSaving || shortTask?.staging || taskLeavePending()) return false;
   if (shortDirty()) {
     try { localStorage.setItem(shortTask.key, JSON.stringify(shortTask.values())); }
     catch { shortStatus.textContent = '本机草稿未能保存，请先保存笔记。'; return false; }
+  } else if (!shortTask.temporary) {
+    discardCaptureFiles(shortTask.values(), rootKey, native)?.catch(() => notice('本机附件未能清理。', true));
   }
   shortTask = null;
   shortDrawer.hide();
@@ -883,26 +967,60 @@ async function openCapture(initiative = null, opener = $('#new')) {
     catch (error) { notice(error.message); return; }
     if (openingId !== captureOpening || workspaceId !== rootKey || choosingWorkspace) return;
   }
-  const key = initiative ? `capture-draft:${workspaceId}:${initiative.entityId}` : `capture-draft:${workspaceId}`;
-  const readNote = path => note('read', {path, workspaceId});
-  const draft = !initiative && readShortDraft(key);
-  let savedCapture = null, attempt;
-  if (draft) {
+  let key, attempt, temporary = false;
+  if (initiative) key = `capture-draft:${workspaceId}:${initiative.entityId}`;
+  else {
     const workspace = workspaceGeneration, page = pageGeneration, opening = shortTaskOpening, request = noteLoadRequest;
-    const recovered = await recoverCaptureDraft(draft, readNote);
-    if (!recovered) savedCapture = draft;
-    if (openingId !== captureOpening || workspace !== workspaceGeneration || page !== pageGeneration || opening !== shortTaskOpening || request !== noteLoadRequest || workspaceId !== rootKey) return;
-    attempt = recovered?.attempt;
-    if (recovered && recovered !== draft) {
-      try { localStorage.setItem(key, JSON.stringify(recovered)); }
-      catch { notice('本机草稿未能保存，请重试。'); return; }
+    const owns = () => openingId === captureOpening && workspace === workspaceGeneration && page === pageGeneration
+      && opening === shortTaskOpening && request === noteLoadRequest && workspaceId === rootKey;
+    try {
+      const current = await resumeCapture(workspaceId, captureReader(workspaceId, note), owns, native);
+      if (!owns()) return;
+      key = current.key;
+      temporary = current.temporary;
+      attempt = current.draft?.attempt;
+    } catch {
+      if (owns()) notice('无法恢复本机草稿，请重试。');
+      return;
     }
   }
   const title = () => $('#capture-title'), body = () => $('#capture-body');
   const values = () => captureValues(shortForm, attempt);
   const repository = initiatives.repository;
   let linkedRevision = null;
-  openShortTask({title: initiative ? '新建工作笔记' : '随手记', opener, quickCapture: !initiative, key, savedCapture, controls: captureControls(),
+  function bindFiles() {
+    const task = shortTask;
+    task.files = bindCaptureAttachments(shortForm, shortFields, {
+      workspaceId, request:(cmd, args) => native(cmd, args, storageReceiptTimeout),
+      status:(message, failed, diagnostic) => {
+        feedback(shortStatus, message, diagnostic);
+        shortStatus.dataset.state = failed ? 'failed' : 'ready';
+      },
+      saving:() => shortSaving || shortTask !== task,
+      busy:value => { task.staging = value; shortSubmit.disabled = value; updateInterrupt(); }
+    });
+  }
+  function interruptCapture() {
+    if (shortSaving || shortTask?.staging || taskLeavePending() || !shortDirty() || workspaceId !== rootKey) return;
+    try {
+      const original = values();
+      localStorage.setItem(key, JSON.stringify(original));
+      const next = startTemporaryCapture(workspaceId, original);
+      key = shortTask.key = next.key;
+      attempt = undefined;
+      shortTask.interrupt = null;
+      shortTask.temporary = true;
+      shortFields.show(captureControls(next.draft));
+      bindFiles();
+      shortTask.initial = shortInput();
+      shortDrawer.setTitle('临时记录');
+      shortStatus.textContent = '原草稿已保留。';
+      updateInterrupt();
+      body().focus();
+    } catch { shortStatus.textContent = '无法另记一条，请保留窗口并重试。'; }
+  }
+  openShortTask({title: initiative ? '新建工作笔记' : temporary ? '临时记录' : '随手记', opener, quickCapture: !initiative,
+    key, temporary, interrupt: !initiative && !temporary ? interruptCapture : null, controls: captureControls(),
     values, submit: '创建笔记', save: async () => {
       if (!title().value.trim() && !body().value.trim()) { shortFields.set('capture-title',{invalid:true,error:'请填写标题或正文。'}); return false; }
       if (workspaceId !== rootKey) throw Error('工作区已切换，请重新打开。');
@@ -912,9 +1030,10 @@ async function openCapture(initiative = null, opener = $('#new')) {
         if (attempt) {
           localStorage.setItem(key, JSON.stringify(snapshot));
           shortFields.set('capture-path', {value:snapshot['capture-path']});
+          shortFields.set('capture-files', {value:snapshot['capture-files'] || ''});
           attempt = undefined;
         }
-      });
+      }, snapshot => { if (!initiative) attempt = snapshot; });
       const target = values()['capture-path'];
       if (!initiative) return () => revealCapturedNote(target);
       lockCapturedNote(shortTask);
@@ -946,6 +1065,7 @@ async function openCapture(initiative = null, opener = $('#new')) {
         } catch (error) { if (owns()) notice(error.message); }
       };
     }});
+  if (!initiative && window.webkit?.messageHandlers?.notes && shortTask?.key === key) bindFiles();
 }
 const noteInfo = drawer({id: 'note-info-drawer', title: '笔记信息与整理', onDismiss: () => flush()});
 noteInfo.panel.classList.add('note-task-sheet');
@@ -1029,7 +1149,8 @@ async function chooseWorkspace() {
     captureOrigin = null;
     reader.set({capture: false});
     workspaceGeneration++;
-    libraryScreen.resetCollections();
+    sidebar.release();
+    libraryScreen.resetCollections(view === 'recent' ? 'recent' : 'notes');
     wikiHistory = [];
     wikiIntent++;
     globalSearch.reset();
@@ -1115,6 +1236,7 @@ reader.on('back', async () => {
     return;
   }
   $('.app').classList.remove('editing'); $('#editor').hidden = true; $('#empty').hidden = false;
+  if (view === 'recent') void sidebar.refresh();
   await libraryScreen.restore();
 });
 reader.on('mode', ()=>{setNoteMode(!readMode); if (!readMode) $('#body').focus();});
@@ -1211,6 +1333,13 @@ function reloadConflict() {
   return noteConflictPending;
 }
 window.hasUnsavedChanges = () => { const task = activeTask(); return Boolean(task && (task.dirty() || task.pending?.())); };
+if (desktop) window.reopenMainWindow = () => {
+  // An interrupted close can leave an editor or a decision in the retained WebView.
+  if (choosingWorkspace || taskLeavePending() || window.hasUnsavedChanges()) return false;
+  if (globalSearch.panel.open) globalSearch.close();
+  if (document.querySelector('dialog[open]')) return false;
+  return navigate('recent').catch(error => { notice(error.message); return false; });
+};
 window.requestNativeLeave = token => {
   flush().then(allowed => native('leaveResult', {token, allowed}), error => {
     notice('离开请求未完成：' + error.message);
@@ -1220,14 +1349,18 @@ window.requestNativeLeave = token => {
 window.addEventListener('pagehide', rememberReading);
 window.addEventListener('beforeunload', event => { rememberReading(); if (window.hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; } });
 window.addEventListener('blur', () => { if (visibleNote() && dirty && !taskLeavePending() && !document.querySelector('dialog[open]')) save(); });
-async function validateReferences(){if(!['notes','favorites'].includes(view))return;try{await libraryScreen.library.open();await libraryScreen.library.sync();}catch(e){reader.set({status:'参考资料暂不可用，请检查目录后重试。',statusDetail:e.message,statusHidden:false});}}
+async function validateReferences(){if(!isLibraryView(view))return;try{await libraryScreen.library.open();await libraryScreen.library.sync();}catch(e){reader.set({status:'参考资料暂不可用，请检查目录后重试。',statusDetail:e.message,statusHidden:false});}}
 window.addEventListener('reference-change',validateReferences);
-window.addEventListener('focus',validateReferences);
+window.addEventListener('focus', () => {
+  validateReferences();
+  if (view === 'recent' && $('#editor').hidden) void sidebar.refresh();
+});
 // Mac metadata fallback also catches nested changes missed by the root notification.
 if(window.webkit?.messageHandlers?.notes)setInterval(() => {
   validateReferences();
   globalSearch.service.refreshMeaning();
 }, 30000);
+if (view === 'recent') selectNavigation(view);
 refresh().then(() => globalSearch.prepareMeaning()).catch(e=>notice(e.message));
 
 let noteInitiativePending = null, initiativeClassification = null;

@@ -5,17 +5,18 @@ import {Input} from './ui/input';
 import {Textarea} from './ui/textarea';
 import {Feedback} from './presentation';
 import {actionLabels, initiativeLabels, statusLabel} from '../presentation-labels.js';
+import {canPlan} from '../actions.js';
 import {syncInspectionStatus} from './sync-status';
 
 export interface Revision {revision:string; title?:string; description?:string; modifiedAt?:string; deleted?:boolean; [key:string]:unknown}
 export interface ConflictRecord {
-  key:string; id:string; type:string; name:string; versions:Revision[]; tips:Revision[];
+  key:string; id:string; type:string; name:string; versions:Revision[]; rawVersions?:Revision[]; tips:Revision[];
   hasDraft?:boolean; incomplete:boolean; cyclic:boolean; selected:string; value:Revision; json:string;
   invalid:boolean; committed:boolean; message:string; detail:string; saving:boolean;
 }
 export interface SyncModel {cacheWarning?:string;records:ConflictRecord[]; warnings:string[]; running:boolean; checked:boolean; checkFailed?:boolean; active:string; message:string; detail:string}
 export interface SyncCallbacks {close:()=>unknown; refresh:()=>unknown; jump:(key:string)=>unknown; choose:(key:string,revision:string)=>unknown; edit:(key:string,field:string,value:string)=>unknown; discard:(key:string)=>unknown; save:(key:string)=>unknown; recover:(key:string)=>unknown}
-export const syncFields:Record<string,string>={description:'内容',title:'名称',status:'状态',goal:'目标',progress:'当前进展',dueDate:'截止日期',waitingOn:'等待对象或条件',initiativeId:'所属事项标识',focusPosition:'重点排序',placement:'建议归属',reasoning:'建议理由',relevance:'当前相关性',deleted:'删除状态',sources:'来源引用',review:'已保存的审核决定',candidateType:'建议类型'};
+export const syncFields:Record<string,string>={description:'内容',title:'名称',status:'状态',goal:'目标',progress:'当前进展',dueDate:'截止日期',waitingOn:'等待对象或条件',initiativeId:'所属事项标识',plan:'计划安排',placement:'建议归属',reasoning:'建议理由',relevance:'当前相关性',deleted:'删除状态',sources:'来源引用',review:'已保存的审核决定',candidateType:'建议类型'};
 const labels:Record<string,string>={todo:'待办',doing:'进行中',waiting:'等待中',done:'已完成',canceled:'已取消',active:'进行中',later:'以后再做',ended:'已结束',suggested:'待审核',action:'行动',initiative:'事项',progress:'进展',relationship:'关联'};
 export function syncValue(key:string,value:unknown):string {
   if(value==null||value==='')return '未设置';
@@ -26,16 +27,46 @@ export function syncValue(key:string,value:unknown):string {
   if(key==='deleted')return value?'已删除':'保留';
   return typeof value==='object'?JSON.stringify(value,null,2):String(value);
 }
+function planLabel(version:Revision) {
+  if (version.focusPosition == null) return '未安排';
+  return `${version.plannedDate ?? '待安排'} · 排序 ${version.focusPosition}`;
+}
+
+function PlanChoice({record, disabled, edit}:{record:ConflictRecord; disabled:boolean; edit:SyncCallbacks['edit']}) {
+  const {value, tips} = record;
+  const choices = new Map<string, Revision[]>();
+  for (const tip of tips) {
+    if (!canPlan(tip) || tip.focusPosition == null) continue;
+    const label = planLabel(tip);
+    choices.set(label, [...(choices.get(label) ?? []), tip]);
+  }
+  const match = choices.get(planLabel(value))?.[0];
+  // A selected historical version or an advanced JSON edit can have a different plan.
+  const selected = value.focusPosition == null ? '' : match?.revision ?? 'custom';
+  return <label className="ui-field">
+    <span>{syncFields.plan}</span>
+    <select aria-label={syncFields.plan} data-field="plan" disabled={disabled || !canPlan(value)}
+      value={selected} onChange={event => edit(record.key, 'plan', event.currentTarget.value)}>
+      <option value="">不安排（移出计划）</option>
+      {selected === 'custom' && <option value="custom" disabled>{planLabel(value)}</option>}
+      {[...choices].map(([label, branches]) => <option key={label} value={branches[0].revision}>
+        {label}（版本 {branches.map(branch => record.versions.findIndex(v => v.revision === branch.revision) + 1).join('、')}）
+      </option>)}
+    </select>
+  </label>;
+}
+
 export function ConflictComparison({record:r,callbacks:c,inert=false,stale=false}:{record:ConflictRecord;callbacks:SyncCallbacks;inert?:boolean;stale?:boolean}) {
   const blocked=r.incomplete||r.cyclic;
-  const keys=r.type==='initiative'?['title','goal','progress','status']:r.type==='action'?['description','status','dueDate','waitingOn','initiativeId','focusPosition']:r.type==='topic'?['description']:['description','placement','reasoning','relevance'];
+  const keys=r.type==='initiative'?['title','goal','progress','status']:r.type==='action'?['description','status','dueDate','waitingOn','initiativeId']:r.type==='topic'?['description']:['description','placement','reasoning','relevance'];
   const editorDisabled=stale||!r.selected||r.committed||r.saving;
   const saveDisabled=blocked||stale||!r.selected;
   const deletesRecord = Boolean(r.selected && !r.committed && !r.invalid && r.value.deleted === true);
   const statusId=`sync-resolution-${r.type}-${r.id}`;
   const tips = new Set(r.tips.map(version => version.revision));
+  const fieldValue = (version:Revision, key:string) => key === 'plan' ? planLabel(version) : version[key];
   const differences = new Set(Object.keys(syncFields).filter(key =>
-    r.tips.some(version => JSON.stringify(version[key]) !== JSON.stringify(r.tips[0]?.[key]))));
+    r.tips.some(version => JSON.stringify(fieldValue(version,key)) !== JSON.stringify(fieldValue(r.tips[0],key)))));
   function versionDetails(version:Revision) {
     const index = r.versions.findIndex(entry => entry.revision === version.revision);
     const tip = tips.has(version.revision);
@@ -43,9 +74,9 @@ export function ConflictComparison({record:r,callbacks:c,inert=false,stale=false
     return <details className="sync-version ui-disclosure" data-selected={selected || undefined} key={version.revision} open={tip || undefined}>
       <summary tabIndex={0}><span>版本 {index + 1}</span><span className="sync-version-kind">{selected ? '已选择' : tip ? '待解决分支' : '历史版本'}</span></summary>
       <p className="sync-version-meta">{version.modifiedAt || '时间未知'} · <span data-risk={version.deleted || undefined}>{version.deleted ? '已删除' : '保留记录'}</span></p>
-      <dl>{Object.entries(syncFields).filter(([key]) => Object.hasOwn(version,key) || (tip && differences.has(key))).map(([key,label]) =>
+      <dl>{Object.entries(syncFields).filter(([key]) => key === 'plan' ? r.type === 'action' : Object.hasOwn(version,key) || (tip && differences.has(key))).map(([key,label]) =>
         <div key={key} className="ui-comparison-row" data-different={tip && differences.has(key) || undefined}>
-          <dt>{label}{tip && differences.has(key) && <span>有差异</span>}</dt><dd>{syncValue(key,version[key])}</dd>
+          <dt>{label}{tip && differences.has(key) && <span>有差异</span>}</dt><dd>{syncValue(key,fieldValue(version,key))}</dd>
         </div>)}</dl>
       <Button className="secondary" disabled={blocked || stale || r.committed || r.saving || Boolean(r.selected && !selected)}
         aria-label={`${r.name}：选择版本 ${index + 1}`} data-revision={version.revision} aria-pressed={selected}
@@ -61,10 +92,12 @@ export function ConflictComparison({record:r,callbacks:c,inert=false,stale=false
     {history.length > 0 && <div className="sync-history"><h5>历史版本</h5>{history.map(versionDetails)}</div>}
     {r.hasDraft&&!r.selected&&<Button disabled={stale} onClick={()=>c.recover(r.key)}>恢复未保存解决内容</Button>}
     <h4>审核与编辑解决内容</h4><div id={statusId} role="status" data-state={r.saving?'saving':undefined}><Feedback message={r.invalid && !r.saving ? '' : r.message} diagnostic={r.detail}/></div>
-    <div className="sync-editor grid min-w-0">{keys.map(key=><label className="ui-field" key={key}><span>{syncFields[key]}</span>{key==='status'?<select aria-label={syncFields[key]} data-field={key} value={String(r.value[key]??'')} disabled={editorDisabled||r.invalid} onChange={e=>c.edit(r.key,key,e.currentTarget.value)}>{Object.entries(r.type==='initiative'?initiativeLabels:actionLabels).map(([value,label])=><option value={value} key={value}>{label}</option>)}</select>:['dueDate','focusPosition'].includes(key)?<Input aria-label={syncFields[key]} type={key==='dueDate'?'date':'number'} data-field={key} value={String(r.value[key]??'')} disabled={editorDisabled||r.invalid} onInput={e=>c.edit(r.key,key,e.currentTarget.value)} onChange={()=>{}}/>:<Textarea rows={2} aria-label={syncFields[key]} data-field={key} value={String(r.value[key]??'')} disabled={editorDisabled||r.invalid} onInput={e=>c.edit(r.key,key,e.currentTarget.value)} onChange={()=>{}}/>}</label>)}</div>
+    <div className="sync-editor grid min-w-0">{keys.map(key=><label className="ui-field" key={key}><span>{syncFields[key]}</span>{key==='status'?<select aria-label={syncFields[key]} data-field={key} value={String(r.value[key]??'')} disabled={editorDisabled||r.invalid} onChange={e=>c.edit(r.key,key,e.currentTarget.value)}>{Object.entries(r.type==='initiative'?initiativeLabels:actionLabels).map(([value,label])=><option value={value} key={value}>{label}</option>)}</select>:key==='dueDate'?<Input aria-label={syncFields[key]} type="date" data-field={key} value={String(r.value[key]??'')} disabled={editorDisabled||r.invalid} onInput={e=>c.edit(r.key,key,e.currentTarget.value)} onChange={()=>{}}/>:<Textarea rows={2} aria-label={syncFields[key]} data-field={key} value={String(r.value[key]??'')} disabled={editorDisabled||r.invalid} onInput={e=>c.edit(r.key,key,e.currentTarget.value)} onChange={()=>{}}/>}</label>)}
+      {r.type === 'action' && <PlanChoice record={r} disabled={editorDisabled || r.invalid} edit={c.edit}/>}
+    </div>
     <details className="ui-disclosure" data-sync-json>
       <summary tabIndex={0}>高级：完整 JSON 与版本诊断{r.invalid && ' · JSON 格式无效'}</summary>
-      <pre>{JSON.stringify({entityId:r.id,tips:r.tips.map(t=>t.revision),versions:r.versions},null,2)}</pre>
+      <pre>{JSON.stringify({entityId:r.id,tips:r.tips.map(t=>t.revision),versions:r.rawVersions ?? r.versions},null,2)}</pre>
       <Textarea className="sync-json" rows={8} aria-label="合并版本 JSON"
         aria-describedby={r.invalid ? `${statusId}-json-error` : statusId} aria-invalid={r.invalid} disabled={editorDisabled}
         value={r.json} onInput={e=>c.edit(r.key,'json',e.currentTarget.value)} onChange={()=>{}}/>

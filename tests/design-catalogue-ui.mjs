@@ -48,6 +48,9 @@ try {
  assert.match(await page.getByRole('region',{name:'行动历史示例'}).textContent(),/创建行动/);
  const home=page.locator('#react-library .home #items');
  assert.equal(await home.evaluate(node=>getComputedStyle(node).display),'grid');
+ assert.equal(await home.locator('.plan-day').textContent(),'2026-12-21');
+ assert.deepEqual(await home.locator('section > h2').allTextContents().then(labels=>labels.slice(0,4)),['优先处理','待安排','昨天未完成','更早未完成']);
+ assert.equal(await home.getByRole('region',{name:'更早未完成'}).locator('time').innerText(),'计划于 2026-12-18');
  const reading=home.getByRole('button',{name:'继续阅读：保留原文身份并继续阅读',exact:true});
  assert.equal(await reading.count(),2);
  const paths=await reading.evaluateAll(nodes=>nodes.map(node=>document.getElementById(node.getAttribute('aria-describedby')).textContent));

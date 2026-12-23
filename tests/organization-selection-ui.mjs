@@ -41,7 +41,11 @@ try {
   };
  });
  await page.route('https://notes.test/**',async route=>{const name=new URL(route.request().url()).pathname.slice(1)||'index.html';await route.fulfill({body:await readFile(new URL('../build/web/'+name,import.meta.url)),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});});
- await page.goto('https://notes.test/'); await page.locator('[data-view=organize]').click();
+ await page.goto('https://notes.test/');
+ await page.locator('#items [data-path]').first().waitFor();
+ await page.waitForFunction(()=>!document.querySelector('#library-progress').textContent);
+ const selectionStart = calls.length;
+ await page.locator('[data-view=organize]').click();
  await page.waitForFunction(()=>document.querySelectorAll('#ai-selection input').length===50);
  assert.equal(await page.locator('#ai-settings-drawer').isVisible(),false);
  assert.ok((await page.locator('#ai-selection').textContent()).includes('可辨认的重复标题'));
@@ -103,7 +107,8 @@ try {
   await page.setViewportSize(viewport); assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.screenshot({path:`build/issue71-selection-${viewport.width}.png`});
  }
- assert.ok(calls.filter(c=>c.cmd==='referenceQuery').every(c=>c.limit===50));
+ const selectionQueries = calls.slice(selectionStart).filter(c=>c.cmd==='referenceQuery');
+ assert.ok(selectionQueries.length && selectionQueries.every(c=>c.limit===50));
  assert.equal(calls.filter(c=>c.cmd==='aiAnalyze').length,0);
  // Disabled terminal page directions retain a meaningful keyboard receiver.
  await page.locator('#ai-notes-next').focus(); await page.keyboard.press('Enter');

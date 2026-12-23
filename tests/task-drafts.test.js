@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createCapture, isSavedCapture, recoverCaptureDraft, recoverTaskDraft, recoverTopicCreationDraft} from '../web/task-drafts.js';
+import {captureDraftKey, createCapture, isSavedCapture, recoverCaptureDraft, recoverTaskDraft, recoverTopicCreationDraft, resumeCapture, startTemporaryCapture} from '../web/task-drafts.js';
 
 function storage(values) {
   const data = {...values};
@@ -110,4 +110,68 @@ test('Quick Capture retry rechecks an uncertain target and never writes through 
   notes.set('Notes/a.md', '# Title\n\nFirst');
   await createCapture(draft, 'original', request);
   assert.deepEqual([...notes.values()], ['# Title\n\nFirst', '# Title\n\nNext']);
+});
+
+const original = {'capture-title':'Meeting', 'capture-body':'A', 'capture-path':'Notes/meeting.md'};
+const absent = async () => { throw Object.assign(Error('Missing'), {code:'ENOENT'}); };
+const owns = () => true;
+
+test('a pre-upgrade capture keeps its original identity alongside one private interruption', async () => {
+  const key = 'capture-draft:workspace';
+  const legacy = JSON.stringify(original);
+  const data = storage({[key]:legacy, [key + ':initiative']:'unrelated'});
+  const first = await resumeCapture('workspace', absent, owns);
+  assert.equal(first.key, key);
+  assert.deepEqual(first.draft, original);
+  const next = startTemporaryCapture('workspace', first.draft);
+  assert.notEqual(next.draft['capture-path'], original['capture-path']);
+  assert.throws(() => startTemporaryCapture('workspace', original));
+  assert.deepEqual(await resumeCapture('workspace', absent, owns), next);
+  assert.equal((await resumeCapture('other', absent, owns)).draft, null);
+  assert.equal(data[key], legacy);
+  assert.equal(data[key + ':initiative'], 'unrelated');
+});
+
+test('a delayed recovery cannot retire a replacement or act after a handoff', async () => {
+  const key = captureDraftKey('workspace', true);
+  const b = {...original, 'capture-path':'Notes/b.md'};
+  const data = storage({[key]:JSON.stringify(b)});
+  const saved = {text:'# Meeting\n\nA'};
+  assert.equal(await resumeCapture('workspace', async () => saved, () => false), undefined);
+  assert.deepEqual(JSON.parse(data[key]), b);
+  const later = JSON.stringify({...b, 'capture-body':'later'});
+  await assert.rejects(resumeCapture('workspace', async () => {
+    data.setItem(key, later);
+    return saved;
+  }, owns));
+  assert.equal(data[key], later);
+});
+
+test('an interrupted temporary save retains newer input before returning to an unchanged original', async () => {
+  const key = captureDraftKey('workspace'), temporary = captureDraftKey('workspace', true);
+  const attempt = {...original, 'capture-title':'', 'capture-body':'B', 'capture-path':'Notes/b.md'};
+  const later = {...attempt, 'capture-body':'More', attempt};
+  const data = storage({[key]:JSON.stringify(original), [temporary]:JSON.stringify(later)});
+  const conflict = await resumeCapture('workspace', async () => ({text:'External change'}), owns);
+  assert.deepEqual(conflict.draft, later);
+  const resumed = await resumeCapture('workspace', async () => ({text:'# 无标题\n\nB'}), owns);
+  assert.equal(resumed.temporary, true);
+  assert.notEqual(resumed.draft['capture-path'], attempt['capture-path']);
+  assert.deepEqual(JSON.parse(data[temporary]), resumed.draft);
+  const back = await resumeCapture('workspace', path =>
+    path === resumed.draft['capture-path'] ? {text:'# 无标题\n\nMore'} : absent(), owns);
+  assert.deepEqual(back.draft, original);
+  assert.equal(data.getItem(temporary), null);
+  assert.equal(data[key], JSON.stringify(original));
+});
+
+test('a temporary capture arriving during original verification keeps priority', async () => {
+  const key = captureDraftKey('workspace');
+  const data = storage({[key]:JSON.stringify(original)});
+  await assert.rejects(resumeCapture('workspace', async () => {
+    startTemporaryCapture('workspace', original);
+    return {text:'# Meeting\n\nA'};
+  }, owns));
+  assert.equal(data[key], JSON.stringify(original));
+  assert.equal((await resumeCapture('workspace', absent, owns)).temporary, true);
 });

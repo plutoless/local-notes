@@ -1,3 +1,4 @@
+import {routePackagedPage} from './packaged-page.js';
 import {showReaderDetails, enterNoteEditing} from './form-journeys.js';
 import {closeSavedAction, closeNoteInfo, captureNote, moveNote} from './form-journeys.js';
 import {readFile, writeFile, readdir, stat, mkdir, rename} from 'node:fs/promises';
@@ -51,13 +52,9 @@ try {
     } catch (error) { return {error: error.message, code: error.code}; }
   });
   await page.addInitScript(() => { window.NotesNative = {request: async message => { const request = JSON.parse(message); window.nativeReply(request.id, await window.bridge(request)); if (request.cmd === 'actionQuery' && request.search === 'Only in workspace B') window.__heldQueryDelivered = true; }}; });
-  await page.route('https://notes.test/**', async route => {
-    const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';
-    if (!['assets/react-host.js', 'assets/react-host.css', 'index.html', 'style.css', 'app.js', 'global-search.js', 'meaning-search.js', 'search-screen.js', 'presentation-labels.js', 'directory-label.js', 'presentation.js', 'task-drafts.js', 'core.js', 'bridge.js', 'actions.js', 'action-screen.js', 'initiatives.js', 'initiative-screen.js', 'library.js', 'library-screen.js', 'focus-screen.js', 'reading-history.js', 'revision-graph.js', 'sync-screen.js', 'organization.js', 'organize-screen.js'].includes(name)) return route.abort();
-    await route.fulfill({body: await readFile(new URL('../build/web/' + name, import.meta.url)), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
-  });
+  await routePackagedPage(page);
   await page.goto('https://notes.test/');
-  await page.getByRole('heading', {name: '当前重点', exact: true, level: 2}).waitFor();
+  await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor();
   await page.getByRole('navigation', {name: '主导航'}).getByRole('button', {name: '行动', exact: true}).click();
   await page.getByText('还没有行动。', {exact: false}).waitFor();
   assert.equal(await page.locator('nav [aria-current=page]').count(), 1);
@@ -81,7 +78,7 @@ try {
   await page.locator('#action-save-state, #initiative-save-state').filter({hasText: /^已保存到本地$/}).filter({visible: true}).waitFor();
   assert.equal(await readFile(sourcePath, 'utf8'), original);
   assert.equal(bridgeCalls.filter(command => command === 'list').length, 0);
-  await page.reload(); await page.getByRole('heading', {name: '当前重点', exact: true, level: 2}).waitFor(); await page.locator('nav [data-view=focus]').click(); await page.getByRole('button', {name: '全部行动', exact: true}).click();
+  await page.reload(); await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor(); await page.locator('nav [data-view=focus]').click(); await page.getByRole('button', {name: '全部行动', exact: true}).click();
   await actionRow(page, 'Follow up with the reviewer').click(); await page.locator('#action-drawer').waitFor({state:'visible'});
   assert.equal(await page.locator('#action-status').inputValue(), 'waiting');
   assert.equal(await page.locator('#action-waiting').inputValue(), 'Reviewer feedback');
@@ -98,16 +95,16 @@ try {
   await actionRow(page, 'Follow up with the reviewer').click(); await page.locator('#action-drawer').waitFor({state:'visible'});
   await page.locator('#action-status').selectOption('todo'); await page.locator('#action-save').click();
   await page.locator('#action-save-state, #initiative-save-state').filter({hasText: /^已保存到本地$/}).filter({visible: true}).waitFor();
-  await page.getByText('当前重点与历史', {exact: true}).evaluate(node => node.parentElement.open = true); await page.locator('#action-history').click(); await page.waitForFunction(() => document.querySelectorAll('#action-revisions p').length === 3);
+  await page.getByText('今天与历史', {exact: true}).evaluate(node => node.parentElement.open = true); await page.locator('#action-history').click(); await page.waitForFunction(() => document.querySelectorAll('#action-revisions p').length === 3);
   await page.locator('#action-status').selectOption('canceled'); await page.locator('#action-save').click();
   await page.locator('#action-save-state').filter({hasText: /^已保存到本地$/}).waitFor();
   await page.locator('#action-status').selectOption('in-progress'); await page.locator('#action-save').click();
   await page.locator('#action-save-state').filter({hasText: /^已保存到本地$/}).waitFor();
   await closeSavedAction(page); await page.locator('#action-filter').selectOption('');
   await actionRow(page, 'Follow up with the reviewer').click();
-  await page.getByText('当前重点与历史', {exact: true}).evaluate(node => node.parentElement.open = true); await page.locator('#action-focus').click(); await page.getByRole('button', {name: '移出当前重点', exact: true}).waitFor();
+  await page.getByText('今天与历史', {exact: true}).evaluate(node => node.parentElement.open = true); await page.locator('#action-focus').click(); await page.getByRole('button', {name: '移出今天', exact: true}).waitFor();
   await page.getByRole('button', {name: /^打开来源：/}).waitFor();
-  await page.getByText('当前重点与历史', {exact: true}).evaluate(node => node.parentElement.open = true); await page.locator('#action-focus').click(); await page.getByRole('button', {name: '加入当前重点', exact: true}).waitFor();
+  await page.getByText('今天与历史', {exact: true}).evaluate(node => node.parentElement.open = true); await page.locator('#action-focus').click(); await page.getByRole('button', {name: '加入今天', exact: true}).waitFor();
   await page.locator('#action-description').fill('Unsaved navigation is saved before leaving');
   await page.locator('#action-save').click(); await page.locator('#action-save-state').filter({hasText:/^已保存到本地$/}).waitFor();
   await closeSavedAction(page); await page.locator('[data-view="notes"]').click();
@@ -116,7 +113,7 @@ try {
   await page.locator('#action-description').fill('Follow up with the reviewer');
   await page.locator('#action-status').selectOption('todo'); await page.locator('#action-save').click();
   await page.locator('#action-save-state').filter({hasText: /^已保存到本地$/}).waitFor();
-  await page.getByText('当前重点与历史', {exact: true}).evaluate(node => node.parentElement.open = true); await page.locator('#action-history').click();
+  await page.getByText('今天与历史', {exact: true}).evaluate(node => node.parentElement.open = true); await page.locator('#action-history').click();
   await page.waitForFunction(() => document.querySelectorAll('#action-revisions details').length >= 8);
   assert.equal(await page.locator('#items [data-entity-id][aria-current="true"]').count(), 1);
   await closeSavedAction(page); await page.locator('[data-view="notes"]').click();
@@ -172,7 +169,7 @@ try {
   assert.equal(await page.locator('#action-description').inputValue(), 'Draft retained after a failed save');
   assert.equal(await page.locator('#action-drawer').isVisible(), true);
   await page.screenshot({path: 'build/actions-failed.png'});
-  await page.reload(); await page.getByRole('heading', {name: '当前重点', exact: true, level: 2}).waitFor(); await page.locator('nav [data-view=focus]').click(); await page.getByRole('button', {name: '全部行动', exact: true}).click(); await page.getByRole('button',{name:'恢复行动草稿',exact:true}).click(); await page.getByText(/已恢复行动草稿/).waitFor();
+  await page.reload(); await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor(); await page.locator('nav [data-view=focus]').click(); await page.getByRole('button', {name: '全部行动', exact: true}).click(); await page.getByRole('button',{name:'恢复行动草稿',exact:true}).click(); await page.getByText(/已恢复行动草稿/).waitFor();
   assert.equal(await page.locator('#action-description').inputValue(), 'Draft retained after a failed save');
   await page.locator('#action-save').click(); await page.locator('#action-save-state, #initiative-save-state').filter({hasText: /^已保存到本地$/}).filter({visible: true}).waitFor();
   // A committed but unrecovered edit remains the parent of subsequent user edits.

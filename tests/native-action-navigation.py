@@ -65,7 +65,7 @@ try:
   click('button 保存行动')
   w("document.querySelector('#action-save-state').textContent==='已保存到本地'")
   click('button ‹ 行动')
-  click('button 当前重点')
+  click('button 今天')
   w("!!document.querySelector('.home-tools')")
   click('button 全部行动')
   w("document.querySelector('#view-title').textContent==='行动'")

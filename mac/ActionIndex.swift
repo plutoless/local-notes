@@ -34,6 +34,9 @@ final class ActionIndex {
             }
             try execute(opened, "CREATE INDEX IF NOT EXISTS focus_order ON actions(status, focus, id)")
             try execute(opened, "CREATE INDEX IF NOT EXISTS initiative_filter ON actions(initiative, status, id)")
+            if entityType == "action" {
+                try execute(opened, "CREATE INDEX IF NOT EXISTS plan_order ON actions(\(planDay) DESC, focus, id) WHERE \(eligible)")
+            }
             return opened
         } catch { sqlite3_close(opened); throw error }
     }
@@ -64,6 +67,42 @@ final class ActionIndex {
         bind(stmt, 7, ["description", "title", "goal", "progress", "waitingOn"].compactMap { record[$0] as? String }.joined(separator: "\n"))
         guard sqlite3_step(stmt) == SQLITE_DONE else { throw failure("Cannot update action index") }
     }
+    // Keep date filtering and ordering in the disposable index. The partial
+    // expression index also supports existing databases without a data rewrite.
+    private let planDay = "json_extract(record,'$.plannedDate')"
+    private let eligible = "status IN ('todo','in-progress') AND focus IS NOT NULL AND json_extract(record,'$.syncState') IS NULL"
+
+    private func planPage(_ db: OpaquePointer, _ req: [String: Any], group: String) throws -> [String: Any] {
+        guard entityType == "action", let day = req["planDate"] as? String else { throw failure("Invalid plan query") }
+        let reverse = req["lastFocus"] as? Bool == true
+        let selection: String
+        switch group {
+        case "today", "yesterday": selection = "\(planDay) = ?"
+        case "earlier": selection = "\(planDay) < ?"
+        case "toPlan": selection = "\(planDay) IS NULL"
+        default: throw failure("Invalid plan group")
+        }
+        let anchor = req["anchorId"] as? String
+        let boundary = anchor == nil ? "" : " AND (focus, id) \(reverse ? "<" : ">") (?, ?)"
+        let dates = group == "earlier" ? "\(planDay) \(reverse ? "ASC" : "DESC"), " : ""
+        let order = dates + (reverse ? "focus DESC, id DESC" : "focus, id")
+        // Without the date-first index SQLite can sort the entire earlier
+        // backlog by status and rank before returning the first seven rows.
+        let sql = "SELECT record FROM actions INDEXED BY plan_order WHERE \(eligible) AND \(selection)\(boundary) ORDER BY \(order) LIMIT ? OFFSET ?"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let stmt = statement else { throw failure("Cannot query daily plan") }
+        defer { sqlite3_finalize(stmt) }
+        var next: Int32 = 1
+        if group != "toPlan" { bind(stmt, next, day); next += 1 }
+        if let anchor {
+            guard let position = req["anchorPosition"] as? Double else { throw failure("Invalid plan anchor") }
+            sqlite3_bind_double(stmt, next, position)
+            bind(stmt, next + 1, anchor)
+            next += 2
+        }
+        return try page(stmt, req, paging: next)
+    }
+
     func run(_ req: [String: Any]) throws -> [String: Any] {
         let cmd = req["cmd"] as? String ?? ""
         let indexURL = privateRoot.appendingPathComponent("Workspaces/\(id)/\(entityType)s.sqlite")
@@ -79,6 +118,7 @@ final class ActionIndex {
             } else if let record = req["record"] as? [String: Any] { try index(db, record) }
             return [:]
         }
+        if let group = req["planGroup"] as? String { return try planPage(db, req, group: group) }
         var statement: OpaquePointer?
         let focus = req["focus"] as? Bool == true
         let global = req["globalSearch"] as? Bool == true
@@ -91,11 +131,14 @@ final class ActionIndex {
         defer { sqlite3_finalize(stmt) }
         let status = req["status"] as? String ?? ""
         bind(stmt, 1, status); bind(stmt, 2, status); bind(stmt, 3, req["search"] as? String ?? "")
-        let limit = min(100, max(1, req["limit"] as? Int ?? 30)); let offset = max(0, req["offset"] as? Int ?? 0)
         let initiative = req["initiativeId"] as? String ?? "", entityId = req["entityId"] as? String ?? ""
         bind(stmt, 4, initiative); bind(stmt, 5, initiative); bind(stmt, 6, entityId); bind(stmt, 7, entityId)
         if global { bind(stmt, 8, req["search"] as? String ?? "") }
-        let paging: Int32 = global ? 9 : 8
+        return try page(stmt, req, paging: global ? 9 : 8)
+    }
+
+    private func page(_ stmt: OpaquePointer, _ req: [String: Any], paging: Int32) throws -> [String: Any] {
+        let limit = min(100, max(1, req["limit"] as? Int ?? 30)); let offset = max(0, req["offset"] as? Int ?? 0)
         sqlite3_bind_int(stmt, paging, Int32(limit + 1)); sqlite3_bind_int(stmt, paging + 1, Int32(min(offset, Int(Int32.max))))
         var rows = [[String: Any]](); var step = sqlite3_step(stmt)
         while step == SQLITE_ROW {

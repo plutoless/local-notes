@@ -14,12 +14,14 @@ export function libraryPage(value: unknown): LibraryPage {
   return value as LibraryPage;
 }
 export interface LibraryControlsModel {
+  selectionCount?: number;
   showRecent: boolean; order: string; archives: string; topic: string; topics: {entityId: string; description: string}[];
   directory: string; progress: string; detail?: string; count: string;
   refreshing: boolean; previous: boolean; next: boolean;
 }
 export interface LibraryCallbacks {
   filter: (key: 'order'|'archives'|'topic', value: string) => void;
+  toggleSelection: () => void; classify: (opener: HTMLButtonElement) => void;
   toggleRecent: () => void; refresh: () => void; parent: () => void; page: (direction: number) => void;
   createTopic: (opener: HTMLButtonElement) => void; renameTopic: (opener: HTMLButtonElement) => void;
 }

@@ -1,8 +1,9 @@
+import {openToday} from './note-preview.js';
 import {readFile, writeFile, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {ActionRepository} from '../web/actions.js';
+import {ActionRepository, localDay} from '../web/actions.js';
 import {InitiativeRepository, fingerprint} from '../web/initiatives.js';
 import {storageFixture} from './action-adapter.js';
 const fixture = await storageFixture();
@@ -57,13 +58,15 @@ try {
   const evidence = process.env.HOME_EVIDENCE || 'build/validation/124/home';
   await mkdir(evidence, {recursive: true});
   await page.goto('https://notes.test/');
-  await page.getByRole('heading', {name: '当前重点', exact: true, level: 2}).waitFor();
-  assert.equal(await page.getByRole('heading', {name: '当前重点', exact: true}).count(), 1);
+  await page.locator('#items [data-path]').nth(1).waitFor();
+  const homeReads = bridgeCalls.filter(command => command === 'read').length;
+  await openToday(page);
+  assert.equal(await page.getByRole('heading', {name: '今天', exact: true}).count(), 1);
   const cue = page.getByText('下一步', {exact:true});
   const widths = [1180, 393];
   for (const width of widths) {
     await page.setViewportSize({width, height:852});
-    for (const empty of ['暂无重点行动。', '没有等待中的行动。', '暂无进行中的事项。']) {
+    for (const empty of ['今天还没有安排行动。', '没有等待中的行动。', '暂无进行中的事项。']) {
       assert.equal(await page.getByText(empty, {exact:true}).isVisible(), true);
     }
     assert.equal(await cue.count(), 0);
@@ -76,18 +79,19 @@ try {
   const descriptions = ['确定本周最重要的两件事', '把阅读摘录整理成一页笔记', '补充资料目录的使用说明'];
   const priorities = [];
   for (const [i, description] of descriptions.entries()) priorities.push((await actions.save({
-    description, initiativeId: first.entityId, focusPosition: i + 1,
+    description, initiativeId: first.entityId, plannedDate: localDay(), focusPosition: i + 1,
     status: i === 1 ? 'in-progress' : 'todo', dueDate: i === 0 ? '2001-01-01' : null,
     sources: [{path: 'reference.md', quote: '保留原文，只整理入口。', fingerprint: fingerprint(original)}]
   })).record);
   await actions.save({description: '确认评审时间', waitingOn: '等待对方回复可用时间', status: 'waiting', initiativeId: second.entityId});
   await page.reload();
+  await openToday(page);
   const firstPriority = page.getByRole('button', {name: '打开行动：确定本周最重要的两件事', exact: true});
   await firstPriority.waitFor();
   assert.equal(await firstPriority.getByText('下一步', {exact: true}).count(), 1);
-  assert.equal(await firstPriority.getByText('2001-01-01 · 已逾期', {exact:true}).isVisible(), true);
-  assert.ok(!bridgeCalls.includes('read'),'Home never reads corpus bodies');
-  assert.equal(await page.getByRole('button', {name: '移出重点', exact: true}).isVisible(), false);
+  assert.equal(await firstPriority.getByText('截止 2001-01-01 · 已逾期', {exact:true}).isVisible(), true);
+  assert.equal(bridgeCalls.filter(command => command === 'read').length, homeReads, 'Today does not reread the indexed corpus');
+  assert.equal(await page.getByRole('button', {name: '移出今天', exact: true}).isVisible(), false);
   // Opening and return use the real Action drawer, Initiative workspace and reader.
   const waitingRow = page.getByRole('button', {name:'打开行动：确认评审时间', exact:true});
   assert.ok(await waitingRow.getByText('等待对方回复可用时间').isVisible());
@@ -103,13 +107,13 @@ try {
   await initiativeRow.getByText('资料目录已整理，正在确定本周行动。').click();
   await waitForFocus(page.locator('#workspace-title'));
   assert.equal(await page.locator('#workspace-title').textContent(), first.title);
-  await page.getByRole('button', {name:'‹ 当前重点', exact:true}).click();
+  await page.getByRole('button', {name:'‹ 今天', exact:true}).click();
   await waitForFocus(initiativeRow);
   const otherInitiative = page.getByRole('button', {name:'打开事项：准备下次评审', exact:true});
   await otherInitiative.click();
   await waitForFocus(page.locator('#workspace-title'));
   await initiatives.save({...second, status:'later'}, second);
-  await page.getByRole('button', {name:'‹ 当前重点', exact:true}).click();
+  await page.getByRole('button', {name:'‹ 今天', exact:true}).click();
   await waitForFocus(initiativeRow);
   assert.equal(await otherInitiative.count(), 0);
 
@@ -133,6 +137,7 @@ try {
   const reading = page.getByRole('button', {name:'继续阅读：资料整理约定', exact:true});
   await reading.waitFor();
   await page.reload();
+  await openToday(page);
   await reading.focus();
   await page.keyboard.press('Enter');
   await waitForFocus(page.locator('#mode'));
@@ -256,7 +261,7 @@ try {
     })]);
     await thirdTrigger.click();
     assert.equal(await thirdTrigger.locator('..').getByRole('button', {name:'上移', exact:true}).isDisabled(), true);
-    assert.equal(await thirdTrigger.locator('..').getByRole('button', {name:'移出重点', exact:true}).isDisabled(), true);
+    assert.equal(await thirdTrigger.locator('..').getByRole('button', {name:'移出今天', exact:true}).isDisabled(), true);
     await page.keyboard.press('Escape');
   } finally {
     clearTimeout(timeout);
@@ -267,6 +272,7 @@ try {
   await nextPriority.getByText('下一步', {exact:true}).waitFor();
   await waitForFocus(thirdTrigger);
   await page.reload();
+  await openToday(page);
   await nextPriority.getByText('下一步', {exact:true}).waitFor();
   const reloaded = new ActionRepository(fixture.adapter); await reloaded.open();
   assert.deepEqual((await reloaded.query({focus:true})).actions.map(record => record.entityId),
@@ -286,7 +292,7 @@ try {
   await touchTrigger.tap();
   assert.equal(await touch.locator('.row-menu[open]').count(), 1);
   await touch.screenshot({path:join(evidence, 'touch-menu.png')});
-  await touch.getByRole('button', {name:'移出重点', exact:true}).tap();
+  await touch.getByRole('button', {name:'移出今天', exact:true}).tap();
   await waitForFocus(touch.getByRole('button', {name:'打开行动：确定本周最重要的两件事', exact:true}), touch);
   const removed = (await reloaded.query({entityId:priorities[1].entityId})).actions[0];
   assert.equal(removed.focusPosition, null);
@@ -301,6 +307,7 @@ try {
   const otherReading = page.getByRole('button', {name:'继续阅读：对照资料', exact:true});
   await waitForFocus(otherReading);
   await page.reload();
+  await openToday(page);
   await otherReading.waitFor();
   assert.equal(await reading.count(), 0);
   const storedFirst = (await reloaded.query({focus:true, limit:1})).actions[0];
@@ -308,6 +315,7 @@ try {
   const longTitle = '确认交付前的数据与来源并核对每一条引用。'.repeat(5) + 'A'.repeat(90);
   await reloaded.save({...storedFirst, description:longTitle}, storedFirst);
   await page.reload();
+  await openToday(page);
   const longPriority = page.getByRole('button', {name:'打开行动：' + longTitle, exact:true});
   await longPriority.waitFor();
   for (const width of widths) {

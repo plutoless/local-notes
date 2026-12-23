@@ -1,3 +1,4 @@
+import {openToday} from './note-preview.js';
 import {searchFocusJourney} from './search-focus-journey.js';
 import {execFileSync} from 'node:child_process';
 import {enterNoteEditing} from './form-journeys.js';
@@ -37,7 +38,7 @@ try {
   });
   await page.addInitScript(() => { window.NotesNative = {request: async text => { const r = JSON.parse(text); window.nativeReply(r.id, await window.bridge(r)); }}; });
   await page.route('https://notes.test/**', async route => { const name = new URL(route.request().url()).pathname.slice(1) || 'index.html'; await route.fulfill({body: process.env.SEARCH_REACT_BASELINE && name === 'search-screen.js' ? execFileSync('git',['show','8ae4622f4a23033ec149038d9a370c9985a138e8:web/search-screen.js']) : process.env.SEARCH_FOCUS_PHASE === 'before' && ['style.css','search-screen.js'].includes(name) ? execFileSync('git',['show','a3a5e2943537480a6efe7780fa8e4ba8f86e9ca3:web/'+name]) : await readFile(new URL('../build/web/'+name, import.meta.url)), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'}); });
-  await page.goto('https://notes.test/'); await page.locator('.home-tools').waitFor();
+  await page.goto('https://notes.test/'); await openToday(page);
   let releaseWorkspace; workspaceDelay = new Promise(resolve=>releaseWorkspace=resolve);
   await page.locator('#global-search-open').focus(); await page.keyboard.press('Meta+k');
   assert.equal(await page.locator('[data-scope=all]').getAttribute('aria-pressed'), 'true');
@@ -96,7 +97,7 @@ try {
   await page.locator('#global-search-open').click(); await input.waitFor(); await page.waitForFunction(()=>document.querySelector('#global-search [role=status]').textContent.startsWith('本页')); await page.keyboard.press('Meta+Enter'); await page.getByText('已复制片段',{exact:true}).waitFor(); await page.keyboard.press('Escape');
   assert.equal(await page.locator('#body').inputValue(),'Dirty unrelated note'); assert.equal(saves,beforeSearchSaves);
   // Restore the fixture draft without emitting a new edit; leave guard may now retry successfully only in separate maintained journeys.
-  await page.reload(); await page.locator('.home-tools').waitFor();
+  await page.reload(); await openToday(page);
   await page.locator('nav [data-view=focus]').click(); await page.getByRole('button',{name:'全部行动',exact:true}).click(); await page.locator('#global-search-open').click(); await input.waitFor(); await page.keyboard.press('Escape');
   await page.setViewportSize({width:393,height:760}); await page.locator('#global-search-open').click(); await input.waitFor();
   assert.equal(await page.locator('#global-search').evaluate(n=>n.getBoundingClientRect().width <= innerWidth),true);

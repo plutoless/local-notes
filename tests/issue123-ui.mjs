@@ -1,3 +1,4 @@
+import {routePackagedPage} from './packaged-page.js';
 import {showReaderDetails} from './form-journeys.js';
 import {readFile, writeFile, mkdir, readdir} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -55,11 +56,7 @@ try {
     window.nativeReply(request.id, await window.bridge(request));
     if (request.cmd === 'leaveResult') window.conflictLeaveFinished = true;
   }}; });
-  await page.route('https://notes.test/**', async route => {
-    const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';
-    if (!['assets/react-host.js', 'assets/react-host.css', 'index.html', 'style.css', 'app.js', 'global-search.js', 'meaning-search.js', 'search-screen.js', 'presentation-labels.js', 'directory-label.js', 'presentation.js', 'task-drafts.js', 'core.js', 'bridge.js', 'actions.js', 'action-screen.js', 'initiatives.js', 'initiative-screen.js', 'library.js', 'library-screen.js', 'focus-screen.js', 'reading-history.js', 'revision-graph.js', 'sync-screen.js', 'organization.js', 'organize-screen.js'].includes(name)) return route.abort();
-    await route.fulfill({body: await readFile(process.env.LIBRARY_ASSETS_DIR ? join(process.env.LIBRARY_ASSETS_DIR, name) : new URL('../build/web/' + name, import.meta.url)), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
-  });
+  await routePackagedPage(page, process.env.LIBRARY_ASSETS_DIR);
 
   await mkdir(evidence,{recursive:true});
   const text='# 同名中文资料与研究记录\n\n## 可读的标题\n\n> 逐字保留的引文\n\n| 项目 | 说明 |\n| --- | --- |\n| 原文 | 完整保留 |\n\n```js\nconst source = "保留原文";\n```\n\n- [ ] 只读任务标记\n\n[[folder/Second|第二份]]\n\n'+ '中文 English 阅读段落。\n\n'.repeat(30);

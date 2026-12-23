@@ -29,7 +29,7 @@ try {
  }catch(e){return {error:e.message};}});
  await page.addInitScript(()=>{window.NotesNative={request:async message=>{const r=JSON.parse(message);window.nativeReply(r.id,await window.bridge(r));}};});
  await page.route('https://notes.test/**',async route=>{const name=new URL(route.request().url()).pathname.slice(1)||'index.html';await route.fulfill({body:await readFile(join(process.env.CONVERGENCE_ASSETS || 'build/web',name)),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});});
- await page.goto('https://notes.test/');await page.locator('.home-tools').waitFor();
+ await page.goto('https://notes.test/');await page.getByRole('heading', {name: '最近笔记', exact: true}).waitFor();
  const started=performance.now();
  await captureNote(page,'汇合捕获','- [ ] 历史计划，需要逐条确认。\n\n[[source|核对来源]]');
  await showReaderDetails(page); await page.locator('#note-info-open').click();await page.locator('#note-create-topic').click();
@@ -103,7 +103,7 @@ try {
  assert.equal(await page.getByRole('button',{name:'同步检查',exact:true}).evaluate(node=>node===document.activeElement),true);
  await actions.recover();const resolved=(await actions.query()).actions.find(record=>record.entityId===base.entityId);
  assert.equal(resolved.description,'汇合行动人工解决');assert.deepEqual(new Set(resolved.parents),new Set([left.revision,right.revision]));
- await page.reload();await page.locator('.home-tools').waitFor();
+ await page.reload();await page.getByRole('heading', {name: '最近笔记', exact: true}).waitFor();
  const restarted=new ActionRepository(fixture.adapter);await restarted.open();assert.equal((await restarted.query()).actions.find(record=>record.entityId===base.entityId).revision,resolved.revision);
  assert.equal(await readFile(fixture.root+'/'+capturedPath,'utf8'),capturedText);assert.equal(await readFile(fixture.root+'/source.md','utf8'),text);assert.deepEqual(errors,[]);
  const evidence=process.env.CONVERGENCE_EVIDENCE || 'build/issue102';

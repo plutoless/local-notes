@@ -251,6 +251,16 @@ details { overflow-wrap: anywhere; }
 .candidate-assessment dd { margin: 0; }
 .candidate-relevance { border-inline-start: 2px solid var(--warning); padding-inline-start: 12px; }
 .candidate-evidence figure { margin: 0; }
+.candidate-context[data-date-conflict] { grid-template-columns: minmax(0, 1fr); }
+[data-date-conflict] .candidate-evidence > p { margin: 0 0 12px; font-size: 13px; color: var(--workspace-muted); }
+[data-date-conflict] .candidate-date-choice { margin-top: 8px; }
+[data-date-conflict] .candidate-date-choice[aria-pressed="true"] { background: var(--pressed); box-shadow: inset 0 0 0 1px currentColor; }
+@media (min-width: 701px) {
+  [data-date-conflict] .candidate-assessment { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  [data-date-conflict] .candidate-passages { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  [data-date-conflict] .candidate-passages figure + figure { border: 0; padding: 0; margin: 0; }
+  [data-date-conflict] .candidate-passages figure:nth-child(even) { border-inline-start: 1px solid var(--workspace-divider); padding-inline-start: 16px; }
+}
 .candidate-evidence figure + figure { border-top: 1px solid var(--workspace-divider); margin-top: 8px; padding-top: 8px; }
 .candidate-evidence blockquote { border-inline-start: 2px solid var(--line); margin: 0; padding-inline-start: 12px; white-space: pre-wrap; }
 .candidate-evidence figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin-top: 4px; }
@@ -394,7 +404,7 @@ details { overflow-wrap: anywhere; }
 }
 
 /* Keep the editable title as the single note heading without changing Markdown line indices. */
-#reading > h1:first-child { display: none; }
+#reading[data-separate-title] > h1:first-of-type { display: none; }
 
 /* Shared presentation contract; see docs/design/README.md. */
 .ui-action.secondary { border-color: var(--line); background: var(--surface); }
@@ -1040,7 +1050,6 @@ body:has(#action-drawer[open]) .search-return-shell { display: none; }
   background: var(--canvas);
   border-right: 1px solid var(--workspace-divider);
 }
-.recent-notes.editing #title { margin-bottom: 16px; }
 .recent-notes.editing .collection > header { padding: 16px 16px 8px; }
 .recent-notes.editing #view-title { margin: 0; font-size: 18px; }
 .recent-notes.editing .collection > header > .ui-field { margin: 8px 0 0; }
@@ -1080,4 +1089,141 @@ body:has(#action-drawer[open]) .search-return-shell { display: none; }
   .recent-notes.editing .reader-breadcrumb { min-width: max-content; }
   .recent-notes.editing .reader-breadcrumb-title { display: none; }
   .recent-notes.editing .reader-edit-tools { padding-inline: 8px; }
+}
+
+.markdown-title, .markdown-editor { position: relative; }
+.markdown-title { margin-bottom: 16px; }
+.markdown-title > span { display: none; }
+.markdown-title:focus-within > span { display: block; position: absolute; inset: 0 auto auto 12px; font-size: 26px; line-height: 44px; color: var(--muted); pointer-events: none; }
+.markdown-title > span + #title:focus { padding-left: 36px; }
+.paragraph-preview {
+  position: absolute; inset: 1px; padding: 12px; overflow: hidden;
+  pointer-events: none; user-select: none; visibility: hidden;
+  white-space: pre-wrap; overflow-wrap: break-word; font-size: 16px; line-height: 1.95;
+}
+.paragraph-preview .md-preview { visibility: visible; background: var(--canvas); box-shadow: 2px 0 var(--canvas), -2px 0 var(--canvas); }
+.paragraph-preview .md-marker { visibility: hidden; }
+.paragraph-preview .md-heading { color: var(--workspace-current-text); -webkit-text-stroke: .85px; }
+.paragraph-preview .md-heading::before {
+  content: ""; position: absolute; margin-top: .4em; height: 1.15em;
+  border-left: 3px solid var(--workspace-current-text); opacity: .55;
+}
+.paragraph-preview strong { font-weight: inherit; -webkit-text-stroke: .65px; }
+.paragraph-preview code { font: inherit; background: var(--selected); border-radius: 3px; }
+
+/* Recent Notes selection is separate from the current reader location. */
+.recent-notes.editing #recent-select { display: none; }
+.recent-notes #items .library-note-row[aria-pressed] {
+  position: relative;
+  padding-inline-start: 44px;
+}
+.recent-notes #items .library-note-row[aria-pressed="true"] {
+  background: var(--workspace-current);
+  color: var(--workspace-current-text);
+}
+.recent-check {
+  position: absolute;
+  inset: 15px auto auto 12px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 14px;
+  line-height: 1;
+}
+[aria-pressed="true"] > .recent-check { background: var(--accent); border-color: var(--accent); color: white; }
+#library-tools #recent-link:enabled { color: white; --control-fill: var(--accent); }
+#library-tools #recent-link:enabled:hover { --control-fill: var(--accent-hover); }
+#recent-link-form > * { min-width: 0; }
+.recent-link-note { border-top: 1px solid var(--divider); padding-block: 8px; }
+
+.note-attachment {
+  max-width: 100%; padding: 4px 8px; text-align: left; color: var(--accent);
+  background: var(--canvas); border: 1px solid var(--divider); vertical-align: middle;
+}
+.note-attachment[data-image] { display: block; padding: 0; overflow: hidden; }
+.note-attachment img { display: block; max-width: 100%; max-height: 66vh; object-fit: contain; }
+#attachment-preview { display: flex; gap: 8px; overflow-x: auto; margin-block: 8px; }
+/* Leave room for the sticky reader toolbar when tabbing back from the body. */
+#attachment-preview .note-attachment { flex: none; scroll-margin-block-start: 56px; }
+#attachment-preview .note-attachment:focus-visible { outline-offset: -3px; }
+#attachment-preview img { max-height: 96px; max-width: 180px; }
+.attachment-status { margin: 4px 18px; color: var(--workspace-muted); }
+.attachment-status p { margin: 0; }
+.attachment-status pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.capture-previews { display: flex; align-items: center; gap: 8px; flex: none; overflow-x: auto; }
+.capture-previews:empty { display: none; }
+.capture-previews img { max-height: min(18vh, 84px); max-width: 160px; object-fit: contain; border-radius: 4px; }
+.capture-previews span { white-space: nowrap; color: var(--muted); line-height: 24px; }
+
+/* The Mac home view shares the Recent Notes collection and its writing layout. */
+#today-sidebar, .desktop-home #library-recent { display: none; }
+.app.library-view.desktop-home:not(.editing) {
+  display: grid;
+  grid-template-columns: clamp(176px, 18vw, 228px) minmax(0, 1fr) clamp(242px, 27vw, 360px);
+}
+.desktop-home:not(.editing) > #today-sidebar {
+  display: block;
+  overflow: auto;
+  padding: 24px clamp(16px, 2vw, 28px);
+  background: var(--surface);
+  color: var(--workspace-ink);
+  border-left: 1px solid var(--workspace-divider);
+  overflow-wrap: anywhere;
+}
+.desktop-home:not(.editing) > .collection { --library-gutter: clamp(16px, 2.5vw, 36px); }
+.desktop-home .today-heading, #today-sidebar li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.desktop-home .today-heading { align-items: center; }
+.desktop-home .today-heading h2, #today-sidebar ol { margin: 0; }
+#today-sidebar ol { list-style: none; padding: 0; }
+#today-sidebar li { border-top: 1px solid var(--workspace-divider); padding-block: 14px; }
+#today-sidebar .action-status { flex: none; }
+#today-sidebar p { color: var(--workspace-muted); }
+.desktop-home:not(.editing) #library-tools .ui-pagination:not(:has(button:enabled)) { display: none; }
+.desktop-home:not(.editing) > .collection > header { align-items: center; }
+.desktop-home:not(.editing) > .collection > header > .ui-field > span { display: none; }
+@media (max-width: 900px) {
+  .app.library-view.desktop-home:not(.editing) {
+    grid-template-columns: minmax(0, 1fr) minmax(232px, 34%);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .desktop-home:not(.editing) > .shell {
+    grid-column: 1 / -1;
+    max-height: 26dvh;
+    padding: 8px 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--workspace-divider);
+  }
+  .desktop-home .shell .brand { display: none; }
+  .desktop-home .shell :is(.shell-commands, nav) { display: flex; flex-wrap: wrap; margin: 0; gap: 2px; }
+  .desktop-home .shell-nav-group { display: contents; }
+  .desktop-home .shell-directory { display: flex; align-items: baseline; gap: 12px; padding-top: 0; }
+  .desktop-home .workspace-identity { display: flex; align-items: baseline; gap: 8px; padding: 0 8px; border: 0; }
+  .desktop-home .directory-details { flex: 1; }
+}
+@media (max-width: 620px) {
+  .app.library-view.desktop-home:not(.editing) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) minmax(120px, 27dvh);
+  }
+  .desktop-home:not(.editing) > #today-sidebar {
+    padding: 6px 16px 12px;
+    border: 0;
+    border-top: 1px solid var(--workspace-divider);
+  }
+  .desktop-home .shell nav .icon, .desktop-home #library-location { display: none; }
+  .desktop-home #shell nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .desktop-home .shell nav .ui-action { justify-content: center; padding-inline: 4px; }
+  .desktop-home:not(.editing) > .collection > header { padding: 12px 0 4px; }
+  .desktop-home:not(.editing) #view-title { flex: none; font-size: 20px; }
+  .desktop-home:not(.editing) > .collection > header > .ui-field { flex: 1 1 128px; }
+  .desktop-home:not(.editing) #library-tools { padding: 0; }
+  .desktop-home:not(.editing) #items { padding-top: 0; }
 }

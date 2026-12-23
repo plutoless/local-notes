@@ -3,7 +3,7 @@ import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {storageFixture} from './action-adapter.js';
-import {ActionRepository} from '../web/actions.js';
+import {ActionRepository, localDay} from '../web/actions.js';
 import {InitiativeRepository, fingerprint} from '../web/initiatives.js';
 
 const assets = 'build/web';
@@ -51,13 +51,13 @@ try {
     });
 
     await page.goto('https://notes.test/');
-    await page.getByText('暂无重点行动。', {exact:true}).waitFor();
+    await page.getByText('今天还没有安排行动。', {exact:true}).waitFor();
     assert.equal(await page.locator('#items').getByRole('button', {name:'新建行动', exact:true}).count(), 1);
     await page.screenshot({path:join(evidence, 'focus-empty.png')});
 
     const initiative = (await initiatives.save({title, goal:'发布可复现的样本', progress:'已整理来源笔记。', status:'active',
       sources:[{path:source, quote:'', fingerprint:fingerprint(original), role:'working-note'}]})).record;
-    const action = (await actions.save({description, status:'todo', initiativeId:initiative.entityId, focusPosition:1,
+    const action = (await actions.save({description, status:'todo', initiativeId:initiative.entityId, plannedDate: localDay(), focusPosition:1,
       sources:[{path:source, quote:'', fingerprint:fingerprint(original)}]})).record;
 
     await page.reload();

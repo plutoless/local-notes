@@ -227,7 +227,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
                 root = UserDefaults.standard.string(forKey:"root").map { URL(fileURLWithPath:$0) } ?? sample
             }
         } catch { fatalError(error.localizedDescription) }
-        web = makeWebView()
+        web = makeWebView(reader: true)
         window = NSWindow(contentRect:NSRect(x:0,y:0,width:1180,height:800),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         window.isReleasedWhenClosed = false
         window.title="拾记 · Local Notes"; window.minSize=NSSize(width:380,height:580); window.contentView=web; window.delegate=self; window.center(); window.makeKeyAndOrderFront(nil)
@@ -246,9 +246,24 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     }
     var capture: QuickCapture!
     @objc func showCapture() { capture.show() }
-    func makeWebView() -> WKWebView {
+    func makeWebView(reader: Bool = false) -> WKWebView {
         // Browse controls participate in Tab navigation independently of Safari preferences.
         let config = WKWebViewConfiguration(); config.preferences.tabFocusesLinks = true; config.userContentController.add(self,name:"notes")
+        if reader {
+            // Keep the handler out of the page's JavaScript world. Scripted
+            // clicks and redirects must never launch a browser.
+            let clicks = WKUserScript(source: """
+                document.addEventListener('click', event => {
+                    const link = event.target.closest?.('#reading a[href]');
+                    if (!event.isTrusted || event.defaultPrevented || !link ||
+                        !['http:', 'https:'].includes(link.protocol)) return;
+                    event.preventDefault();
+                    window.webkit.messageHandlers.openWebLink.postMessage(link.href);
+                });
+                """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
+            config.userContentController.addUserScript(clicks)
+            config.userContentController.add(self, contentWorld: .defaultClient, name: "openWebLink")
+        }
         config.setURLSchemeHandler(Assets(Bundle.main.resourceURL!.appendingPathComponent("web")),forURLScheme:"notes")
         let web = WKWebView(frame:.zero,configuration:config); web.navigationDelegate=self; web.uiDelegate=self
         return web
@@ -256,6 +271,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {false}
     func applicationWillTerminate(_ notification: Notification) { capture.unregister() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // The application-wide flag also counts the Quick Capture panel.
+        // Only a hidden main window may leave its current route on reopen.
+        if !window.isVisible && !window.isMiniaturized && !sender.isHidden &&
+            leaveToken == nil && !terminationPending && !allowTermination {
+            web.evaluateJavaScript("void window.reopenMainWindow?.()", completionHandler: nil)
+        }
         window.makeKeyAndOrderFront(nil)
         return false
     }
@@ -364,16 +385,22 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         UserDefaults.standard.set(selected.path, forKey: "root")
         return [:]
     }
+    private let captureStorage: Set<String> = ["captureStage", "capturePreview", "captureDiscard", "captureCreate", "captureVerify", "captureCarry"]
     func run(_ req:[String:Any])throws->[String:Any] {
         let cmd=req["cmd"] as? String ?? "";let path=req["path"] as? String ?? ""
         if cmd == "aiSettings" || cmd == "aiConfigure" { return try ai.configure(req) }
-        if cmd == "workspace" || cmd.hasPrefix("action") { return try ActionStorage(root: root, privateRoot: support).run(req) }
+        if captureStorage.contains(cmd) || cmd == "workspace" || cmd.hasPrefix("action") || cmd == "attachmentImport" || cmd == "attachmentRead" { return try ActionStorage(root: root, privateRoot: support).run(req) }
         guard req["workspaceId"] as? String == (try ActionStorage(root: root, privateRoot: support).workspace()) else { throw failure("Workspace changed; reopen the note") }
         if cmd == "aiCancel" { ai.cancel(); return [:] }
         if cmd.hasPrefix("reference") { return try ReferenceIndex(privateRoot: support, workspaceId: req["workspaceId"] as! String).run(req) }
         switch cmd {
         case "list", "metadata":
             return try referenceMetadata(root)
+        case "attachmentOpen":
+            let file = req["file"] as? String ?? ""
+            let url = try ActionStorage(root: root, privateRoot: support).attachmentForOpening(file)
+            guard DispatchQueue.main.sync(execute: { NSWorkspace.shared.open(url) }) else { throw failure("打不开附件。") }
+            return [:]
         case "clipboardWrite":
             NSPasteboard.general.clearContents()
             guard NSPasteboard.general.setString(req["text"] as? String ?? "", forType: .string) else { throw failure("Clipboard write failed") }
@@ -391,17 +418,30 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
             let url=try resolved(path);let old=try String(contentsOf:url,encoding:.utf8)
             guard old == req["expected"] as? String else {throw failure("CONFLICT: 文件已被外部修改")}
             try snapshot(path,old)
-            if cmd=="move" {let target=try resolved(req["target"] as? String ?? "");guard !fm.fileExists(atPath:target.path) else{throw failure("目标文件已存在")};try fm.createDirectory(at:target.deletingLastPathComponent(),withIntermediateDirectories:true);try fm.moveItem(at:url,to:target)}
+            if cmd == "move" {
+                let destination = req["target"] as? String ?? ""
+                let target = try resolved(destination)
+                try moveNote(from: url, to: target, expected: old, fromDepth: path.split(separator: "/").count - 1, toDepth: destination.split(separator: "/").count - 1)
+            }
             else {guard try String(contentsOf:url,encoding:.utf8)==old else{throw failure("CONFLICT")};try (req["text"] as? String ?? "").write(to:url,atomically:true,encoding:.utf8)}
             return [:]
         default:throw failure("未知操作")
         }
     }
     func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage){
+        if message.name == "openWebLink" {
+            guard message.webView === web, message.frameInfo.isMainFrame,
+                  message.frameInfo.request.url?.absoluteString == "notes://local/index.html",
+                  let text = message.body as? String, let url = URL(string: text),
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  url.host?.isEmpty == false, url.user == nil, url.password == nil else { return }
+            NSWorkspace.shared.open(url)
+            return
+        }
         guard message.frameInfo.isMainFrame,let str=message.body as? String,let data=str.data(using:.utf8),let req=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],let id=req["id"] as? Int else{return}
         guard let sender = message.webView, let command = req["cmd"] as? String else { return }
         let fromCapture = sender === capture.web
-        guard sender === web || (fromCapture && ["workspace","read","create","hideCapture","captureSaved"].contains(command)) else { return }
+        guard sender === web || (fromCapture && (captureStorage.contains(command) || ["workspace","read","create","hideCapture","captureSaved"].contains(command))) else { return }
         if req["cmd"] as? String == "leaveResult", let token = req["token"] as? String {
             finishLeave(token, req["allowed"] as? Bool ?? false)
             web.evaluateJavaScript("window.nativeReply(\(id),{})", completionHandler: nil); return

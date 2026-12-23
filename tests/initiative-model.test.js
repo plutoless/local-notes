@@ -29,3 +29,12 @@ test('restoring an ending draft keeps only choices for the reviewed revision', (
   const {choices} = initiativeEnding(actions, [{entityId: 'next', status: 'active'}], 'orders', decisions);
   assert.deepEqual(choices.map(row => row.value), ['', '', '', 'move:next', '', '']);
 });
+
+test('recent working links follow local modification times while references keep their order', () => {
+  const sources = ['missing', 'old', 'recent', 'old'].map(path => ({role: 'working-note', path}));
+  const references = ['old', 'recent'].map(path => ({role: 'reference', path}));
+  const metadata = [{path: 'recent', modified: 2}, {path: 'old', modified: 1}];
+  const links = Object.freeze([...sources, ...references]);
+  assert.deepEqual(initiativeSources(links, 'working-note', metadata), [sources[2], sources[1], sources[3], sources[0]]);
+  assert.deepEqual(initiativeSources(links, 'reference', metadata), references);
+});

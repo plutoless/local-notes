@@ -1,3 +1,4 @@
+import {openToday} from './note-preview.js';
 import {enterNoteEditing} from './form-journeys.js';
 import {closeSavedAction, closeNoteInfo, captureNote, moveNote} from './form-journeys.js';
 import {execFileSync} from 'node:child_process';
@@ -57,16 +58,17 @@ try {
     } catch (error) { return {error: error.message}; }
   });
   await page.addInitScript(() => { window.NotesNative = {request: async message => { const request = JSON.parse(message); window.nativeReply(request.id, await window.bridge(request)); if (request.cmd === 'actionQuery' && request.search === 'Only in workspace B') window.__heldQueryDelivered = true; }}; });
+  const manifest = JSON.parse(await readFile('build/web/asset-manifest.json', 'utf8'));
   await page.route('https://notes.test/**', async route => {
     const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';
-    if (!['assets/react-host.js', 'assets/react-host.css', 'index.html', 'style.css', 'app.js', 'global-search.js', 'search-screen.js', 'presentation-labels.js', 'directory-label.js', 'presentation.js', 'task-drafts.js', 'core.js', 'bridge.js', 'actions.js', 'action-screen.js', 'initiatives.js', 'initiative-screen.js', 'library.js', 'library-screen.js', 'focus-screen.js', 'reading-history.js', 'revision-graph.js', 'sync-screen.js', 'organization.js', 'organize-screen.js'].includes(name)) return route.abort();
-    await route.fulfill({body: process.env.PHASE === 'before' ? execFileSync('git', ['show', (process.env.ISSUE86 ? 'a3a5e2943537480a6efe7780fa8e4ba8f86e9ca3' : 'e8a869b') + ':web/' + name]) : await readFile(new URL('../build/web/' + name, import.meta.url)), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
+    if (!Object.hasOwn(manifest, name)) return route.abort();
+    await route.fulfill({body: process.env.PHASE === 'before' ? execFileSync('git', ['show', (process.env.ISSUE86 ? 'a3a5e2943537480a6efe7780fa8e4ba8f86e9ca3' : 'e8a869b') + ':web/' + name]) : await readFile(new URL('../build/web/' + name, import.meta.url)), contentType: manifest[name]});
   });
   const evidenceDir = process.env.ISSUE86_EVIDENCE_DIR || 'build/validation/sync-ui';
   await mkdir(evidenceDir, {recursive:true});
   const startTime=performance.now();
   await page.goto('https://notes.test/');
-  await page.getByRole('heading', {name: '当前重点', exact: true, level: 2}).waitFor();
+  await openToday(page);
   const {ActionRepository} = await import('../web/actions.js');
   const {randomUUID} = await import('node:crypto');
   const repo = new ActionRepository(fixture.adapter); await repo.open();
@@ -229,7 +231,7 @@ try {
   assert.equal(JSON.parse(await readFile(revisionFile(result.revision), 'utf8')).entityId, base.entityId);
   if(process.env.ISSUE101) {
     await panel.getByRole('button',{name:'关闭检查',exact:true}).click();
-    await page.reload();await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+    await page.reload();await openToday(page);
     await page.getByRole('button',{name:'同步检查',exact:true}).click();
     await panel.getByText('现有版本中未发现待处理冲突。').waitFor();
     const {ActionRepository:Restarted}=await import('../web/actions.js');const restarted=new Restarted(fixture.adapter);await restarted.open();
@@ -339,7 +341,7 @@ try {
   if(process.env.ISSUE101) {
     await first.getByText('高级：完整 JSON 与版本诊断',{exact:true}).click();
     await first.getByLabel('合并版本 JSON').fill('{重启保留的无效草稿');
-    await page.reload();await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+    await page.reload();await openToday(page);
     await page.getByRole('button',{name:'同步检查',exact:true}).click();
     await first.getByRole('button',{name:'恢复未保存解决内容',exact:true}).click();
     await first.getByText(/^高级：完整 JSON 与版本诊断/).click();

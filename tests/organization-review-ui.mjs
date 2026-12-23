@@ -8,7 +8,7 @@ import {InitiativeRepository, endInitiative} from '../web/initiatives.js';
 await mkdir('build/issue98-review', {recursive:true});
 const fixture = await storageFixture();
 const outbound = [];
-const text = '历史计划需要确认。核对来源证据。'.repeat(450);
+const text = '2028-02-29 核对来源证据。'.repeat(450);
 await writeFile(fixture.root + '/reference.md', text);
 const initiatives = new InitiativeRepository(fixture.adapter); await initiatives.open();
 const initiative = (await initiatives.save({title:'合成事项', goal:'验证关联', progress:'', status:'active', sources:[]})).record;
@@ -23,12 +23,12 @@ const interrupted = await createDestination('恢复前结束的事项');
 const peerDestination = await createDestination('同时编辑的事项');
 const browser = await chromium.launch({headless:true, executablePath:process.env.CHROME_PATH});
 const responseFor = batch => ({text:JSON.stringify({candidates:Array.from({length:6}, (_, i) => ({
- type:'action', content:`合成建议 ${i} · ${batch.start}`, placement:'独立行动', reasoning:'来源明确提及核对证据',
+ type:'action', suggestedDate:['2028-02-29', '2031-11-11'][i] ?? (mode === 'enrich' ? '2028-02-29' : null), content:`合成建议 ${i} · ${batch.start}`, placement:'独立行动', reasoning:'来源明确提及核对证据',
  relevance:'历史计划，当前适用性待确认', sources:[{fragmentId:batch.fragmentId, quote:batch.text.slice(0,16)}]
 }))})});
 let mode = 'partial', requests = 0, pending, failTarget = false, delayRead = false, releaseRead, releaseCancel;
-// The first bounded Candidate query checks pending recovery. Fail the displayed page query.
-let candidatePageQueriesUntilFailure = 2;
+// Recovery reads revision files. Fail the first displayed Candidate page only.
+let failCandidatePage = true;
 let cancelStarted, beforeDestinationRead;
 const cancelArrival = new Promise(resolve => cancelStarted = resolve);
 try {
@@ -38,7 +38,10 @@ try {
   try {
    if (request.cmd === 'aiSettings') return {address:'http://127.0.0.1/controlled', model:'controlled', configured:true};
    if (request.cmd === 'actionQuery' && request.entityType === 'candidate' && request.limit === 50
-       && --candidatePageQueriesUntilFailure === 0) return {error:'Synthetic Candidate page unavailable'};
+       && failCandidatePage) {
+    failCandidatePage = false;
+    return {error:'Synthetic Candidate page unavailable'};
+   }
    if (request.cmd === 'aiCancel') {
     await new Promise(resolve => { releaseCancel = resolve; cancelStarted(); });
     return {};
@@ -145,9 +148,36 @@ try {
  assert.equal(await card(0).getByLabel('编辑建议', {exact:true}).getAttribute('aria-invalid'), 'true');
  assert.equal(await card(0).getByLabel('编辑建议', {exact:true}).inputValue(), '');
  await card(0).getByLabel('编辑建议', {exact:true}).fill('已编辑的合成建议');
+ const date = card => card.getByLabel('截止日期（可选）', {exact:true});
+ await card(0).getByText('建议截止日期：2028-02-29').waitFor();
+ assert.equal(await date(card(0)).inputValue(), '2028-02-29');
+ await card(0).getByRole('button', {name:'清除日期'}).click();
+ assert.equal(await date(card(0)).inputValue(), '');
+ await date(card(0)).fill('2028-03-02');
+ assert.equal(await date(card(1)).inputValue(), '');
+ assert.equal(await card(1).locator('blockquote').textContent(), text.slice(0, 16));
+ await card(1).getByText(/2031-11-11 与引文中的日期不符/).waitFor();
+ await date(card(1)).fill('2029-01-03');
+ // A newly supplied date must neither duplicate a card nor replace private edits.
+ const originalId = await card(2).getAttribute('data-candidate');
+ await date(card(2)).fill('2028-03-12');
+ await card(2).getByRole('button', {name:'清除日期'}).click();
+ await date(card(3)).fill('2028-03-13');
+ mode = 'enrich'; await preview(); await page.locator('#ai-send').click(); await status('已完成 2 / 2');
+ await card(2).getByText('建议截止日期：2028-02-29').waitFor();
+ assert.equal(await card(2).getAttribute('data-candidate'), originalId);
+ assert.equal(await page.locator('.suggestion-card').count(), 12);
+ assert.equal(await date(card(2)).inputValue(), '');
+ assert.equal(await date(card(3)).inputValue(), '2028-03-13');
+ assert.equal(await date(card(4)).inputValue(), '2028-02-29');
+ await page.reload(); await organize();
+ assert.equal(await date(card(2)).inputValue(), '');
+ assert.equal(await date(card(3)).inputValue(), '2028-03-13');
  await card(0).getByRole('button', {name:/^确认此建议：/}).click(); await card(0).getByText('处理决定：确认，已保存').waitFor(); await card(0).getByText('保存的建议：已编辑的合成建议').waitFor();
  await card(1).getByRole('button', {name:/^留待以后：/}).click(); await card(1).getByText('处理决定：留待以后，已保存').waitFor();
+ assert.equal(await date(card(1)).inputValue(), '2029-01-03');
  await card(2).getByLabel('已有事项', {exact:true}).selectOption(initiative.entityId); await card(2).getByRole('button', {name:/^关联到事项：/}).click(); await card(2).getByText('处理决定：关联事项，已保存').waitFor();
+ await card(2).getByText('行动截止日期：未设置').waitFor();
  await card(3).getByRole('button', {name:/^作为参考资料：/}).click(); await status('请先选择一个已有事项');
  await card(3).getByText('请先选择一个已有事项，再保存这个决定。', {exact:true}).waitFor();
  await card(3).getByLabel('已有事项', {exact:true}).selectOption(initiative.entityId); await card(3).getByRole('button', {name:/^作为参考资料：/}).click(); await card(3).getByText('处理决定：作为参考，已保存').waitFor();
@@ -156,6 +186,7 @@ try {
  await writeFile(fixture.root + '/reference.md', '来源已被外部修改');
  await page.reload(); await organize();
  await card(5).locator('.candidate-error').filter({hasText:'reference.md'}).waitFor();
+ assert.equal(await date(card(1)).inputValue(), '2029-01-03');
  await card(5).getByRole('button', {name:/^恢复已确认的决定/}).focus(); await page.keyboard.press('Enter');
  await card(5).locator('.candidate-error').filter({hasText:'reference.md'}).waitFor();
  assert.equal(await page.locator('#ai-review-feedback').textContent(), '');
@@ -276,6 +307,7 @@ try {
  // Open the confirmed record through the ordinary Action route after reload.
  const confirmed = actions.actions.find(action => action.description === '已编辑的合成建议');
  assert.ok(confirmed);
+ assert.equal(confirmed.dueDate, '2028-03-02');
  assert.equal(confirmed.sources[0].path, 'reference.md');
  assert.equal(confirmed.sources[0].quote, text.slice(0, 16));
  await page.reload();
@@ -285,6 +317,9 @@ try {
  await result.click();
  await page.locator('#action-drawer[open]').waitFor();
  assert.equal(await page.locator('#action-description').inputValue(), confirmed.description);
+ assert.equal(await page.locator('#action-due').inputValue(), '2028-03-02');
+ await page.getByRole('button', {name:'打开来源：reference.md', exact:true}).click();
+ await page.locator('#reading').filter({hasText:confirmed.sources[0].quote}).waitFor();
  assert.equal(await readFile(fixture.root + '/reference.md', 'utf8'), text);
  assert.deepEqual(errors, []);
  console.log('Organization review UI passed: exact preview, invalidation, partial retry, edited confirmation, later, attachment, reference, ignore, pending recovery, persistence, source-change rejection, cancellation, invalid response, offline retention, 393px, keyboard focus; contrast ratios on white:', ratios);

@@ -1,0 +1,34 @@
+#progress-review {
+  width: min(660px, calc(100vw - 32px));
+  max-height: min(820px, calc(100dvh - 48px));
+  padding: 0;
+  margin: auto;
+  color: var(--workspace-ink);
+}
+#progress-review[open] { display: flex; flex-direction: column; }
+#progress-review :is(header, footer, .progress-body) { padding: 16px 24px; }
+#progress-review header { border-bottom: 1px solid var(--workspace-divider); }
+#progress-review h2 { margin: 0; font-size: 20px; }
+#progress-review h3 { margin: 0; font-size: 15px; }
+#progress-review p { margin: 4px 0 0; color: var(--workspace-muted); overflow-wrap: anywhere; }
+#progress-review .progress-body { overflow: auto; overscroll-behavior: contain; }
+#progress-review :is(.progress-current, .progress-source span, pre) {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+#progress-review .progress-source {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--workspace-divider);
+}
+#progress-review .progress-source input { flex: none; width: 16px; height: 16px; margin-top: 4px; }
+#progress-review .progress-source span { display: block; min-width: 0; }
+#progress-review .progress-source:has(input:not(:checked)) span { color: var(--workspace-muted); }
+#progress-review section { padding-top: 16px; }
+#progress-review pre { margin: 8px 0 0; padding: 12px; background: var(--canvas); border-radius: var(--radius); font-size: 12px; }
+#progress-review footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--workspace-divider); }
+#progress-review .ui-feedback { flex: 1 1 160px; }
+#progress-review textarea { min-height: 6em; max-height: 30vh; resize: vertical; }
