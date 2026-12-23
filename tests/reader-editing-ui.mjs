@@ -99,6 +99,47 @@ try {
   assert.equal(await field.inputValue(),source.replace('周四','周四下午'));
   await shot('reopen');
   console.log('PASS active paragraph markers, backward selection, held IME candidate, exact mixed endings and fenced source on reopen');
+  const saveFile = async expected => {
+    await page.locator('#note-save').click();
+    await page.waitForFunction(()=>document.querySelector('#save-state').textContent==='已保存到本地');
+    assert.equal(await readFile(sourcePath,'utf8'),expected);
+  };
+  const reopen = async () => { await page.reload(); await open(); await page.locator('#mode').click(); };
+  const mixedTitle = '# 标题\r\n\r\n';
+  for (const [raw, start, end, edited] of [
+    ['甲\r\n\r\n乙\n\n丙', 1, 4, '甲\n\n丙'],
+    ['A\nB\r\nC', 1, 2, 'AB\r\nC'],
+    ['A\rX\nB', 2, 3, 'A\r\n\nB'],
+  ]) {
+    await writeFile(sourcePath,mixedTitle+raw);
+    await reopen();
+    await select(start,end);
+    await field.press('Backspace');
+    await saveFile(mixedTitle+edited);
+    await field.press('ControlOrMeta+z');
+    assert.equal(await field.inputValue(),raw.replace(/\r\n?/g,'\n'));
+    await saveFile(mixedTitle+raw);
+    await field.press('ControlOrMeta+Shift+z');
+    await saveFile(mixedTitle+edited);
+    await reopen();
+    assert.equal(await field.inputValue(),edited.replace(/\r\n?/g,'\n'));
+  }
+  const leading = '\n# 正式标题\n\n正文\n\n# 第二节';
+  await writeFile(sourcePath,leading);
+  await page.reload(); await open();
+  await shot('leading-title');
+  assert.equal(await page.getByRole('heading',{name:'正式标题',exact:true}).count(),1);
+  assert.equal(await page.getByRole('heading',{name:'第二节',exact:true}).count(),1);
+  assert.equal(await page.locator('#reading h1').first().getAttribute('data-source-line'),'1');
+  assert.equal(await page.locator('#reading p').getAttribute('data-source-line'),'3');
+  await page.locator('#mode').click();
+  assert.equal(await page.getByLabel('笔记标题',{exact:true}).inputValue(),'正式标题');
+  await select(2);
+  await page.keyboard.insertText('保留');
+  await saveFile(leading.replace('正文','正文保留'));
+  await reopen();
+  assert.equal(await field.inputValue(),'正文保留\n\n# 第二节');
+  console.log('PASS exact mixed-ending deletion, undo, redo, reopen and leading blank title with original source lines');
   const original='# 浏览器编辑验收 Chinese English\n\n## 保留原文\n\n- [ ] 原文复选框\n\n'+'中文 English 长段落。\n\n'.repeat(70);
   await writeFile(sourcePath,original);
   await page.addInitScript(()=>{window.browserKeys=[];document.addEventListener('keydown',e=>window.browserKeys.push({key:e.key,isTrusted:e.isTrusted,target:e.target.id}),true);});

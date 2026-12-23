@@ -530,6 +530,7 @@ function selectedReaderRange() {
   return range;
 }
 document.addEventListener('selectionchange', () => {
+  if (!readMode && visibleNote()) reader.syncSelection();
   const range = selectedReaderRange();
   if (visibleNote() && range?.text) readerSelection = range;
 });

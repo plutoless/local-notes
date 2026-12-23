@@ -30,3 +30,58 @@ test('separate edits preserve mixed line endings, whitespace and neighbors acros
   assert.equal(source.edit(source.title,next.replace('正文','正文\n行')),
     text.replace('重点','中文选词').replace('正文','正文\r\n行'));
 });
+
+test('adjacent CR and LF stay two breaks even after deleting the character between them', () => {
+  const source = noteSource('A\rX\nB', '001.md');
+  const saved = source.edit(source.title, 'A\n\nB');
+  assert.equal(noteSource(saved, '001.md').body, 'A\n\nB');
+  assert.equal(source.edit(source.title, 'A\nX\nB', {inputType:'historyUndo'}), 'A\rX\nB');
+});
+
+test('undo and redo restore the deleted line ending even after an unrelated edit', () => {
+  const prefix = '# 标题\r\n\r\n';
+  const source = noteSource(prefix+'A\nB\r\nC', '001.md');
+  source.edit(source.title, 'A\nB\nC!');
+  assert.equal(source.edit(source.title, 'AB\nC!'), prefix+'AB\r\nC!');
+  assert.equal(source.edit(source.title, 'A\nB\nC!', {inputType:'historyUndo'}), prefix+'A\nB\r\nC!');
+  assert.equal(source.edit(source.title, 'AB\nC!', {inputType:'historyRedo'}), prefix+'AB\r\nC!');
+  assert.equal(source.edit(source.title, 'A\nB\nC!', {inputType:'historyUndo'}), prefix+'A\nB\r\nC!');
+});
+
+test('a title after blank lines keeps its prefix, separator and later headings', () => {
+  for (const prefix of ['\n', '\r\n\r\n', '  \n\t\r\n']) {
+    const body = '正文\n# 另一节\n```\n# comment\n```';
+    const source = noteSource(prefix+'# 正式标题\n\n'+body, '001.md');
+    assert.equal(source.title,'正式标题');
+    assert.equal(source.body,body);
+    assert.equal(source.edit('新标题',body+'!'),prefix+'# 新标题\n\n'+body+'!');
+  }
+});
+
+test('the selected breaks are removed even when untouched neighbors look identical in a textarea', () => {
+  const prefix = '# 标题\r\n\r\n', raw = '甲\r\n\r\n乙\n\n丙';
+  const source = noteSource(prefix+raw,'001.md');
+  const after = source.edit(source.title,'甲\n\n丙',{start:1,end:4,inputType:'deleteContentBackward'});
+  assert.equal(after,prefix+'甲\n\n丙');
+  assert.equal(noteSource(after,'001.md').body,'甲\n\n丙');
+  assert.equal(source.edit(source.title,source.body,{inputType:'historyUndo'}),prefix+raw);
+  assert.equal(source.edit(source.title,'甲\n\n丙',{inputType:'historyRedo'}),after);
+});
+
+test('undoing intervening typing does not consume a previous mixed-ending replacement', () => {
+  const original = 'a\r\nb\nc\r\nd\n';
+  const source = noteSource(original,'001.md');
+  const revised = source.edit(source.title,'a\nabcd\n',{start:2,end:6,inputType:'insertText'});
+  assert.equal(revised,'a\r\nabcd\n');
+  source.edit(source.title,'a\nax\n',{start:3,end:6,inputType:'insertText'});
+  assert.equal(source.edit(source.title,'a\nabcd\n',{inputType:'historyUndo'}),revised);
+  assert.equal(source.edit(source.title,source.body,{inputType:'historyUndo'}),original);
+});
+
+test('a single native undo can restore multiple consecutive backspaces', () => {
+  const original = '# 标题\r\n\r\nA\nB\r\nC';
+  const source = noteSource(original,'001.md');
+  source.edit(source.title,'AB\nC',{start:2,end:2,inputType:'deleteContentBackward'});
+  source.edit(source.title,'B\nC',{start:1,end:1,inputType:'deleteContentBackward'});
+  assert.equal(source.edit(source.title,source.body,{inputType:'historyUndo'}),original);
+});

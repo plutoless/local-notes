@@ -1,8 +1,9 @@
+import {createRef} from 'react';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {Input} from './ui/input';
-import {ParagraphEditor} from './paragraph-editor';
-import {noteSource} from './note-source';
+import {ParagraphEditor, type ParagraphPort} from './paragraph-editor';
+import {noteSource, type BodyInput} from './note-source';
 import {Button} from './components';
 export interface ReaderModel {path:string; title:string; body:string; backLabel:string; reading:boolean; html:string; status:string; statusKind:string; statusDetail:string; saveHidden:boolean; statusHidden:boolean; capture:boolean; searchFallback:boolean; initiative:boolean; initiativeActionDisabled:boolean}
 type ReaderAction = 'back'|'capture'|'save'|'mode'|'noteAction'|'passageAction'|'changed'|'remember';
@@ -13,22 +14,28 @@ export function readerView(container:HTMLElement) {
   let newInitiativeAction: typeof editInitiative = () => {};
   let wiki:(target:string, opener:HTMLElement)=>void=()=>{};
   let model:ReaderModel={path:'',title:'',body:'',backLabel:'笔记库',reading:false,html:'',status:'已保存到本地',statusKind:'saved',statusDetail:'',saveHidden:false,statusHidden:false,capture:false,searchFallback:false,initiative:false,initiativeActionDisabled:true};
-  let source = noteSource('', ''), markdown = '', composing = false;
-  function input(key: 'title'|'body', value: string) {
+  const paragraph = createRef<ParagraphPort>();
+  let source = noteSource('', ''), markdown = '';
+  let composing: BodyInput | null = null;
+  function input(key: 'title'|'body', value: string, edit?: BodyInput) {
     model = {...model, [key]: value};
     render();
     if (!composing) {
-      markdown = source.edit(model.title, model.body);
+      markdown = source.edit(model.title, model.body, edit);
       callbacks.changed?.();
     }
   }
   // Never publish an IME candidate to draft recovery or the save timer.
-  container.addEventListener('compositionstart', () => { composing = true; });
+  container.addEventListener('compositionstart', event => {
+    const field = event.target as HTMLTextAreaElement;
+    composing = {start: field.selectionStart, end: field.selectionEnd};
+  });
   container.addEventListener('compositionend', event => {
     if (!composing) return;
-    composing = false;
+    const edit = composing;
+    composing = null;
     const field = event.target as HTMLInputElement;
-    if (field.id === 'title' || field.id === 'body') input(field.id, field.value);
+    if (field.id === 'title' || field.id === 'body') input(field.id, field.value, edit);
   });
   let detailsOpen = false;
   function setDetailsOpen(open: boolean, restoreFocus = true) {
@@ -73,8 +80,8 @@ export function readerView(container:HTMLElement) {
           {source.hasTitle(model.title) && <span aria-hidden="true"># </span>}
           <Input id="title" aria-label="笔记标题" placeholder="无标题" hidden={model.reading} readOnly={model.reading} value={model.title} onInput={e=>input('title',e.currentTarget.value)} onChange={()=>{}}/>
         </div>
-        <ParagraphEditor text={model.body} hidden={model.reading} input={value => input('body', value)}/>
-        <article id="reading" tabIndex={model.searchFallback?-1:undefined} aria-label={model.searchFallback?'搜索匹配原文':'笔记阅读内容'} hidden={!model.reading} dangerouslySetInnerHTML={{__html:model.html}} onScroll={invoke('remember')} onClick={e=>{
+        <ParagraphEditor ref={paragraph} text={model.body} hidden={model.reading} input={(value, edit) => input('body', value, edit)}/>
+        <article id="reading" data-separate-title={source.hasTitle(model.title) || undefined} tabIndex={model.searchFallback?-1:undefined} aria-label={model.searchFallback?'搜索匹配原文':'笔记阅读内容'} hidden={!model.reading} dangerouslySetInnerHTML={{__html:model.html}} onScroll={invoke('remember')} onClick={e=>{
           const node=(e.target as Element).closest<HTMLElement>('[data-wiki-target]');
           if(node){e.preventDefault();wiki(node.dataset.wikiTarget!,node);}
         }}/>
@@ -95,13 +102,14 @@ export function readerView(container:HTMLElement) {
       model={...model,...patch,...(patch.html!==undefined?{searchFallback:false}:{})};render();
     },
     loadSource(text: string, path: string) {
-      composing = false;
+      composing = null;
       source = noteSource(text, path);
       markdown = text;
       model = {...model, title: source.title, body: source.body};
       render();
     },
     markdown: () => markdown,
+    syncSelection: () => paragraph.current?.syncSelection(),
     highlight(line:number,query:string,highlight:(container:HTMLElement,text:string,query:string)=>void){
       const template=document.createElement('template');template.innerHTML=model.html;
       const blocks=[...template.content.querySelectorAll<HTMLElement>('[data-source-line]')];

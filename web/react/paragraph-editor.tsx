@@ -1,5 +1,6 @@
-import {useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {useImperativeHandle, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Textarea} from './ui/textarea';
+import type {BodyInput} from './note-source';
 
 // Keep marker widths in the line box. The underlying textarea still owns every
 // click, selection, wrapped line, composition underline and undo operation.
@@ -43,36 +44,48 @@ function paragraphs(text: string) {
   });
 }
 
-export function ParagraphEditor({text, hidden, input}: {text: string; hidden: boolean; input: (value: string) => void}) {
+export type ParagraphPort = {syncSelection: () => void};
+export function ParagraphEditor({text, hidden, input, ref}: {
+  text: string; hidden: boolean; input: (value: string, edit: BodyInput) => void; ref: React.Ref<ParagraphPort>;
+}) {
   const field = useRef<HTMLTextAreaElement>(null);
   const layer = useRef<HTMLDivElement>(null);
+  const before = useRef<BodyInput | null>(null);
   const rows = useMemo(() => hidden ? [] : paragraphs(text), [text, hidden]);
   const [[first, last], select] = useState([-1, -1]);
-  useLayoutEffect(() => {
+  function syncSelection() {
     if (hidden) return;
     const node = field.current!, preview = layer.current!;
-    const sync = () => {
-      preview.scrollTop = node.scrollTop;
-      preview.scrollLeft = node.scrollLeft;
-      const focused = node === document.activeElement;
-      // Changes within one paragraph need no new presentation.
-      const start = focused ? (node.selectionStart ? text.lastIndexOf('\n', node.selectionStart - 1) + 1 : 0) : -1;
-      const nextBreak = text.indexOf('\n', node.selectionEnd);
-      const end = focused ? (nextBreak < 0 ? text.length : nextBreak) : -1;
-      select(previous => previous[0] === start && previous[1] === end ? previous : [start, end]);
+    preview.scrollTop = node.scrollTop;
+    preview.scrollLeft = node.scrollLeft;
+    const focused = node === document.activeElement;
+    // Changes within one paragraph need no new presentation.
+    const start = focused ? (node.selectionStart ? text.lastIndexOf('\n', node.selectionStart - 1) + 1 : 0) : -1;
+    const nextBreak = text.indexOf('\n', node.selectionEnd);
+    const end = focused ? (nextBreak < 0 ? text.length : nextBreak) : -1;
+    select(previous => previous[0] === start && previous[1] === end ? previous : [start, end]);
+  }
+  useImperativeHandle(ref, () => ({syncSelection}));
+  useLayoutEffect(syncSelection, [hidden, text]);
+  useLayoutEffect(() => {
+    // Native beforeinput includes delete and history operations on a textarea.
+    const node = field.current!;
+    const capture = (event: InputEvent) => {
+      before.current = {start: node.selectionStart, end: node.selectionEnd, inputType: event.inputType};
     };
-    sync();
-    const events = ['focus', 'blur', 'scroll', 'select', 'selectionchange'];
-    for (const event of events) node.addEventListener(event, sync);
-    document.addEventListener('selectionchange', sync);
-    return () => {
-      for (const event of events) node.removeEventListener(event, sync);
-      document.removeEventListener('selectionchange', sync);
-    };
-  }, [hidden, text]);
+    node.addEventListener('beforeinput', capture);
+    return () => node.removeEventListener('beforeinput', capture);
+  }, []);
   return <div className="markdown-editor" hidden={hidden}>
     <Textarea ref={field} id="body" aria-label="笔记正文" placeholder="输入笔记正文…" spellCheck={false}
-      hidden={hidden} value={text} onInput={e=>input(e.currentTarget.value)} onChange={()=>{}}/>
+      hidden={hidden} value={text} onFocus={syncSelection} onBlur={syncSelection} onSelect={syncSelection}
+      onScroll={syncSelection} onInput={event => {
+        const node = event.currentTarget;
+        const inputType = (event.nativeEvent as InputEvent).inputType;
+        const edit = before.current;
+        before.current = null;
+        input(node.value, {...(edit?.inputType === inputType ? edit : null), inputType, caret: node.selectionEnd});
+      }} onChange={()=>{}}/>
     <div ref={layer} aria-hidden="true" className="paragraph-preview">
       {rows.map(({from, to, line, formatted}) => {
         const show = formatted && (to < first || from > last);

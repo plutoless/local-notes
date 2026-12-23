@@ -404,7 +404,7 @@ details { overflow-wrap: anywhere; }
 }
 
 /* Keep the editable title as the single note heading without changing Markdown line indices. */
-#reading > h1:first-child { display: none; }
+#reading[data-separate-title] > h1:first-of-type { display: none; }
 
 /* Shared presentation contract; see docs/design/README.md. */
 .ui-action.secondary { border-color: var(--line); background: var(--surface); }
