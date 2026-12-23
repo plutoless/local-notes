@@ -177,3 +177,119 @@ for (const retry of [true, false]) {
     assert.deepEqual(cards[0].sources.map(s => s.path).sort(), retry ? [friday.path, monday.path].sort() : [monday.path]);
   });
 }
+
+async function quoteSession(t, wrap = adapter => adapter) {
+  const fixture = await storageFixture();
+  t.after(() => fixture.close());
+  await writeQuoteNotes(fixture.root);
+  const session = await openReview(fixture.root, fixture.adapter);
+  const adapter = wrap(quoteAdapter(fixture.root, fixture.adapter));
+  async function select(...paths) {
+    const org = new Organization(adapter, session.candidates);
+    await org.preview(paths);
+    await org.run();
+    return (await allRecords(session.candidates)).filter(c => c.description.trim() === commitment);
+  }
+  return {...session, fixture, select};
+}
+
+test('a wider review replaces the pending single Note without letting an old click confirm it', async t => {
+  const {fixture, select} = await quoteSession(t);
+  const [single] = await select(friday.path);
+  const cards = await select(friday.path, monday.path);
+  assert.equal(cards.length, 1);
+  const [both] = cards;
+  assert.equal(both.entityId, single.entityId);
+  assert.deepEqual(both.parents, [single.revision]);
+  assert.deepEqual(both.sources.map(s => s.path).sort(), [friday.path, monday.path].sort());
+  await fixture.removeIndex();
+  const {review} = await openReview(fixture.root, fixture.adapter);
+  await assert.rejects(review.decide(single, 'confirm'), /changed/i);
+  assert.deepEqual(await allRecords(review.targets.action), []);
+  await review.decide(both, 'confirm');
+  await review.decide(both, 'confirm');
+  assert.equal((await select(monday.path)).length, 1);
+  assert.equal((await select(monday.path, friday.path)).length, 1);
+  const actions = await allRecords(review.targets.action);
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].dueDate, null);
+  assert.equal(actions[0].sources.length, 2);
+  await assertNotes(fixture.root);
+});
+
+test('padding around the commitment and placement cannot duplicate a confirmed Action in reverse order', async t => {
+  const {select, review} = await quoteSession(t, adapter => async (cmd, args) => {
+    const result = await adapter(cmd, args);
+    if (cmd !== 'aiAnalyze' || JSON.parse(args.messages[1].content).path !== monday.path) return result;
+    const data = JSON.parse(result.text);
+    data.candidates[0].content = '  ' + commitment + '　';
+    data.candidates[0].placement = ' 销售跟进 ';
+    return {text: JSON.stringify(data)};
+  });
+  const [both] = await select(friday.path, monday.path);
+  const saved = await review.decide(both, 'confirm', {dueDate: monday.date});
+  const repeated = await select(monday.path, friday.path);
+  assert.deepEqual(repeated, [saved]);
+  await review.decide(repeated[0], 'confirm');
+  assert.equal((await allRecords(review.targets.action)).length, 1);
+  assert.deepEqual(saved.sources.map(s => s.quote).sort(), selected.map(s => s.quote).sort());
+});
+
+test('separately saved single-source cards cannot each confirm after a combined review', async t => {
+  const {fixture, select} = await quoteSession(t);
+  const [first] = await select(friday.path);
+  const singles = await select(monday.path);
+  assert.equal(singles.length, 2, 'disjoint selections must not acquire unselected evidence');
+  assert.deepEqual(singles.find(r => r.entityId !== first.entityId).sources.map(s => s.path), [monday.path]);
+  const combined = (await select(friday.path, monday.path)).find(r => r.sources.length === 2);
+  assert.ok(combined);
+  await fixture.removeIndex();
+  const {review, candidates} = await openReview(fixture.root, fixture.adapter);
+  const blocked = new Set();
+  for (let offset = 0; ; offset++) {
+    const page = await candidates.reviewPage(offset, 1);
+    for (const id of page.blocked) blocked.add(id);
+    if (!page.hasMore) break;
+  }
+  assert.deepEqual([...blocked], [singles.find(r => r.entityId !== combined.entityId).entityId]);
+  for (const single of singles) await assert.rejects(review.decide(single, 'confirm'), /changed/i);
+  await review.decide(combined, 'confirm', {dueDate: monday.date});
+  for (const single of singles) await assert.rejects(review.decide(single, 'confirm'), /changed/i);
+  assert.equal((await allRecords(review.targets.action)).length, 1);
+});
+
+for (const wins of ['review', 'analysis']) {
+  test(`concurrent expansion and confirmation at the durable write boundary: ${wins} wins`, async t => {
+    const {fixture, select} = await quoteSession(t);
+    const [single] = await select(friday.path);
+    let beforeWrite;
+    const delayed = await openReview(fixture.root, async (cmd, args) => {
+      if (beforeWrite && cmd === 'actionWrite' && args.path.startsWith('revisions/') &&
+          JSON.parse(args.text).entityId === single.entityId) {
+        const run = beforeWrite;
+        beforeWrite = null;
+        await run();
+      }
+      return fixture.adapter(cmd, args);
+    });
+    if (wins === 'review') {
+      const peer = await openReview(fixture.root, fixture.adapter);
+      beforeWrite = () => peer.review.decide(single, 'confirm');
+      await delayed.organization.preview([friday.path, monday.path]);
+      await delayed.organization.run();
+    } else {
+      beforeWrite = () => select(friday.path, monday.path);
+      await assert.rejects(delayed.review.decide(single, 'confirm'), /changed/i);
+    }
+    assert.equal(beforeWrite, null);
+    const {review, candidates} = await openReview(fixture.root, fixture.adapter);
+    const cards = (await allRecords(candidates)).filter(r => r.description === commitment);
+    assert.equal(candidates.conflicts.size, 0);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].sources.length, wins === 'review' ? 1 : 2);
+    assert.equal((await allRecords(review.targets.action)).length, wins === 'review' ? 1 : 0);
+    await review.decide(cards[0], 'confirm');
+    assert.equal((await allRecords(review.targets.action)).length, 1);
+    assert.deepEqual(await select(monday.path, friday.path), (await allRecords(candidates)).filter(r => r.description === commitment));
+  });
+}

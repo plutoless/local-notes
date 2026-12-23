@@ -43,13 +43,37 @@ async function reviewQuote(dueDate) {
     const organize = () => page.locator('[data-view=organize]').click();
     await page.goto('https://notes.test/');
     await organize();
-    for (const {path} of selected) await page.locator('#ai-selection label').filter({hasText: path}).locator('input').check();
-    await page.locator('#ai-preview').click();
-    await page.locator('#ai-send').click();
     const card = page.getByRole('article', {name: '建议：' + commitment, exact: true});
+    const check = path => page.locator('#ai-selection label').filter({hasText: path}).locator('input').check();
+    const send = async () => {
+      await page.locator('#ai-preview').click();
+      await page.locator('#ai-send').click();
+    };
+    const draft = '给星河发送核对后的报价单';
+    await check(friday.path);
+    let originalId;
+    if (dueDate) {
+      await send();
+      await card.waitFor();
+      originalId = await card.getAttribute('data-candidate');
+      assert.equal(await card.locator('input[type=date]').inputValue(), friday.date);
+      await card.getByText('确认前编辑建议', {exact: true}).click();
+      await card.getByLabel('编辑建议', {exact: true}).fill(draft);
+    }
+    await check(monday.path);
+    await send();
     const other = page.getByRole('article', {name: '建议：' + unrelated, exact: true});
     await other.waitFor();
     await card.waitFor();
+    if (dueDate) {
+      assert.equal(await card.getAttribute('data-candidate'), originalId);
+      assert.equal(await card.getByLabel('编辑建议', {exact: true}).inputValue(), draft);
+      assert.equal(await card.locator('input[type=date]').inputValue(), '');
+      await page.reload();
+      await organize();
+      await card.waitFor();
+      assert.equal(await card.getByLabel('编辑建议', {exact: true}).inputValue(), draft);
+    }
     assert.equal(await page.locator('[data-candidate]').count(), 2);
     const input = card.locator('input[type=date]');
     const choice = date => card.getByRole('button', {name: new RegExp(date)});
@@ -111,6 +135,7 @@ async function reviewQuote(dueDate) {
     const records = (await actions.query()).actions;
     assert.equal(records.length, 1);
     assert.equal(records[0].dueDate, dueDate);
+    assert.equal(records[0].description, dueDate ? draft : commitment);
     assert.equal((await actions.history(records[0].entityId)).length, 1);
     await page.locator('[data-view=focus]').click();
     await page.getByRole('button', {name: '全部行动', exact: true}).click();

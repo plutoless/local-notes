@@ -368,7 +368,7 @@ export class OrganizeScreen {
       feedback($('#ai-review-feedback'), this.reviewSectionError ? '暂无法读取工作目录中的建议。请重新打开整理后重试。' : '', this.reviewSectionError);
     }
     this.candidateUI.render({cards: records.map(record => ({record, error: this.candidateErrors.get(record.entityId),
-      ...this.candidateFields(record),
+      ...this.candidateFields(record), blockedAction: this.blockedActions?.has(record.entityId),
       dirty: this.drafts.has(record.entityId), recovered: this.recoveredDrafts.has(record.entityId), stale: this.drafts.has(record.entityId) && this.draftRevisions.get(record.entityId) !== record.revision, target: this.candidateContext.get(record.entityId)?.target || '', showEnded: Boolean(this.candidateContext.get(record.entityId)?.showEnded), disclosures: this.candidateContext.get(record.entityId)?.disclosures || {}})),
       destinations: this.destinations || [], busy: Boolean(this.reviewing),
       pendingId: this.reviewing || undefined,
@@ -398,16 +398,20 @@ export class OrganizeScreen {
     const focusId = focused?.dataset.candidate, focusName = owner.getAttribute('aria-label');
     const scroll = $('#organize-tools').scrollTop;
     const destinations = await allRecords(this.review.targets.initiative);
-    const page = await this.repository.query({offset, limit: 50});
+    const page = await this.repository.reviewPage(offset, 50);
     if (session !== this.session || request !== this.candidateRequest) return;
     const restoreFocus = document.activeElement === owner || document.activeElement === document.body;
     this.offset = offset; this.candidateLoadFailed = false;
+    this.blockedActions = page.blocked;
     this.candidateRecords = page.actions; this.destinations = destinations.filter(r => !r.syncState);
     for (const record of page.actions) {
       const id = record.entityId;
       if (this.drafts.has(id)) {
         const revision = this.draftRevisions.get(id);
-        if (revision && revision !== record.revision && revision === this.repository.dateOnlyParent(record)) {
+        const parent = revision !== record.revision && this.repository.draftParent(record);
+        if (parent && revision === parent.revision) {
+          const draft = this.drafts.get(id);
+          if (parent.implicitDate && draft.dueDate === parent.implicitDate) draft.dueDate = '';
           this.draftRevisions.set(id, record.revision);
           this.saveCandidateDraft(record);
         }
@@ -416,8 +420,11 @@ export class OrganizeScreen {
         if (!saved) continue;
         let draft = readCandidateDraft(saved, record.revision);
         if (!draft) {
-          const parent = this.repository.dateOnlyParent(record);
-          if (parent) draft = readCandidateDraft(saved, parent);
+          const parent = this.repository.draftParent(record);
+          if (parent) {
+            draft = readCandidateDraft(saved, parent.revision);
+            if (parent.implicitDate && draft?.dueDate === parent.implicitDate) draft.dueDate = '';
+          }
         }
         if (draft) {
           this.drafts.set(record.entityId, {description: draft.description, dueDate: draft.dueDate}); this.recoveredDrafts.add(record.entityId);

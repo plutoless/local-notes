@@ -1,5 +1,20 @@
 import {fingerprint} from './initiatives.js';
 
+export function sameCommitment(left, right) {
+  return left.candidateType === 'action' && right.candidateType === 'action'
+    && left.description.trim() === right.description.trim() && left.placement.trim() === right.placement.trim();
+}
+
+// Compare passages verbatim. A broader selection may replace a suggestion
+// only when it independently supplied every passage in the narrower one.
+export function coversAction(wider, narrower) {
+  if (!sameCommitment(wider, narrower) || wider.sources.length <= narrower.sources.length ||
+      new Set(wider.sources.map(s => s.suggestedDate).filter(Boolean)).size < 2) return false;
+  return narrower.sources.every(old => wider.sources.some(source =>
+    ['path', 'quote', 'fingerprint', 'start', 'end'].every(key => old[key] === source[key])
+    && (!old.noteFingerprint || old.noteFingerprint === source.noteFingerprint)));
+}
+
 // Only compare validated suggestions from the same selection. Never combine a
 // fresh analysis with a saved card, which may already have a review or draft.
 export function reconcileActionDates(suggestions, noteFingerprints) {
@@ -29,6 +44,6 @@ export function reconcileActionDates(suggestions, noteFingerprints) {
       const source = group.sources.get(key);
       return {...source, noteFingerprint: noteFingerprints.get(source.path)};
     });
-    return [{...candidate, sources, inputFingerprint: fingerprint(JSON.stringify(keys))}];
+    return [{...candidate, description: candidate.description.trim(), placement: candidate.placement.trim(), sources, inputFingerprint: fingerprint(JSON.stringify(keys))}];
   });
 }

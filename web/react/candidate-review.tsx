@@ -16,7 +16,7 @@ export interface CandidateRecord {
   review?:{decision:CandidateDecision;state:'pending'|'done';suggestion:string;target?:{entityType:string;dueDate?:string|null}|null};
 }
 export interface CandidateCardModel {
-  record:CandidateRecord; error?:{message:string;diagnostic:string}; description:string; dueDate:string; target:string; showEnded?:boolean; dirty:boolean; recovered?:boolean; stale?:boolean;
+  record:CandidateRecord; blockedAction?:boolean; error?:{message:string;diagnostic:string}; description:string; dueDate:string; target:string; showEnded?:boolean; dirty:boolean; recovered?:boolean; stale?:boolean;
   disclosures:Record<string,boolean>;
 }
 export interface CandidateReviewModel {
@@ -66,7 +66,7 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
   if (!model.cards.length) {
     return <p className="candidate-empty" role="status">{emptyState[model.availability||'empty']}</p>;
   }
-  return <>{model.cards.map(({record:r,error:cardError,description,dueDate,target,dirty,recovered,stale,disclosures,showEnded=false})=>{
+  return <>{model.cards.map(({record:r,error:cardError,blockedAction,description,dueDate,target,dirty,recovered,stale,disclosures,showEnded=false})=>{
     const editable=candidateEditable(r);
     const dateConflict = r.candidateType === 'action' && new Set(r.sources.map(s => s.suggestedDate).filter(Boolean)).size > 1;
     const details=(label:string,children:React.ReactNode)=><details className="ui-disclosure" open={disclosures[label]??(label==='确认前编辑建议'&&dirty)} onToggle={e=>c.disclosure(r.entityId,label,e.currentTarget.open)}><summary>{label}</summary>{children}</details>;
@@ -132,7 +132,8 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
         </Field>}
         <DestinationPicker action={r.candidateType === 'action'} destinations={model.destinations} target={target}
           busy={model.busy} selectedEnded={selectedEnded} showEnded={showEnded} choose={(value, show) => c.target(r.entityId, value, show)}/>
-        <div className="organization-actions">{(Object.keys(decisions) as CandidateDecision[]).map(decision=><Button key={decision} className={decision==='confirm'?'primary':'quiet ui-compact'} disabled={model.busy || (decision === 'attach' && blockedAttachment)} aria-label={`${decisions[decision]}：${r.description}`} onClick={e=>c.decide(r,decision,e.currentTarget)}>{decisions[decision]}</Button>)}</div>
+        {blockedAction && <p className="ui-feedback" role="status">此承诺已有其他复核记录，请核对合并后的来源，避免重复创建行动。</p>}
+        <div className="organization-actions">{(Object.keys(decisions) as CandidateDecision[]).map(decision=><Button key={decision} className={decision==='confirm'?'primary':'quiet ui-compact'} disabled={model.busy || (decision === 'attach' && blockedAttachment) || (blockedAction && (decision === 'confirm' || decision === 'attach'))} aria-label={`${decisions[decision]}：${r.description}`} onClick={e=>c.decide(r,decision,e.currentTarget)}>{decisions[decision]}</Button>)}</div>
       </div>}
       {r.review?.state==='pending'&&!r.syncState&&<Button className="secondary" disabled={model.busy} aria-label={`恢复已确认的决定：${r.description}`} onClick={e=>c.recover(r,e.currentTarget)}>恢复已确认的决定</Button>}
       <div className="candidate-error ui-feedback" data-state="failed" role="status"><Feedback message={message} diagnostic={cardError?.diagnostic}/></div>
