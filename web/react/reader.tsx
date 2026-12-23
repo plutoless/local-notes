@@ -1,17 +1,19 @@
-import {createRef} from 'react';
+import {createRef, useLayoutEffect} from 'react';
+import {loadAttachmentImages} from '../attachments.js';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {Input} from './ui/input';
 import {ParagraphEditor, type ParagraphPort} from './paragraph-editor';
 import {noteSource, type BodyInput} from './note-source';
 import {Button} from './components';
-export interface ReaderModel {path:string; title:string; body:string; backLabel:string; reading:boolean; html:string; status:string; statusKind:string; statusDetail:string; saveHidden:boolean; statusHidden:boolean; capture:boolean; searchFallback:boolean; initiative:boolean; initiativeActionDisabled:boolean}
-type ReaderAction = 'back'|'capture'|'save'|'mode'|'noteAction'|'passageAction'|'changed'|'remember';
+export interface ReaderModel {attachmentStatus?:string; attachmentRetry?:boolean; attachmentPreview?:string; noteGeneration?:number; path:string; title:string; body:string; backLabel:string; reading:boolean; html:string; status:string; statusKind:string; statusDetail:string; saveHidden:boolean; statusHidden:boolean; capture:boolean; searchFallback:boolean; initiative:boolean; initiativeActionDisabled:boolean}
+type ReaderAction = 'retryAttachment'|'back'|'capture'|'save'|'mode'|'noteAction'|'passageAction'|'changed'|'remember';
 export function readerView(container:HTMLElement) {
   const callbacks:Partial<Record<ReaderAction,()=>void>>={};
   let openInfo: (opener: HTMLButtonElement) => void = () => {};
   let editInitiative: (opener: HTMLButtonElement) => void = () => {};
   let newInitiativeAction: typeof editInitiative = () => {};
+  let attachment: (command:string, file:string)=>Promise<unknown> = async () => {};
   let wiki:(target:string, opener:HTMLElement)=>void=()=>{};
   let model:ReaderModel={path:'',title:'',body:'',backLabel:'笔记库',reading:false,html:'',status:'已保存到本地',statusKind:'saved',statusDetail:'',saveHidden:false,statusHidden:false,capture:false,searchFallback:false,initiative:false,initiativeActionDisabled:true};
   const paragraph = createRef<ParagraphPort>();
@@ -46,6 +48,10 @@ export function readerView(container:HTMLElement) {
     return true;
   }
   function Reader() {
+    useLayoutEffect(() => {
+      const surface = container.querySelector(model.reading ? '#reading' : '#attachment-preview');
+      if (surface) return loadAttachmentImages(surface, attachment);
+    }, [model.html, model.reading, model.attachmentPreview, model.noteGeneration]);
     const invoke=(action:ReaderAction)=>()=>callbacks[action]?.();
     const dismissDetailsForReaderFocus = () => setDetailsOpen(false, false);
     return <>
@@ -71,15 +77,23 @@ export function readerView(container:HTMLElement) {
         {model.initiative && model.initiativeActionDisabled && <span id="reader-initiative-action-help">重新开启事项后可新建行动。</span>}
         <Button id="capture-return" className="quiet ui-compact" hidden={!model.capture} onClick={invoke('capture')}>保存并返回原任务</Button>
         <Button id="note-save" className="secondary ui-compact" hidden={model.saveHidden} onClick={invoke('save')}>保存笔记</Button>
-        <span id="save-state" role="status" hidden={model.statusHidden} data-state={model.statusKind}>{model.status}{model.statusDetail&&<details><summary>查看详情</summary><pre>{model.statusDetail}</pre></details>}</span>
+        <span id="save-state" role="status" hidden={model.statusHidden || (!!model.attachmentStatus && model.statusKind === 'saved')} data-state={model.statusKind}>{model.status}{model.statusDetail&&<details><summary>查看详情</summary><pre>{model.statusDetail}</pre></details>}</span>
       </div>
-      <div className={`document reader-document text-content bg-surface ${model.reading?'reader-mode':'editor-mode'}`}
+      {model.attachmentStatus && <div className="attachment-status" role="status">
+        {model.attachmentStatus}
+        {model.attachmentRetry && !model.reading && <Button className="quiet ui-compact" onClick={invoke('retryAttachment')}>重试插入</Button>}
+      </div>}
+      <div onClick={event=>{
+        const button = (event.target as Element).closest<HTMLElement>('[data-attachment]');
+        if (button) void attachment('attachmentOpen', button.dataset.attachment!);
+      }} className={`document reader-document text-content bg-surface ${model.reading?'reader-mode':'editor-mode'}`}
         onFocus={dismissDetailsForReaderFocus}>
         {model.reading && <h1 className="reader-title">{model.title || '无标题'}</h1>}
         <div className="markdown-title" hidden={model.reading}>
           {source.hasTitle(model.title) && <span aria-hidden="true"># </span>}
           <Input id="title" aria-label="笔记标题" placeholder="无标题" hidden={model.reading} readOnly={model.reading} value={model.title} onInput={e=>input('title',e.currentTarget.value)} onChange={()=>{}}/>
         </div>
+        {!model.reading && model.attachmentPreview && <div id="attachment-preview" role="group" aria-label="笔记附件" dangerouslySetInnerHTML={{__html:model.attachmentPreview}}/>}
         <ParagraphEditor ref={paragraph} text={model.body} hidden={model.reading} input={(value, edit) => input('body', value, edit)}/>
         <article id="reading" data-separate-title={source.hasTitle(model.title) || undefined} tabIndex={model.searchFallback?-1:undefined} aria-label={model.searchFallback?'搜索匹配原文':'笔记阅读内容'} hidden={!model.reading} dangerouslySetInnerHTML={{__html:model.html}} onScroll={invoke('remember')} onClick={e=>{
           const node=(e.target as Element).closest<HTMLElement>('[data-wiki-target]');
@@ -95,6 +109,7 @@ export function readerView(container:HTMLElement) {
     on(action:ReaderAction, callback:()=>void){callbacks[action]=callback;},
     info(callback: typeof openInfo){openInfo=callback;},
     initiative(edit: typeof editInitiative, createAction: typeof newInitiativeAction){editInitiative=edit;newInitiativeAction=createAction;},
+    attachment(callback:typeof attachment){attachment=callback;},
     wiki(callback:typeof wiki){wiki=callback;},
     dismissDetails(){return setDetailsOpen(false);},
     set(patch:Partial<ReaderModel>){

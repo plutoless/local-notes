@@ -1,4 +1,7 @@
 import Foundation
+import CryptoKit
+import ImageIO
+import UniformTypeIdentifiers
 
 // Synchronized JSON and immutable revisions are the authoritative action storage.
 final class ActionStorage {
@@ -164,6 +167,33 @@ final class ActionStorage {
         if cmd == "workspace" { return ["workspaceId": id, "root": root.path] }
         guard req["workspaceId"] as? String == id else { throw failure("Workspace changed; reopen the action") }
         switch cmd {
+        case "captureDiscard", "capturePreview", "captureCreate", "captureVerify":
+            let draft = try CaptureAttachments(storage: self, workspaceId: id, notePath: req["path"] as? String ?? "")
+            if cmd == "captureDiscard" { try draft.discard(); return [:] }
+            if cmd == "capturePreview" {
+                let file = req["file"] as? String ?? ""
+                guard let mime = Self.images[(file as NSString).pathExtension] else { throw failure("不是图片附件。") }
+                return ["mime": mime, "base64": try draft.read(file).base64EncodedString()]
+            }
+            guard let files = req["files"] as? [String] else { throw failure("无效的附件列表。") }
+            if cmd == "captureVerify" {
+                for file in files { _ = try attachmentForOpening(file) }
+            } else {
+                guard let text = req["text"] as? String else { throw failure("笔记内容无效。") }
+                try draft.create(text, files: files)
+            }
+            return [:]
+        case "attachmentImport", "captureStage":
+            guard let encoded = req["base64"] as? String, encoded.utf8.count <= ((Self.maxBytes + 2) / 3) * 4,
+                  let bytes = Data(base64Encoded: encoded) else { throw failure("附件数据无效或超过 32 MB。") }
+            let name = req["name"] as? String ?? ""
+            if cmd == "captureStage" {
+                let draft = try CaptureAttachments(storage: self, workspaceId: id, notePath: req["path"] as? String ?? "")
+                return ["file": try draft.stage(name: name, bytes: bytes)]
+            }
+            return ["file": try publishAttachment(name: name, bytes: bytes)]
+        case "attachmentRead":
+            return try readAttachmentImage(req["file"] as? String ?? "")
         case "actionFiles": let records = try files(req["known"] as? [String: String] ?? [:]); return ["files": records, "warnings": readWarnings, "stamps": stamps]
         case "actionWrite":
             let written = try write(req["path"] as? String ?? "", req["text"] as? String ?? "",
@@ -173,5 +203,252 @@ final class ActionStorage {
             return try ActionIndex(privateRoot: privateRoot, workspaceId: id, entityType: req["entityType"] as? String ?? "action").run(req)
         default: throw failure("Unknown action storage command")
         }
+    }
+}
+
+// The bridge only accepts bytes or a content-addressed leaf. No external path,
+// note path or arbitrary URL can be used to read or open a file.
+extension ActionStorage {
+    private static let images = ["png":"image/png", "jpg":"image/jpeg", "jpeg":"image/jpeg",
+                                 "gif":"image/gif", "webp":"image/webp", "heic":"image/heic",
+                                 "tif":"image/tiff", "tiff":"image/tiff", "bmp":"image/bmp", "avif":"image/avif"]
+    private static let documents = ["pdf", "txt", "rtf", "csv", "doc", "docx", "xls", "xlsx", "ppt", "pptx"]
+    private static let maxBytes = 32 * 1024 * 1024
+
+    func attachmentFilename(name: String, bytes: Data) throws -> String {
+        let ext = (name as NSString).pathExtension.lowercased()
+        guard !name.contains("/"), !name.contains("\\"), !name.contains("\0"),
+              !bytes.isEmpty, bytes.count <= Self.maxBytes else { throw failure("附件名称无效、为空或超过 32 MB。") }
+        if Self.images[ext] != nil {
+            guard let image = CGImageSourceCreateWithData(bytes as CFData, nil),
+                  let type = CGImageSourceGetType(image) as String?,
+                  UTType(type)?.preferredMIMEType == Self.images[ext], CGImageSourceGetCount(image) > 0
+            else { throw failure("图片格式无效。") }
+        } else {
+            guard Self.documents.contains(ext), ext != "pdf" || bytes.starts(with: "%PDF-".utf8)
+            else { throw failure("不支持这种附件格式。") }
+        }
+        return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() + "." + ext
+    }
+
+    private var attachments: URL { root.appendingPathComponent("Attachments", isDirectory: true) }
+
+    fileprivate func attachmentDirectory(create: Bool) throws -> Int32 {
+        if create && mkdir(attachments.path, 0o755) != 0 && errno != EEXIST { throw failure("无法创建附件目录。") }
+        let fd = open(attachments.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else { throw failure("附件目录不可用。") }
+        return fd
+    }
+
+    func verifiedAttachment(_ file: String, in directory: Int32) throws -> Data {
+        guard file.range(of: #"\A[a-f0-9]{64}\.[a-z0-9]{2,5}\z"#, options: .regularExpression) != nil
+        else { throw failure("无效的附件路径。") }
+        let fd = openat(directory, file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw failure("找不到附件。") }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= Self.maxBytes,
+              let bytes = try handle.read(upToCount: Self.maxBytes + 1),
+              try attachmentFilename(name: file, bytes: bytes) == file else { throw failure("附件内容已改变或损坏。") }
+        return bytes
+    }
+
+    func publishAttachment(name: String, bytes: Data) throws -> String {
+        let file = try attachmentFilename(name: name, bytes: bytes)
+        let dir = try attachmentDirectory(create: true)
+        defer { close(dir) }
+        try writeAttachment(bytes, file: file, in: dir)
+        return file
+    }
+
+    func writeAttachment(_ bytes: Data, file: String, in dir: Int32, created: ((ino_t) -> Void)? = nil) throws {
+        guard try attachmentFilename(name: file, bytes: bytes) == file else { throw failure("无效的附件路径。") }
+        // Publish only complete files. A retry can reuse an identical copy but
+        // must never overwrite an existing file or follow a substituted link.
+        let temporary = "." + UUID().uuidString
+        let fd = openat(dir, temporary, O_CREAT | O_EXCL | O_WRONLY, 0o644)
+        guard fd >= 0 else { throw failure("无法写入附件。") }
+        defer { unlinkat(dir, temporary, 0) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try handle.write(contentsOf: bytes)
+        try handle.synchronize()
+        try handle.close()
+        var info = stat()
+        guard fstatat(dir, temporary, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw failure("无法核对附件副本。") }
+        if linkat(dir, temporary, dir, file, 0) == 0 { created?(info.st_ino) }
+        else if errno != EEXIST { throw failure("无法写入附件。") }
+        guard try verifiedAttachment(file, in: dir) == bytes else { throw failure("无法核对附件副本。") }
+    }
+
+    func attachmentForOpening(_ file: String) throws -> URL {
+        let dir = try attachmentDirectory(create: false)
+        defer { close(dir) }
+        _ = try verifiedAttachment(file, in: dir)
+        return attachments.appendingPathComponent(file)
+    }
+
+    private func readAttachmentImage(_ file: String) throws -> [String: Any] {
+        guard let mime = Self.images[(file as NSString).pathExtension] else { throw failure("不是图片附件。") }
+        let dir = try attachmentDirectory(create: false)
+        defer { close(dir) }
+        let bytes = try verifiedAttachment(file, in: dir)
+        return ["mime": mime, "base64": bytes.base64EncodedString()]
+    }
+}
+
+// A generated Note path owns its private files, even when a new draft takes
+// over the same panel. These files must outlive a rebuild of the local indexes.
+private struct CaptureAttachments {
+    private let note: String
+    private let storage: ActionStorage
+    private let owner: String
+
+    init(storage: ActionStorage, workspaceId: String, notePath: String) throws {
+        let id = String(notePath.dropFirst("Notes/note-".count).dropLast(3))
+        guard UUID(uuidString: id) != nil, notePath == "Notes/note-\(id).md",
+              UUID(uuidString: workspaceId) != nil else { throw failure("无效的草稿标识。") }
+        self.storage = storage
+        note = "note-\(id).md"
+        owner = workspaceId + "-" + id
+    }
+
+    private func directory(create: Bool, missingOK: Bool = false) throws -> Int32 {
+        let base = storage.privateRoot.resolvingSymlinksInPath()
+        let root = storage.root.path
+        let pending = base.appendingPathComponent("PendingCaptures").path
+        guard pending != root, !pending.hasPrefix(root + "/"), !root.hasPrefix(pending + "/")
+        else { throw failure("草稿目录不能与笔记目录重叠。") }
+        if create && mkdir(pending, 0o700) != 0 && errno != EEXIST { throw failure("无法创建本机草稿目录。") }
+        let parent = open(pending, O_DIRECTORY | O_RDONLY | O_NOFOLLOW)
+        if parent < 0 && missingOK && errno == ENOENT { return -1 }
+        guard parent >= 0 else { throw failure("本机草稿目录不可用。") }
+        defer { close(parent) }
+        if create && mkdirat(parent, owner, 0o700) != 0 && errno != EEXIST { throw failure("无法创建本机草稿。") }
+        let fd = openat(parent, owner, O_DIRECTORY | O_RDONLY | O_NOFOLLOW)
+        if fd < 0 && missingOK && errno == ENOENT { return -1 }
+        guard fd >= 0 else { throw failure("本机草稿不可用。") }
+        return fd
+    }
+
+    func stage(name: String, bytes: Data) throws -> String {
+        let file = try storage.attachmentFilename(name: name, bytes: bytes)
+        let fd = try directory(create: true)
+        defer { close(fd) }
+        try storage.writeAttachment(bytes, file: file, in: fd)
+        return file
+    }
+
+    func read(_ file: String) throws -> Data {
+        let fd = try directory(create: false)
+        defer { close(fd) }
+        return try storage.verifiedAttachment(file, in: fd)
+    }
+
+    // The Markdown link is the commit point. Prepare an exclusive Note first,
+    // then publish just the referenced snapshots. A failed write may undo only
+    // the links this operation created, never a deduplicated or replaced file.
+    func create(_ text: String, files: [String]) throws {
+        let notes = storage.root.appendingPathComponent("Notes")
+        if mkdir(notes.path, 0o755) != 0 && errno != EEXIST { throw failure("无法创建笔记目录。") }
+        let dir = open(notes.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW)
+        guard dir >= 0 else { throw failure("笔记目录不可用。") }
+        defer { close(dir) }
+        var existing = stat()
+        guard fstatat(dir, note, &existing, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT
+        else { throw failure("目标文件已存在。") }
+        let temporary = "." + UUID().uuidString
+        let fd = openat(dir, temporary, O_CREAT | O_EXCL | O_WRONLY, 0o644)
+        guard fd >= 0 else { throw failure("无法创建笔记。") }
+        defer { unlinkat(dir, temporary, 0) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try handle.write(contentsOf: Data(text.utf8))
+        try handle.synchronize()
+        try handle.close()
+        let shared = files.isEmpty ? -1 : try storage.attachmentDirectory(create: true)
+        defer { if shared >= 0 { close(shared) } }
+        var created = [String: ino_t]()
+        do {
+            for file in files {
+                guard text.contains("](../Attachments/\(file))") else { throw failure("附件未在笔记中引用。") }
+                try storage.writeAttachment(read(file), file: file, in: shared) { created[file] = $0 }
+            }
+            guard linkat(dir, temporary, dir, note, 0) == 0 else { throw failure("无法创建笔记。") }
+        } catch {
+            for (file, inode) in created {
+                var info = stat()
+                if fstatat(shared, file, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_ino == inode {
+                    unlinkat(shared, file, 0)
+                }
+            }
+            throw error
+        }
+        try? discard()
+    }
+
+    func discard() throws {
+        let fd = try directory(create: false, missingOK: true)
+        guard fd >= 0 else { return }
+        guard let entries = fdopendir(fd) else { close(fd); throw failure("无法读取本机草稿目录。") }
+        defer { closedir(entries) }
+        // Only unlink leaves of this opened directory. Never recursively remove
+        // a replacement directory, follow a link, or touch a published copy.
+        while let entry = readdir(entries) {
+            let name = withUnsafeBytes(of: entry.pointee.d_name) { String(decoding: $0.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self) }
+            if name == "." || name == ".." { continue }
+            guard unlinkat(fd, name, 0) == 0 else { throw failure("无法清理本机附件。") }
+        }
+        let path = storage.privateRoot.appendingPathComponent("PendingCaptures").appendingPathComponent(owner)
+        guard rmdir(path.path) == 0 || errno == ENOENT else { throw failure("无法清理本机草稿。") }
+    }
+}
+
+// Rebase only the relative links emitted by the importer. Examples inside
+// code and links that do not resolve to the workspace attachment directory
+// must survive a move byte for byte, including their original line endings.
+func rebasedAttachments(_ text: String, fromDepth depth: Int, toDepth target: Int) throws -> String {
+    guard depth != target, text.contains("Attachments/") else { return text }
+    let prefix = String(repeating: "../", count: depth) + "Attachments/"
+    let replacement = String(repeating: "../", count: target) + "Attachments/"
+    let fence = try NSRegularExpression(pattern: #"^\s*(`{3,}|~{3,})(.*)$"#)
+    let token = try NSRegularExpression(pattern: #"(`+).*?\1|!?\[[^\]\n]+\]\(("# + NSRegularExpression.escapedPattern(for: prefix) + #")[a-f0-9]{64}\.[a-z0-9]{2,5}\)"#)
+    var marker: String?
+    return text.components(separatedBy: "\n").map { line in
+        let source = line as NSString
+        let range = NSRange(location: 0, length: source.length)
+        if let match = fence.firstMatch(in: line, range: range) {
+            let delimiter = source.substring(with: match.range(at: 1))
+            if let active = marker {
+                if delimiter.hasPrefix(active), source.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { marker = nil }
+            } else { marker = delimiter }
+            return line
+        }
+        guard marker == nil, line.contains(prefix) else { return line }
+        let edited = NSMutableString(string: line)
+        for match in token.matches(in: line, range: range).reversed() where match.range(at: 2).location != NSNotFound {
+            edited.replaceCharacters(in: match.range(at: 2), with: replacement)
+        }
+        return edited as String
+    }.joined(separator: "\n")
+}
+
+func moveNote(from source: URL, to target: URL, expected: String, fromDepth: Int, toDepth: Int) throws {
+    let fm = FileManager.default
+    guard !fm.fileExists(atPath: target.path) else { throw failure("目标文件已存在") }
+    try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let text = try rebasedAttachments(expected, fromDepth: fromDepth, toDepth: toDepth)
+    if text == expected {
+        try fm.moveItem(at: source, to: target)
+        return
+    }
+    let bytes = Data(text.utf8)
+    try bytes.write(to: target, options: .withoutOverwriting)
+    do {
+        guard try Data(contentsOf: target) == bytes, try Data(contentsOf: source) == Data(expected.utf8)
+        else { throw failure("CONFLICT: 文件已被外部修改") }
+        try fm.removeItem(at: source)
+    } catch {
+        if (try? Data(contentsOf: target)) == bytes { try? fm.removeItem(at: target) }
+        throw error
     }
 }

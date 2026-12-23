@@ -9,7 +9,14 @@ const evidence = process.env.TASK_EVIDENCE_DIR || 'build/task-lifecycle';
 
 const fixture = await storageFixture();
 let activeFixture = fixture, alternateFixture;
-let delayTopic = false, releaseTopic, holdQuery = false, releaseQuery, startQuery;
+let pendingWrite, holdQuery = false, releaseQuery, startQuery;
+// A disabled form can precede the write by several async repository reads.
+function holdWrite() {
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  pendingWrite = {started, release};
+  const timeout = setTimeout(() => started.reject(Error('No queued actionWrite')), 10000);
+  return {started:started.promise.finally(() => clearTimeout(timeout)), release:release.resolve};
+}
 const queryStarted = new Promise(resolve=>{startQuery=resolve;});
 let holdNote = false, releaseNote, failNote = false, holdRead = false, releaseRead, startRead;
 let readStarted = new Promise(resolve => {startRead=resolve;});
@@ -26,7 +33,12 @@ try {
       if (request.cmd === 'read' && request.path === 'slow.md' && holdRead) { holdRead=false; startRead(); await new Promise(resolve=>{releaseRead=resolve;}); }
       if (request.cmd === 'save' && failNote) throw Error('Injected note write failure');
       if (request.cmd === 'save' && holdNote) { holdNote = false; await new Promise(resolve => { releaseNote = resolve; }); }
-      if (request.cmd === 'actionWrite' && delayTopic) { delayTopic = false; await new Promise(resolve=>{releaseTopic=resolve;}); }
+      if (request.cmd === 'actionWrite' && pendingWrite) {
+        const write = pendingWrite;
+        pendingWrite = null;
+        write.started.resolve();
+        await write.release.promise;
+      }
       if (request.cmd === 'workspace' || request.cmd === 'metadata' || (request.cmd.startsWith('action') || request.cmd.startsWith('reference'))) {
         const result = await activeFixture.adapter(request.cmd, request);
         if(delayedQuery) await page.evaluate(()=>window.delayedQueryReturned=true);
@@ -132,10 +144,10 @@ try {
   await page.keyboard.press('Escape');await choose('保存并离开');
   await decision.waitFor();await choose('放弃更改并离开');
   await page.locator('#library-create-topic').click();assert.equal(await page.locator('#topic-name').inputValue(),'');
-  await page.locator('#topic-name').fill('主题延迟写入');delayTopic=true;
+  await page.locator('#topic-name').fill('主题延迟写入');const topicWrite = holdWrite();
   await page.locator('#topic-drawer .primary').click();await page.waitForFunction(()=>document.querySelector('#topic-name').disabled);
   await page.keyboard.press('Escape');assert.equal(await page.locator('#topic-drawer').evaluate(n=>n.open),true);
-  releaseTopic();await page.locator('#topic-drawer').waitFor({state:'hidden'});await retained();
+  await topicWrite.started; topicWrite.release();await page.locator('#topic-drawer').waitFor({state:'hidden'});await retained();
   if(await page.locator('#notice button').isVisible()) await page.locator('#notice button').click();
   // Explicitly opening another action must retain an unrelated recovered draft.
   await page.locator('[data-view=focus]').click();await page.getByRole('button',{name:'全部行动',exact:true}).click();
@@ -143,18 +155,18 @@ try {
   await page.locator('#action-description').fill('要放弃的行动');await page.keyboard.press('Escape');await choose('放弃更改并离开');
   await page.locator('#action-new').click();assert.equal(await page.locator('#action-description').inputValue(),'');
   await page.locator('#action-description').fill('保存并离开的行动');await page.keyboard.press('Escape');await choose('保存并离开');
-  await page.getByRole('heading',{name:'保存并离开的行动',exact:true}).click();
+  await page.locator('.action-list-row').getByText('保存并离开的行动',{exact:true}).click();
   await page.locator('#action-drawer').waitFor({state:'visible'});
   const description=await page.locator('#action-description').inputValue();
   await page.locator('#action-description').fill('');await page.keyboard.press('Escape');await choose('保存并离开');await decision.waitFor();await choose('放弃更改并离开');
-  await page.getByRole('heading',{name:description,exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});assert.equal(await page.locator('#action-description').inputValue(),description);await page.keyboard.press('Escape');
-  await page.getByRole('heading',{name:description,exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});
-  await page.locator('#action-description').fill('延迟提交的行动');delayTopic=true;
+  await page.locator('.action-list-row').getByText(description,{exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});assert.equal(await page.locator('#action-description').inputValue(),description);await page.keyboard.press('Escape');
+  await page.locator('.action-list-row').getByText(description,{exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});
+  await page.locator('#action-description').fill('延迟提交的行动');const actionWrite = holdWrite();
   await page.locator('#action-save').click();await page.waitForFunction(()=>document.querySelector('#action-form').inert);
   await page.locator('[data-view=focus]').evaluate(n=>n.click());
   await page.locator('[data-view=notes]').evaluate(n=>n.click());
   assert.equal(await page.locator('#action-drawer').evaluate(n=>n.open),true);
-  releaseTopic();await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  await actionWrite.started; actionWrite.release();await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
   await repository.recover();assert.equal((await repository.query({search:'延迟提交的行动'})).actions.length,1);
   assert.equal(await page.evaluate(()=>window.hasUnsavedChanges()),false);
   await retained();
@@ -179,7 +191,7 @@ try {
   const draftEntries=await page.evaluate(()=>Object.entries(localStorage).filter(([key])=>key.startsWith('action-draft:')));
   const followup=draftEntries.find(([,value])=>value.includes('创建后未提交的后续编辑'));assert.ok(followup);assert.ok(!followup[0].endsWith(':new'));
   const created=(await repository.query({search:'创建后继续编辑'})).actions[0];
-  await page.getByRole('heading',{name:'创建后继续编辑',exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});assert.equal(await page.locator('#action-description').inputValue(),'创建后未提交的后续编辑');
+  await page.locator('.action-list-row').getByText('创建后继续编辑',{exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});assert.equal(await page.locator('#action-description').inputValue(),'创建后未提交的后续编辑');
   await page.keyboard.press('Escape');await choose('放弃更改并离开');await retained();
   await page.locator('#action-new').click();await page.keyboard.press('Escape');
   await page.locator('#new').click();await page.locator('#capture-title').fill('x');await page.locator('#capture-title').fill('');

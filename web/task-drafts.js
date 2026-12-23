@@ -37,9 +37,10 @@ export async function recoverCaptureDraft(draft, readNote) {
   const {'capture-path': path, attempt, ...fields} = draft;
   if (typeof path !== 'string' || !safePath(path)) return draft;
   try {
-    const {text} = await readNote(path);
+    const {text} = await readNote(path, attempt || draft);
     if (attempt && !sameCaptureDraft(draft, attempt)) {
       if (attempt['capture-path'] !== path || !matchesCapture(attempt, text)) return draft;
+      delete fields['capture-files'];
       return {...fields, 'capture-path': newCapturePath()};
     }
     if (matchesCapture(draft, text)) return null;
@@ -66,6 +67,7 @@ export async function recoverTopicCreationDraft(draft, isCommitted) {
 export function captureControls(draft = {}) {
   return [
     {id:'capture-path', hidden:true, value:draft['capture-path'] || newCapturePath()},
+    {id:'capture-files', hidden:true, value:draft['capture-files'] || ''},
     {id:'capture-title', label:'标题', optional:true, help:'标题或正文至少填一项。', describedBy:'note-task-status', value:draft['capture-title']},
     {id:'capture-body', label:'正文', optional:true, multiline:true, describedBy:'note-task-status', value:draft['capture-body']}
   ];
@@ -73,6 +75,8 @@ export function captureControls(draft = {}) {
 
 export function captureValues(form, attempt) {
   const draft = Object.fromEntries(['capture-title', 'capture-body', 'capture-path'].map(id => [id, form.elements[id].value]));
+  const files = form.elements['capture-files']?.value;
+  if (files) draft['capture-files'] = files;
   if (attempt && !sameCaptureDraft(draft, attempt)) draft.attempt = attempt;
   return draft;
 }
@@ -82,10 +86,33 @@ export function sameCaptureDraft(draft, saved) {
     && draft['capture-title'] === saved['capture-title'] && draft['capture-body'] === saved['capture-body'];
 }
 
+// Keep deleted links out of publication. Retain their private copies until
+// the draft ends so Undo, failed writes and interrupted replies remain safe.
+function captureFiles(draft) {
+  return draft['capture-files']?.split(',').filter(file =>
+    draft['capture-body'].includes('](../Attachments/' + file + ')'));
+}
+
+export function captureReader(workspaceId, request) {
+  return async (path, draft) => {
+    const result = await request('read', {workspaceId, path}, storageReceiptTimeout);
+    const files = captureFiles(draft);
+    if (files?.length && matchesCapture(draft, result.text)) {
+      await request('captureVerify', {workspaceId, path, files}, storageReceiptTimeout);
+    }
+    return result;
+  };
+}
+
+export function discardCaptureFiles(draft, workspaceId, request) {
+  if (!draft?.['capture-files']) return;
+  return request('captureDiscard', {workspaceId, path:draft['capture-path']}, storageReceiptTimeout);
+}
+
 // Retain the target through timeouts and retries. An existing file is a receipt
 // only when its exact Markdown matches this submission in the same workspace.
 export async function createCapture(draft, workspaceId, request, prepare) {
-  const read = path => request('read', {workspaceId, path}, storageReceiptTimeout);
+  const read = captureReader(workspaceId, request);
   if (draft.attempt) {
     const recovered = await recoverCaptureDraft(draft, read);
     if (!recovered) return captureMarkdown(draft['capture-title'], draft['capture-body']);
@@ -98,9 +125,49 @@ export async function createCapture(draft, workspaceId, request, prepare) {
   prepare?.(draft);
   const markdown = captureMarkdown(draft['capture-title'], draft['capture-body']);
   try {
-    await request('create', {workspaceId, path, text: markdown.text}, storageReceiptTimeout);
+    const files = captureFiles(draft);
+    await request(files ? 'captureCreate' : 'create', {workspaceId, path, text: markdown.text, files}, storageReceiptTimeout);
   } catch (error) {
     if (!await isSavedCapture(draft, read)) throw error;
   }
   return markdown;
+}
+
+// Keep the original key and payload readable by existing installations. A
+// separate namespace avoids collisions with Initiative working-note drafts.
+export function captureDraftKey(workspaceId, temporary = false) {
+  return (temporary ? 'temporary-capture-draft:' : 'capture-draft:') + workspaceId;
+}
+
+export function startTemporaryCapture(workspaceId, original) {
+  const key = captureDraftKey(workspaceId, true);
+  if (!sameCaptureDraft(JSON.parse(localStorage.getItem(captureDraftKey(workspaceId))), original)
+    || JSON.parse(localStorage.getItem(key))) throw Error('草稿已变更，请重新打开。');
+  // Reserve even an empty interruption. Hiding before the first character
+  // must not direct the next input to the original.
+  const draft = {'capture-title':'', 'capture-body':'', 'capture-path':newCapturePath()};
+  localStorage.setItem(key, JSON.stringify(draft));
+  return {key, temporary:true, draft};
+}
+
+export async function resumeCapture(workspaceId, readNote, owns) {
+  for (const temporary of [true, false]) {
+    const key = captureDraftKey(workspaceId, temporary);
+    const raw = localStorage.getItem(key);
+    const stored = JSON.parse(raw);
+    if (!stored && temporary) continue;
+    const draft = stored && await recoverCaptureDraft(stored, readNote);
+    if (!owns()) return;
+    if (localStorage.getItem(key) !== raw || (!temporary && JSON.parse(localStorage.getItem(captureDraftKey(workspaceId, true))))) {
+      throw Error('草稿已变更，请重新打开。');
+    }
+    if (stored && !draft) {
+      // Retire only a verified receipt. A stale B must not mask unfinished A.
+      try { localStorage.removeItem(key); }
+      catch { localStorage.setItem(key, 'null'); }
+      if (temporary) continue;
+    }
+    if (draft && draft !== stored) localStorage.setItem(key, JSON.stringify(draft));
+    return {key, temporary, draft};
+  }
 }
