@@ -1,6 +1,6 @@
 import {statusLabel} from './presentation.js';
 import {focusView, focusPosition, focusReturnIndex} from './assets/react-host.js';
-import {isOverdue} from './actions.js';
+import {dailyPlan, isOverdue, leaveUnplanned, localDay, planToday} from './actions.js';
 const $ = selector => document.querySelector(selector);
 export class FocusScreen {
   constructor(actions, initiatives, navigate, notice) {
@@ -23,12 +23,13 @@ export class FocusScreen {
     this.request = (this.request || 0) + 1;
     this.view?.release(); this.view = null;
     clearTimeout(this.backgroundTimer);
+    clearTimeout(this.dayTimer);
   }
   mount(list) {
     this.view ||= focusView(list, {
       status: statusLabel, overdue: isOverdue,
       openAction: (action, opener) => this.run(() => this.openAction(action, opener)),
-      navigate: page => this.run(() => this.navigate(page), true),
+      navigate: page => this.run(() => page === 'actions' ? this.showActions() : this.navigate(page), true),
       createInitiative: () => this.run(async () => { if (await this.navigate('initiatives')) await this.initiatives.edit(null); }, true),
       openInitiative: (record, opener) => this.run(() => this.openInitiative(record, opener), true),
       recover: () => this.run(async () => {
@@ -41,8 +42,8 @@ export class FocusScreen {
         if (warnings.length) this.notice(warnings.join('\n'));
         await this.show();
       }),
-      remove: (action, control) => this.run(() => this.managePriority(control, repository =>
-        repository.save({...action, focusPosition: null}, action))),
+      plan: (action, control) => this.run(() => this.managePriority(control, repository => planToday(repository, action))),
+      remove: (action, control) => this.run(() => this.managePriority(control, repository => leaveUnplanned(repository, action))),
       move: (action, direction, control) => this.run(() => this.managePriority(control, repository => {
         const index = this.priorityOrder.findIndex(record => record.entityId === action.entityId);
         if (index < 0) return;
@@ -51,33 +52,34 @@ export class FocusScreen {
       })),
       more: () => this.run(async () => { this.limit = Math.min(99, this.limit + 50); await this.show(); }),
       page: offset => this.pageFocus(offset),
-      waiting: () => this.run(async () => { this.actions.status='waiting'; this.actions.offset=0; this.actions.search=''; this.actions.initiativeFilter=''; $('#search').value=''; if (await this.navigate('actions')) $('#action-filter').value='waiting'; }, true),
+      waiting: () => this.run(() => this.showActions('waiting'), true),
       resume: (entry, opener) => this.run(() => this.resumeReading(entry, this.captureRow(opener))),
       removeReading: (path, control) => this.run(() => this.manageRow(control, () => this.removeReading(path)))
     });
     return this.view;
   }
+  async showActions(status = '') {
+    Object.assign(this.actions, {status, offset: 0, search: '', initiativeFilter: ''});
+    $('#search').value = '';
+    if (await this.navigate('actions')) $('#action-filter').value = status;
+  }
   async show() {
-    $('.app').classList.remove('workspace'); $('#workspace-context').hidden = true; $('.app').classList.add('home'); $('#library-tools').hidden = true; $('#index-state').textContent = '正在载入重点…';
+    $('.app').classList.remove('workspace'); $('#workspace-context').hidden = true; $('.app').classList.add('home'); $('#library-tools').hidden = true; $('#index-state').textContent = '正在载入今天…';
     const request = this.request = (this.request || 0) + 1;
     const repository = this.actions.repository;
-    $('#view-title').textContent = '当前重点'; $('#search').hidden = true;
+    $('#view-title').textContent = '今天'; $('#search').hidden = true;
     $('#action-tools').hidden = true; $('#initiative-tools').hidden = true;
     $('#editor').hidden = true; $('#action-editor').hidden = true; $('#initiative-editor').hidden = true; $('#empty').hidden = true;
     const owns = () => this.active && repository === this.actions.repository && request === this.request;
     let offset = this.focusOffset || 0;
     const limit = this.limit;
-    let priorities, waiting, initiatives;
+    let plan, waiting, initiatives;
     try {
-      [priorities, waiting, initiatives] = await Promise.all([
-        this.queryPriorities(repository, offset, limit),
+      [plan, waiting, initiatives] = await Promise.all([
+        dailyPlan(repository),
         repository.query({status: 'waiting', limit: this.waitingLimit}),
         this.initiatives.repository.query({status: 'active', limit: this.initiativeLimit})
       ]);
-      if (owns() && offset && !priorities.focused.actions.length) {
-        offset = priorities.order.length ? Math.max(0, offset - limit) : 0;
-        priorities = await this.queryPriorities(repository, offset, limit);
-      }
     } catch (error) {
       if (!owns()) return;
       throw error;
@@ -88,26 +90,22 @@ export class FocusScreen {
     const opener = active.closest('.card')?.querySelector('[data-focus-row]');
     const origin = opener && list.contains(opener) ? this.captureRow(opener) : null;
     const listScroll = list.scrollTop, collectionScroll = $('.collection').scrollTop;
+    if (this.model?.day !== plan.day) offset = 0;
+    while (offset && offset >= plan.today.length) offset = Math.max(0, offset - limit);
     this.focusOffset = offset;
-    this.priorityOrder = priorities.order;
-    this.model = {focused: priorities.focused, waiting, initiatives, recent: this.recentReading?.() || [], limit, offset};
+    this.priorityOrder = plan.today;
+    const focused = {actions: plan.today.slice(offset, offset + limit), hasMore: offset + limit < plan.today.length};
+    this.model = {day: plan.day, focused, toPlan: plan.toPlan, prior: plan.prior, waiting, initiatives,
+      recent: this.recentReading?.() || [], limit, offset};
+    clearTimeout(this.dayTimer);
+    const midnight = new Date();
+    midnight.setHours(24, 0, 0, 0);
+    this.dayTimer = setTimeout(() => this.run(() => this.show()), plan.day === localDay() ? midnight.getTime() - Date.now() : 0);
     this.mount(list);
     this.render();
     if (origin && document.activeElement === document.body) this.focusRow(origin, true);
     list.scrollTop = listScroll; $('.collection').scrollTop = collectionScroll;
     return true;
-  }
-  async queryPriorities(repository, offset, limit) {
-    const [focused, previous] = await Promise.all([
-      repository.query({focus: true, offset, limit: Math.min(100, limit + 2)}),
-      offset ? repository.query({focus: true, offset: Math.max(0, offset - 2), limit: Math.min(offset, 2)}) : null
-    ]);
-    // The index caps queries at 100. A full page needs two lookahead records
-    // to insert after its last row's next neighbor without skipping a priority.
-    const following = limit === 99 && focused.hasMore
-      ? await repository.query({focus: true, offset: offset + 100, limit: 1})
-      : null;
-    return {focused, order: [...(previous?.actions || []), ...focused.actions, ...(following?.actions || [])]};
   }
   render() {
     this.view?.render({...this.model, priorityBusy: this.priorityMutation === this.actions.repository});

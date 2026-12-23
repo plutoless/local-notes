@@ -48,7 +48,7 @@ try {
   await page.addInitScript(() => { window.NotesNative = {request: async message => { const request = JSON.parse(message); window.nativeReply(request.id, await window.bridge(request)); }}; });
   await routePackagedPage(page, process.env.LIBRARY_ASSETS_DIR);
   await page.goto('https://notes.test/');
-  await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
   await page.locator('[data-view=notes]').click();
   await page.locator('#items .card').first().waitFor();
 
@@ -103,7 +103,7 @@ try {
   await page.keyboard.press('Escape');
   assert.equal(await active(),'capture-title');
   assert.deepEqual(await page.locator('#capture-title').evaluate(n=>[n.selectionStart,n.selectionEnd]),[2,6]);
-  await page.reload(); await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  await page.reload(); await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
   await keyboardOpen('#new','Space'); await page.locator('#capture-title').waitFor();
   assert.match(await page.locator('#capture-title').inputValue(),/长中文/);
   await capture('capture-recovered','#capture-title');

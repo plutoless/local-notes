@@ -10,7 +10,7 @@ export function mountDocument(container:HTMLElement) {
       <aside id="shell" className="shell"></aside>
       <section className="collection">
         <header>
-          <h1 id="view-title">当前重点</h1>
+          <h1 id="view-title">今天</h1>
           <label className="ui-field"><span>搜索</span><Input
             id="search"
             placeholder="搜索标题与正文…"
@@ -35,6 +35,7 @@ export function mountDocument(container:HTMLElement) {
         <p id="index-state" role="status">正在打开目录…</p>
         <div id="items"></div>
       </section>
+      <section id="today-sidebar" aria-labelledby="today-heading"/>
       <main>
         <section id="workspace-context" aria-label="事项上下文" hidden={true}></section>
         <div id="workspace-detail">

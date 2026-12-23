@@ -1,3 +1,4 @@
+import {openToday} from './note-preview.js';
 import {readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
@@ -23,7 +24,7 @@ try {
     if(!manifest[name])return route.abort();
     await route.fulfill({body:await readFile(join(assets,name)),contentType:manifest[name]});
   });
-  await page.goto('https://notes.test/');await page.locator('.home-tools').waitFor();
+  await page.goto('https://notes.test/');await openToday(page);
   await page.locator('#global-search-open').click();
   await page.locator('#global-search-input').fill('Needle');
   await page.locator('.search-result').getByRole('button',{name:'打开原文',exact:true}).click();

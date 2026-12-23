@@ -6,7 +6,7 @@ import {readFile, writeFile, readdir, stat, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {ActionRepository} from '../web/actions.js';
+import {ActionRepository, localDay} from '../web/actions.js';
 import {InitiativeRepository} from '../web/initiatives.js';
 import {storageFixture} from './action-adapter.js';
 const fixture = await storageFixture();
@@ -27,7 +27,7 @@ try {
   const first = (await initiatives.save({title: '整理工作资料', goal: '让常用资料有清晰的入口', progress: '资料目录已整理，正在确定本周行动。', status: 'active', sources: [{path: 'reference.md', quote: '保留原文，只整理入口。', fingerprint: (await import('../web/initiatives.js')).fingerprint(original), role: 'reference'}]})).record;
   const second = (await initiatives.save({title: '准备下次评审', goal: '确认需要讨论的问题', progress: '等待评审时间确认。', status: 'active', sources: []})).record;
   const actions = new ActionRepository(fixture.adapter); await actions.open();
-  for (const [i, description] of ['确定本周最重要的两件事', '把阅读摘录整理成一页笔记', '补充资料目录的使用说明'].entries()) await actions.save({description, initiativeId: first.entityId, focusPosition: i + 1, status: i === 1 ? 'in-progress' : 'todo'});
+  for (const [i, description] of ['确定本周最重要的两件事', '把阅读摘录整理成一页笔记', '补充资料目录的使用说明'].entries()) await actions.save({description, initiativeId: first.entityId, plannedDate: localDay(), focusPosition: i + 1, status: i === 1 ? 'in-progress' : 'todo'});
   await actions.save({description: '确认评审时间', waitingOn: '等待对方回复可用时间', status: 'waiting', initiativeId: second.entityId});
   for(let n=0;n<51;n++) await initiatives.save({title:'分页事项 '+n,goal:'保留上下文',progress:'待核对',status:'later'});
   for(let n=0;n<32;n++) await actions.save({description:'分页行动 '+n,status:'todo'});
@@ -158,8 +158,8 @@ try {
   await page.waitForFunction(()=>document.querySelector('#action-next').disabled && document.activeElement.id==='action-previous');
   assert.equal(await page.evaluate(()=>getComputedStyle(document.activeElement).outlineStyle),'solid');
 
-  const duplicateA=(await actions.save({description:'重复但独立的行动',status:'todo',focusPosition:-2})).record;
-  const duplicateB=(await actions.save({description:'重复但独立的行动',status:'todo',focusPosition:-1})).record;
+  const duplicateA=(await actions.save({description:'重复但独立的行动',status:'todo',plannedDate: localDay(), focusPosition:-2})).record;
+  const duplicateB=(await actions.save({description:'重复但独立的行动',status:'todo',plannedDate: localDay(), focusPosition:-1})).record;
   await page.locator('[data-view=focus]').click();
   const menuA=page.locator(`summary[data-focus-key="action:${duplicateA.entityId}"]`);
   const menuB=page.locator(`summary[data-focus-key="action:${duplicateB.entityId}"]`);

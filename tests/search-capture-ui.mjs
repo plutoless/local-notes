@@ -48,7 +48,7 @@ try {
     await route.fulfill({body: await readFile(join(assets, path)), contentType: manifest[path]});
   });
   await page.goto('https://notes.test/');
-  await page.locator('.home-tools').waitFor();
+  await page.getByRole('heading', {name: '最近笔记', exact: true}).waitFor();
 
   const search = page.locator('#global-search');
   const input = search.getByRole('searchbox');
@@ -180,7 +180,7 @@ try {
   console.log('PASS create failure keeps editable input, retry saves the edited Markdown once with a private draft warning');
   const reopen = async () => {
     await page.reload();
-    await page.locator('.home-tools').waitFor();
+    await page.getByRole('heading', {name: '最近笔记', exact: true}).waitFor();
     await newNote.click();
     await captureTitle.waitFor();
   };

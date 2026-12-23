@@ -1,11 +1,12 @@
 import {routePackagedPage} from './packaged-page.js';
+import {openToday} from './note-preview.js';
 import {enterNoteEditing} from './form-journeys.js';
 import {closeSavedAction, closeNoteInfo, captureNote, moveNote} from './form-journeys.js';
 import {readFile, writeFile, readdir, stat, mkdir, rename, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {ActionRepository} from '../web/actions.js';
+import {ActionRepository, localDay} from '../web/actions.js';
 import {InitiativeRepository} from '../web/initiatives.js';
 import {storageFixture} from './action-adapter.js';
 const fixture = await storageFixture();
@@ -26,7 +27,7 @@ try {
   const first = (await initiatives.save({title: '整理工作资料', goal: '让常用资料有清晰的入口', progress: '资料目录已整理，正在确定本周行动。', status: 'active', sources: [{path: 'reference.md', quote: '保留原文，只整理入口。', fingerprint: (await import('../web/initiatives.js')).fingerprint(original), role: 'reference'}]})).record;
   const second = (await initiatives.save({title: '准备下次评审', goal: '确认需要讨论的问题', progress: '等待评审时间确认。', status: 'active', sources: []})).record;
   const actions = new ActionRepository(fixture.adapter); await actions.open();
-  for (const [i, description] of ['确定本周最重要的两件事', '把阅读摘录整理成一页笔记', '补充资料目录的使用说明'].entries()) await actions.save({description, sources: i === 0 ? [{path:'reference.md',quote:'保留原文，只整理入口。',fingerprint:(await import('../web/initiatives.js')).fingerprint(original)}] : [], initiativeId: first.entityId, focusPosition: i + 1, status: i === 1 ? 'in-progress' : 'todo'});
+  for (const [i, description] of ['确定本周最重要的两件事', '把阅读摘录整理成一页笔记', '补充资料目录的使用说明'].entries()) await actions.save({description, sources: i === 0 ? [{path:'reference.md',quote:'保留原文，只整理入口。',fingerprint:(await import('../web/initiatives.js')).fingerprint(original)}] : [], initiativeId: first.entityId, plannedDate: localDay(), focusPosition: i + 1, status: i === 1 ? 'in-progress' : 'todo'});
   await actions.save({description: '确认评审时间', waitingOn: '等待对方回复可用时间', status: 'waiting', initiativeId: second.entityId});
   await page.exposeFunction('bridge', async request => {
     try {
@@ -59,11 +60,11 @@ try {
   await routePackagedPage(page);
   await mkdir('docs/validation/workspace-design', {recursive: true});
   await page.goto('https://notes.test/');
-  await page.getByRole('heading', {name: '当前重点', exact: true, level: 2}).waitFor();
-  assert.equal(await page.getByRole('heading', {name: '当前重点', exact: true}).count(), 1);
+  await openToday(page);
+  assert.equal(await page.getByRole('heading', {name: '今天', exact: true}).count(), 1);
   assert.equal(await page.getByRole('button', {name: '打开行动：确定本周最重要的两件事', exact: true}).count(), 1);
   assert.equal(await page.getByRole('button', {name: '打开行动：确定本周最重要的两件事', exact: true}).count(), 1);
-  assert.equal(await page.getByRole('button', {name: '移出重点', exact: true}).isVisible(), false);
+  assert.equal(await page.getByRole('button', {name: '移出今天', exact: true}).isVisible(), false);
   await page.screenshot({path: 'docs/validation/issue33/workspace-home.png'});
   await page.screenshot({path: 'docs/validation/issue37/home-desktop.png'});
   // An assignment query may finish after the user has changed the open drawer.

@@ -82,6 +82,7 @@ export function escapeInComposition(target) {
 // Icons are fixed presentation assets, never generated from user content.
 export function icon(name) {
   const paths = {
+    recent: '<path d="M3 10 12 3l9 7v10H3zM9 20v-7h6v7"/>',
     focus: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8 12 3 3 5-6"/>',
     notes: '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 16h7"/>',
     actions: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',

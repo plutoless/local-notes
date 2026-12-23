@@ -107,7 +107,7 @@ try {
 
       assert.equal(await page.locator('#shell #global-search-open').count(), 1);
       assert.deepEqual(await page.locator('#shell nav button').allInnerTexts(),
-        ['当前重点','笔记库','收藏','行动','事项','整理','同步检查']);
+        ['首页','今天','笔记库','收藏','行动','事项','整理','同步检查']);
       assert.equal(await library.getAttribute('aria-current'), 'page');
       assert.equal(await page.getByRole('heading', {name:'Leave some room for ideas', exact:true}).isVisible(), true);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

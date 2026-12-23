@@ -244,7 +244,7 @@ export class InitiativeScreen {
   }
   setFocusReturn(origin) {
     this.focusReturn = origin;
-    $('#workspace-back').textContent = origin ? '‹ 当前重点' : '‹ 事项列表';
+    $('#workspace-back').textContent = origin ? '‹ 今天' : '‹ 事项列表';
   }
   restoreList() {
     const row = [...$('#items').querySelectorAll('[data-initiative-id]')].find(node => node.dataset.initiativeId === this.previous?.entityId);

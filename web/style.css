@@ -1154,3 +1154,73 @@ body:has(#action-drawer[open]) .search-return-shell { display: none; }
 .capture-previews:empty { display: none; }
 .capture-previews img { max-height: min(18vh, 84px); max-width: 160px; object-fit: contain; border-radius: 4px; }
 .capture-previews span { white-space: nowrap; color: var(--muted); line-height: 24px; }
+
+/* The Mac home view shares the Recent Notes collection and its writing layout. */
+#today-sidebar, .desktop-home #library-recent { display: none; }
+.app.library-view.desktop-home:not(.editing) {
+  display: grid;
+  grid-template-columns: clamp(176px, 18vw, 228px) minmax(0, 1fr) clamp(242px, 27vw, 360px);
+}
+.desktop-home:not(.editing) > #today-sidebar {
+  display: block;
+  overflow: auto;
+  padding: 24px clamp(16px, 2vw, 28px);
+  background: var(--surface);
+  color: var(--workspace-ink);
+  border-left: 1px solid var(--workspace-divider);
+  overflow-wrap: anywhere;
+}
+.desktop-home:not(.editing) > .collection { --library-gutter: clamp(16px, 2.5vw, 36px); }
+.desktop-home .today-heading, #today-sidebar li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.desktop-home .today-heading { align-items: center; }
+.desktop-home .today-heading h2, #today-sidebar ol { margin: 0; }
+#today-sidebar ol { list-style: none; padding: 0; }
+#today-sidebar li { border-top: 1px solid var(--workspace-divider); padding-block: 14px; }
+#today-sidebar .action-status { flex: none; }
+#today-sidebar p { color: var(--workspace-muted); }
+.desktop-home:not(.editing) #library-tools .ui-pagination:not(:has(button:enabled)) { display: none; }
+.desktop-home:not(.editing) > .collection > header { align-items: center; }
+.desktop-home:not(.editing) > .collection > header > .ui-field > span { display: none; }
+@media (max-width: 900px) {
+  .app.library-view.desktop-home:not(.editing) {
+    grid-template-columns: minmax(0, 1fr) minmax(232px, 34%);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .desktop-home:not(.editing) > .shell {
+    grid-column: 1 / -1;
+    max-height: 26dvh;
+    padding: 8px 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--workspace-divider);
+  }
+  .desktop-home .shell .brand { display: none; }
+  .desktop-home .shell :is(.shell-commands, nav) { display: flex; flex-wrap: wrap; margin: 0; gap: 2px; }
+  .desktop-home .shell-nav-group { display: contents; }
+  .desktop-home .shell-directory { display: flex; align-items: baseline; gap: 12px; padding-top: 0; }
+  .desktop-home .workspace-identity { display: flex; align-items: baseline; gap: 8px; padding: 0 8px; border: 0; }
+  .desktop-home .directory-details { flex: 1; }
+}
+@media (max-width: 620px) {
+  .app.library-view.desktop-home:not(.editing) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) minmax(120px, 27dvh);
+  }
+  .desktop-home:not(.editing) > #today-sidebar {
+    padding: 6px 16px 12px;
+    border: 0;
+    border-top: 1px solid var(--workspace-divider);
+  }
+  .desktop-home .shell nav .icon, .desktop-home #library-location { display: none; }
+  .desktop-home #shell nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .desktop-home .shell nav .ui-action { justify-content: center; padding-inline: 4px; }
+  .desktop-home:not(.editing) > .collection > header { padding: 12px 0 4px; }
+  .desktop-home:not(.editing) #view-title { flex: none; font-size: 20px; }
+  .desktop-home:not(.editing) > .collection > header > .ui-field { flex: 1 1 128px; }
+  .desktop-home:not(.editing) #library-tools { padding: 0; }
+  .desktop-home:not(.editing) #items { padding-top: 0; }
+}

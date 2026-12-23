@@ -62,7 +62,7 @@ try {
   for (const mode of ['cold', 'warm', 'warm', 'warm']) {
     const before = fixture.calls.length, bodyBefore = bridgeCalls.filter(c => ['read', 'list'].includes(c)).length;
     const start = performance.now(); await page.goto('https://notes.test/');
-    await page.getByRole('heading', {name: '当前重点', level: 2, exact: true}).waitFor();
+    await page.getByRole('heading', {name: '今天', level: 2, exact: true}).waitFor();
     const interactiveMs = performance.now() - start;
     await page.getByRole('heading', {name: 'Synthetic action 0', exact: true}).waitFor();
     const populatedMs = performance.now() - start;

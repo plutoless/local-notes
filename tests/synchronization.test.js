@@ -115,7 +115,7 @@ for (const Repository of [ActionRepository, InitiativeRepository, TopicRepositor
   } finally { await fixture.close(); }
 });
 
-test('reviewed heads cannot silently resolve a newly arrived branch; focused conflicts remain visible', async () => {
+test('reviewed heads cannot silently resolve a newly arrived branch; conflicts stay reviewable outside the plan', async () => {
   const fixture = await storageFixture();
   try {
     const repo = new ActionRepository(fixture.adapter); await repo.open();
@@ -126,7 +126,8 @@ test('reviewed heads cannot silently resolve a newly arrived branch; focused con
       await fixture.adapter('actionWrite', {workspaceId: repo.workspaceId, path: `revisions/${base.entityId}/${record.revision}.json`, text: JSON.stringify(record)}); return record;
     };
     await add('Remote'); await repo.recover();
-    assert.equal((await repo.query({focus: true})).actions[0].syncState, 'conflict');
+    assert.equal((await repo.query()).actions[0].syncState, 'conflict');
+    assert.deepEqual((await repo.query({focus: true})).actions, []);
     const reviewed = repo.conflicts.get(base.entityId).tips.map(r => r.revision);
     await add('Unseen'); await assert.rejects(repo.resolve(base.entityId, first, reviewed), /Conflict changed/);
   } finally { await fixture.close(); }

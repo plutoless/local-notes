@@ -79,7 +79,7 @@ try {
     await enterNoteEditing(page);
   };
   await page.goto('https://notes.test/');
-  await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  await page.getByRole('heading',{name:'最近笔记',exact:true,level:1}).waitFor();
   await page.locator('[data-view=notes]').click();
   await openReference();
   await page.locator('#editor').waitFor({state:'visible'});
@@ -115,7 +115,7 @@ try {
   await page.locator('[data-view=focus]').click();
   await page.locator('[data-view=notes]').evaluate(n=>n.click());
   assert.equal(await page.locator('#editor').isVisible(),true);
-  releaseNote();await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  releaseNote();await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
   assert.match(await readFile(sourcePath,'utf8'),/延迟提交的笔记/);await retained();
   await page.locator('[data-view=notes]').click();await openReference();
   failNote=true;await page.locator('#body').evaluate(n=>{n.value='失败笔记';n.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-view=focus]').click();});
@@ -131,7 +131,7 @@ try {
   // Capture invalid/failing input can always be discarded, and never returns on reload.
   await page.locator('#new').click();await page.locator('#capture-title').fill('放弃的随手记');
   await page.keyboard.press('Escape');await choose('放弃更改并离开');
-  await page.reload();await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  await page.reload();await page.getByRole('heading',{name:'最近笔记',exact:true,level:1}).waitFor();
   await page.locator('#new').click();assert.equal(await page.locator('#capture-title').inputValue(),'');
   await page.locator('#capture-title').fill('保存后离开的随手记');await page.keyboard.press('Escape');await choose('保存并离开');
   assert.equal(await page.locator('#note-task-drawer').evaluate(n=>n.open),false);
@@ -155,18 +155,18 @@ try {
   await page.locator('#action-description').fill('要放弃的行动');await page.keyboard.press('Escape');await choose('放弃更改并离开');
   await page.locator('#action-new').click();assert.equal(await page.locator('#action-description').inputValue(),'');
   await page.locator('#action-description').fill('保存并离开的行动');await page.keyboard.press('Escape');await choose('保存并离开');
-  await page.locator('.action-list-row').getByText('保存并离开的行动',{exact:true}).click();
+  await page.locator('#items [data-entity-id]').getByText('保存并离开的行动',{exact:true}).click();
   await page.locator('#action-drawer').waitFor({state:'visible'});
   const description=await page.locator('#action-description').inputValue();
   await page.locator('#action-description').fill('');await page.keyboard.press('Escape');await choose('保存并离开');await decision.waitFor();await choose('放弃更改并离开');
-  await page.locator('.action-list-row').getByText(description,{exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});assert.equal(await page.locator('#action-description').inputValue(),description);await page.keyboard.press('Escape');
-  await page.locator('.action-list-row').getByText(description,{exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});
+  await page.locator('#items [data-entity-id]').getByText(description,{exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});assert.equal(await page.locator('#action-description').inputValue(),description);await page.keyboard.press('Escape');
+  await page.locator('#items [data-entity-id]').getByText(description,{exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});
   await page.locator('#action-description').fill('延迟提交的行动');const actionWrite = holdWrite();
   await page.locator('#action-save').click();await page.waitForFunction(()=>document.querySelector('#action-form').inert);
   await page.locator('[data-view=focus]').evaluate(n=>n.click());
   await page.locator('[data-view=notes]').evaluate(n=>n.click());
   assert.equal(await page.locator('#action-drawer').evaluate(n=>n.open),true);
-  await actionWrite.started; actionWrite.release();await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  await actionWrite.started; actionWrite.release();await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
   await repository.recover();assert.equal((await repository.query({search:'延迟提交的行动'})).actions.length,1);
   assert.equal(await page.evaluate(()=>window.hasUnsavedChanges()),false);
   await retained();
@@ -186,16 +186,16 @@ try {
   await page.locator('[data-view=focus]').click();await page.getByRole('button',{name:'全部行动',exact:true}).click();
   await page.locator('#action-new').click();await page.locator('#action-description').fill('创建后继续编辑');await page.locator('#action-save').click();
   await page.locator('#action-save-state').filter({hasText:/^已保存到本地$/}).waitFor();await page.locator('#action-description').fill('创建后未提交的后续编辑');
-  await page.reload();await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();await page.getByRole('button',{name:'全部行动',exact:true}).click();
+  await page.reload();await page.getByRole('heading',{name:'最近笔记',exact:true,level:1}).waitFor();await page.getByRole('button',{name:'全部行动',exact:true}).click();
   // Recovery is explicit; record A may be offered first, and stays uncommitted.
   const draftEntries=await page.evaluate(()=>Object.entries(localStorage).filter(([key])=>key.startsWith('action-draft:')));
   const followup=draftEntries.find(([,value])=>value.includes('创建后未提交的后续编辑'));assert.ok(followup);assert.ok(!followup[0].endsWith(':new'));
   const created=(await repository.query({search:'创建后继续编辑'})).actions[0];
-  await page.locator('.action-list-row').getByText('创建后继续编辑',{exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});assert.equal(await page.locator('#action-description').inputValue(),'创建后未提交的后续编辑');
+  await page.locator('#items [data-entity-id]').getByText('创建后继续编辑',{exact:true}).click();await page.locator('#action-drawer').waitFor({state:'visible'});assert.equal(await page.locator('#action-description').inputValue(),'创建后未提交的后续编辑');
   await page.keyboard.press('Escape');await choose('放弃更改并离开');await retained();
   await page.locator('#action-new').click();await page.keyboard.press('Escape');
   await page.locator('#new').click();await page.locator('#capture-title').fill('x');await page.locator('#capture-title').fill('');
-  assert.equal(await page.evaluate(()=>window.hasUnsavedChanges()),false);await page.reload();await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();await page.locator('#new').click();
+  assert.equal(await page.evaluate(()=>window.hasUnsavedChanges()),false);await page.reload();await page.getByRole('heading',{name:'最近笔记',exact:true,level:1}).waitFor();await page.locator('#new').click();
   assert.equal(await page.evaluate(()=>window.hasUnsavedChanges()),false);await page.keyboard.press('Escape');
   await writeFile(join(fixture.root,'slow.md'),'# 延迟读取\n\n旧读取');
   await page.locator('[data-view=notes]').click();await page.locator('#library-refresh').click();
