@@ -96,3 +96,42 @@ test('superseded home reads do not propagate stale errors, while current reads r
     const released=screen.show();screen.release();assert.equal(await released,undefined);
   }finally{globalThis.document=previous;}
 });
+
+test('a group page and a background refresh can finish in either order without losing focus or loading state', async () => {
+  const previous = globalThis.document;
+  const nodes = new Map();
+  const row = {dataset:{focusRow:'next'}, closest:()=>null, focus() { globalThis.document.activeElement = this; }};
+  const node = () => ({classList:{add(){}, remove(){}}, closest:()=>null, querySelectorAll:()=>[row]});
+  globalThis.document = {activeElement:node(), querySelector(selector) {
+    if (!nodes.has(selector)) nodes.set(selector, node());
+    return nodes.get(selector);
+  }};
+  try {
+    for (const pageFirst of [true, false]) {
+      globalThis.document.activeElement = node();
+      const pending = Promise.withResolvers();
+      let pause = false;
+      const repository = {query:async ({planGroup, offset}) => {
+        if (pause && planGroup === 'earlier' && Boolean(offset) !== pageFirst) await pending.promise;
+        const entityId = offset ? 'next' : pause ? 'refreshed' : 'first';
+        return {actions:[{entityId}], hasMore:!offset};
+      }};
+      const screen = new FocusScreen({repository}, {repository}, () => {}, assert.fail);
+      screen.active = true;
+      screen.mount = () => {};
+      try {
+        await screen.show();
+        pause = true;
+        const refresh = screen.show();
+        const page = screen.pageFocus('earlier', 99, 99);
+        await (pageFirst ? page : refresh);
+        pending.resolve();
+        await Promise.all([page, refresh]);
+        assert.equal(screen.model.pages.earlier.actions[0].entityId, 'next');
+        assert.equal(screen.model.pages.today.actions[0].entityId, 'refreshed');
+        assert.equal(globalThis.document.querySelector('#index-state').textContent, '');
+        assert.equal(globalThis.document.activeElement, row);
+      } finally { screen.release(); }
+    }
+  } finally { globalThis.document = previous; }
+});

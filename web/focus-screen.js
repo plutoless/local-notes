@@ -18,6 +18,7 @@ async function readPage(repository, day, group, {offset = 0, limit = 7} = {}) {
 export class FocusScreen {
   constructor(actions, initiatives, navigate, notice) {
     Object.assign(this, {actions, initiatives, navigate, notice});
+    this.pageReads = new Map();
     this.waitingLimit = 50; this.initiativeLimit = 50;
   }
   run = async (operation, followsNavigation = false) => {
@@ -32,6 +33,7 @@ export class FocusScreen {
     return await this.show() && this.active && repository === this.actions.repository && request === this.request;
   }
   release() {
+    this.pageReads.clear();
     this.ownerGeneration = (this.ownerGeneration || 0) + 1;
     this.request = (this.request || 0) + 1;
     this.view?.release(); this.view = null;
@@ -98,8 +100,16 @@ export class FocusScreen {
     const opener = active.closest('.card')?.querySelector('[data-focus-row]');
     const origin = opener && list.contains(opener) ? this.captureRow(opener) : null;
     const listScroll = list.scrollTop, collectionScroll = $('.collection').scrollTop;
+    // A keyboard page change may have landed during this background refresh.
+    // Keep its newer page while still publishing the other refreshed groups.
+    const loaded = Object.fromEntries(pages);
+    if (this.pageRepository === repository && this.model?.day === day) {
+      for (const group of planGroups) {
+        if (this.model.pages[group] !== previous[group]) loaded[group] = this.model.pages[group];
+      }
+    }
     this.pageRepository = repository;
-    this.model = {day, pages: Object.fromEntries(pages), waiting, initiatives, recent: this.recentReading?.() || []};
+    this.model = {day, pages: loaded, waiting, initiatives, recent: this.recentReading?.() || []};
     clearTimeout(this.dayTimer);
     const midnight = new Date();
     midnight.setHours(24, 0, 0, 0);
@@ -145,6 +155,7 @@ export class FocusScreen {
   async managePriority(control, change) {
     const repository = this.actions.repository;
     if (this.priorityMutation === repository) return;
+    this.pageReads.clear();
     this.priorityMutation = repository;
     try {
       const result = this.manageRow(control, change);
@@ -173,8 +184,10 @@ export class FocusScreen {
   async pageFocus(group, offset, limit) {
     const repository = this.actions.repository, model = this.model;
     if (this.pageRepository !== repository || model.day !== localDay()) return this.show();
-    const request = ++this.request;
-    const owns = () => this.active && repository === this.actions.repository && request === this.request;
+    const request = Symbol();
+    this.pageReads.set(group, request);
+    const owns = () => this.active && repository === this.actions.repository &&
+      this.pageReads.get(group) === request && this.model.day === model.day;
     const receiver = document.activeElement;
     const previous = model.pages[group];
     let page;
@@ -186,7 +199,7 @@ export class FocusScreen {
     }
     if (!owns()) return;
     if (model.day !== localDay()) return this.show();
-    this.model = {...model, pages: {...model.pages, [group]: page}};
+    this.model = {...this.model, pages: {...this.model.pages, [group]: page}};
     this.render();
     if (document.activeElement !== receiver && document.activeElement !== document.body) return;
     const expanded = limit > previous.limit && page.offset === previous.offset;
