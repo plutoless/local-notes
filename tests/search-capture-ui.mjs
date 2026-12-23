@@ -34,7 +34,7 @@ try {
         return {};
       }
       return await fixture.adapter(request.cmd, request);
-    } catch (error) { return {error: error.message}; }
+    } catch (error) { return {error: error.message, code:error.code}; }
   });
   await page.addInitScript(() => {
     window.NotesNative = {request: async message => {

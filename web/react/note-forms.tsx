@@ -1,3 +1,4 @@
+import {markdownAttachments} from '../core.js';
 import {useEffect, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
@@ -25,7 +26,9 @@ export interface NoteField {
   help?:string; error?:string; optional?:boolean; required?:boolean; invalid?:boolean; disabled?:boolean; describedBy?:string;
 }
 export function NoteFields({fields,change}:{fields:NoteField[];change?:(id:string,value:string)=>void}) {
+  const path = fields.find(f => f.id === 'capture-path')?.value;
   return <>{fields.map(f=>{
+    const links = f.preview && path ? markdownAttachments(f.value || '', path) : [];
     const props={id:f.id,placeholder:f.placeholder,value:f.value || '',required:f.required,disabled:f.disabled,onChange:()=>{},'aria-invalid':f.invalid || undefined,'aria-describedby':[f.describedBy,f.help?f.id+'-help':null,f.error?f.id+'-error':null].filter(Boolean).join(' ') || undefined,
       onInput:(e:React.FormEvent<HTMLInputElement|HTMLTextAreaElement>)=>change?.(f.id,e.currentTarget.value)};
     const input=f.multiline?<Textarea {...props} rows={7}/>:<Input {...props} type={f.hidden?'hidden':'text'}/>;
@@ -33,8 +36,8 @@ export function NoteFields({fields,change}:{fields:NoteField[];change?:(id:strin
       <FieldLabel htmlFor={f.id}>{f.label}{f.optional && <span className="note-task-optional">可选</span>}</FieldLabel>
       {input}
       {f.retry && <Button className="quiet ui-compact" onClick={f.retry}>重试插入</Button>}
-      {f.preview && f.value?.includes('../Attachments/') && <div className="capture-previews">
-        {[...f.value.matchAll(/(!?)\[([^\]\n]+)\]\(\.\.\/Attachments\/([a-f0-9]{64}\.[a-z0-9]{2,5})\)/g)].map(([,image,label,file],i) =>
+      {links.length > 0 && <div className="capture-previews">
+        {links.map(({image,label,file},i) =>
           image ? <CaptureImage key={file+i} file={file} label={label} read={f.preview!}/> : <span key={file+i}>{label}</span>)}
       </div>}
       {f.help && <FieldDescription id={f.id+'-help'}>{f.help}</FieldDescription>}

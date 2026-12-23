@@ -48,11 +48,13 @@ function inlineMarkdown(text, notePath, attachments, depth = 0) {
     else if (match[3]) {
       const url = match[4];
       const file = attachmentFile(notePath, url);
-      const label = escapeHTML(match[3].replace(/\\([\\[\]*`])/g, '$1'));
+      const rawLabel = match[3].replace(/\\([\\[\]*`])/g, '$1');
+      const label = escapeHTML(rawLabel);
       if (file) {
         const image = match[0].startsWith('!') ? ' data-image' : '';
         const button = `<button type="button" class="note-attachment" data-attachment="${file}"${image} aria-label="打开附件：${label}">${label}</button>`;
-        attachments?.push(button);
+        attachments.buttons?.push(button);
+        attachments.targets?.push({file, label:rawLabel, image:Boolean(image)});
         html += button;
       } else html += (match[0].startsWith('!') ? '!' : '') + (/^(https?:\/\/|mailto:)/i.test(url)
         ? `<a href="${escapeHTML(url)}" rel="noreferrer noopener">${label}</a>` : escapeHTML(match[0].replace(/^!/, '')));
@@ -84,8 +86,16 @@ function tableCells(line) {
   return cells;
 }
 
-export function renderMarkdown(text, {readOnly = false, sourceLines = false, notePath = '', attachments = undefined} = {}) {
-  const inline = line => inlineMarkdown(line, notePath, attachments);
+// Preview and publication must follow the reader, including its literal spans.
+export function markdownAttachments(text, notePath) {
+  /** @type {{file:string, label:string, image:boolean}[]} */
+  const targets = [];
+  if (text.includes('Attachments/')) renderMarkdown(text, {notePath, targets});
+  return targets;
+}
+
+export function renderMarkdown(text, {readOnly = false, sourceLines = false, notePath = '', attachments, targets} = {}) {
+  const inline = line => inlineMarkdown(line, notePath, {buttons:attachments, targets});
   let list = '';
   const closeList = () => { const end = list ? `</${list}>` : ''; list = ''; return end; };
   const lines = text.split(/\r?\n/), html = [];

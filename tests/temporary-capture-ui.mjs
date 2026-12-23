@@ -59,6 +59,15 @@ async function restart() {
     window.webkit = {messageHandlers:{notes:{postMessage:async message => {
       const request = JSON.parse(message);
       const reply = await window.bridge(request);
+      if (window.loseReceipt && ['create','captureCreate'].includes(request.cmd) && !reply.error) {
+        window.loseReceipt = false;
+        window.failRead = true;
+        return window.nativeReply(request.id, {error:'Lost receipt'});
+      }
+      if (window.failRead && request.cmd === 'read') {
+        window.failRead = false;
+        return window.nativeReply(request.id, {error:'Read unavailable'});
+      }
       if ((['create', 'captureCreate'].includes(request.cmd) && window.holdCreate) ||
           (request.cmd === 'captureStage' && window.holdStage)) {
         window.delayed = [request.id, reply];
@@ -212,6 +221,74 @@ async function exerciseAttachments(firstDraft) {
   assert.equal((await readdir(notes)).length, 2);
   assert.deepEqual(await readdir(join(other.privateRoot,'PendingCaptures')), []);
   console.log('PASS drawer handoff, identical B discard preserves A, lost image-only receipt clears private files');
+
+  await body().fill('保留的原草稿');
+  const originalPath = await path();
+  await button('另记一条').click();
+  const submitted = await path();
+  await body().fill('临时记录');
+  await panel.evaluate(() => { window.loseReceipt = true; });
+  await body().press('Meta+Enter');
+  await panel.getByText(/保存未完成/).first().waitFor();
+  const later = documentFixture('late');
+  await insert(body(), later, 'drop');
+  await panel.locator('.capture-previews span').waitFor();
+  const edited = await body().inputValue();
+  const copy = join(other.root,'Attachments', edited.match(/[0-9a-f]{64}\.pdf/)[0]);
+  await assert.rejects(readFile(copy), {code:'ENOENT'});
+  await restart();
+  await present(edited);
+  const recovered = await path();
+  assert.notEqual(recovered, submitted);
+  await panel.locator('.capture-previews span').waitFor();
+  await assert.rejects(readFile(copy), {code:'ENOENT'});
+  await shot('recovered-late-file');
+  await save();
+  assert.deepEqual(await readFile(copy), later.bytes);
+  assert.equal(await readFile(join(other.root,submitted),'utf8'), '# 无标题\n\n临时记录');
+  assert.equal(await readFile(join(other.root,recovered),'utf8'), '# 无标题\n\n' + edited);
+  await present('保留的原草稿');
+  assert.equal(await path(), originalPath);
+  await button('另记一条').click();
+  await insert(body(), documentFixture('literal'), 'drop');
+  await panel.locator('.capture-previews span').waitFor();
+  const link = await body().inputValue();
+  await body().fill('~~~\n' + link + '\n~~~');
+  assert.equal(await panel.locator('.capture-previews').count(), 0);
+  await shot('literal-private');
+  await save();
+  await assert.rejects(readFile(join(other.root,'Attachments',link.match(/[0-9a-f]{64}\.pdf/)[0])), {code:'ENOENT'});
+  assert.deepEqual(await readdir(join(other.privateRoot,'PendingCaptures')), []);
+  console.log('PASS lost receipt and read, subsequent file, restart, save, literal-only preview and private cleanup');
+
+  // The drawer also has to retain an uncertain submission when it hands
+  // the edited draft to the panel before another save.
+  const host = await context.newPage();
+  await host.setViewportSize({width:1180,height:800});
+  await host.goto('https://notes.test/');
+  await host.locator('#new').click();
+  const form = host.locator('#note-task-drawer');
+  await form.getByRole('button', {name:'另记一条'}).click();
+  const initial = await form.locator('#capture-path').inputValue();
+  const field = form.locator('#capture-body');
+  await field.fill('窗口接管');
+  await host.evaluate(() => { window.loseReceipt = true; });
+  await field.press('Meta+Enter');
+  await form.locator('[data-state=failed]').waitFor();
+  const extra = documentFixture('drawer');
+  await insert(field, extra, 'drop');
+  await form.locator('.capture-previews span').waitFor();
+  const handoff = await field.inputValue();
+  assert.equal(await host.evaluate(() => window.releaseQuickCapture()), true);
+  await present(handoff);
+  assert.notEqual(await path(), initial);
+  await save();
+  assert.equal(await readFile(join(other.root,initial),'utf8'), '# 无标题\n\n窗口接管');
+  assert.deepEqual(await readFile(join(other.root,'Attachments',handoff.match(/[0-9a-f]{64}\.pdf/)[0])), extra.bytes);
+  assert.deepEqual(await readdir(join(other.privateRoot,'PendingCaptures')), []);
+  await present('保留的原草稿');
+  assert.equal(await path(), originalPath);
+  console.log('PASS drawer lost receipt, later file, handoff and save preserve the original draft');
 }
 
 try {

@@ -974,7 +974,7 @@ async function openCapture(initiative = null, opener = $('#new')) {
     const owns = () => openingId === captureOpening && workspace === workspaceGeneration && page === pageGeneration
       && opening === shortTaskOpening && request === noteLoadRequest && workspaceId === rootKey;
     try {
-      const current = await resumeCapture(workspaceId, captureReader(workspaceId, note), owns);
+      const current = await resumeCapture(workspaceId, captureReader(workspaceId, note), owns, native);
       if (!owns()) return;
       key = current.key;
       temporary = current.temporary;
@@ -1033,7 +1033,7 @@ async function openCapture(initiative = null, opener = $('#new')) {
           shortFields.set('capture-files', {value:snapshot['capture-files'] || ''});
           attempt = undefined;
         }
-      });
+      }, snapshot => { if (!initiative) attempt = snapshot; });
       const target = values()['capture-path'];
       if (!initiative) return () => revealCapturedNote(target);
       lockCapturedNote(shortTask);

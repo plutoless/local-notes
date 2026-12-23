@@ -385,7 +385,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         UserDefaults.standard.set(selected.path, forKey: "root")
         return [:]
     }
-    private let captureStorage: Set<String> = ["captureStage", "capturePreview", "captureDiscard", "captureCreate", "captureVerify"]
+    private let captureStorage: Set<String> = ["captureStage", "capturePreview", "captureDiscard", "captureCreate", "captureVerify", "captureCarry"]
     func run(_ req:[String:Any])throws->[String:Any] {
         let cmd=req["cmd"] as? String ?? "";let path=req["path"] as? String ?? ""
         if cmd == "aiSettings" || cmd == "aiConfigure" { return try ai.configure(req) }

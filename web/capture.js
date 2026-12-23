@@ -121,7 +121,7 @@ window.presentCapture = async token => {
   }
   try {
     const {workspaceId} = await native('workspace', {}, storageReceiptTimeout);
-    const current = await resumeCapture(workspaceId, captureReader(workspaceId, native), () => request === opening);
+    const current = await resumeCapture(workspaceId, captureReader(workspaceId, native), () => request === opening, native);
     if (request !== opening) return;
     return showCapture(current, workspaceId, token);
   } catch (error) {
@@ -166,13 +166,20 @@ async function save() {
   try {
     await createCapture(submitted, owner.workspaceId, native, snapshot => {
       if (snapshot !== submitted) {
+        // The transfer can still fail. Persist before switching the form's owner.
+        const current = captureValues(form);
+        current['capture-path'] = snapshot['capture-path'];
+        if (snapshot['capture-files']) current['capture-files'] = snapshot['capture-files'];
+        else delete current['capture-files'];
+        if (!sameCaptureDraft(current, snapshot)) current.attempt = snapshot;
+        localStorage.setItem(owner.key, JSON.stringify(current));
         owner.edited = true;
         fields.set('capture-path', {value:snapshot['capture-path']});
         fields.set('capture-files', {value:snapshot['capture-files'] || ''});
       }
-      submitted = snapshot;
       owner.attempt = snapshot;
-      if (!persist()) throw Error('本机草稿未能保存。');
+      if (submitted === snapshot && !persist()) throw Error('本机草稿未能保存。');
+      submitted = snapshot;
     });
     owner.attempt = null;
     // Input may have arrived after submission, including while a reply was
