@@ -1050,7 +1050,7 @@ body:has(#action-drawer[open]) .search-return-shell { display: none; }
 .recent-notes.editing #library-location,
 .recent-notes.editing #library-page,
 .recent-notes.editing #library-tools .ui-pagination:not(:has(button:enabled)) { display: none; }
-.recent-notes.editing #search { border-color: var(--divider); background: var(--surface); }
+.recent-notes.editing #search { background: var(--surface); }
 .recent-notes.editing #library-tools { padding: 0 12px; border: 0; }
 .recent-notes.editing #library-tools .library-location-group { margin: 0; }
 .recent-notes.editing #library-refresh { position: absolute; right: 6px; top: 6px; }
@@ -1064,8 +1064,8 @@ body:has(#action-drawer[open]) .search-return-shell { display: none; }
   overflow: hidden;
   font-size: 15px;
 }
-.recent-notes.editing .library-note-meta { flex-wrap: nowrap; gap: 6px; }
-.recent-notes.editing .library-note-meta small:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-notes.editing .library-note-meta { gap: 2px 6px; }
+.recent-notes.editing .library-note-meta small:first-child { min-width: 0; overflow-wrap: anywhere; }
 .recent-notes.editing .library-note-meta small:last-child { flex: none; }
 @media (max-width: 540px) {
   .recent-notes.editing .collection > header { padding: 12px 8px 4px; }

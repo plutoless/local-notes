@@ -61,7 +61,7 @@ try {
     await writeFile(file, text);
     await utimes(file, now - age, now - age);
   }
-  const meeting = 'Notes/工作室.md', plan = 'reference.md';
+  const meeting = 'Notes/展览筹备/装订方案/工作室周会记录.md', plan = 'reference.md';
   const capture = 'Notes/note-7ee9666b-ec19-4db5-a2a9-4b670cce8aa0.md';
   const source = '# 展览路线草案\n\n从面向街道的小厅开始，沿着窗边走到庭院。\n\n## 上午踏勘\n\n- 记录入口的自然光\n- 确认展柜与通道之间的距离';
   await create(meeting, '# 工作室周会\n\n周四带上第二版纸样，现场比较两种装订方式。', 1200);
@@ -108,6 +108,9 @@ try {
       const element = document.querySelector(selector);
       return element.scrollWidth <= element.clientWidth + 1;
     })), true, 'panes fit at ' + width);
+    const pathFits = await row(meeting).locator('small').first().evaluate(node =>
+      node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1);
+    assert.ok(pathFits, 'the full Note path remains readable at ' + width);
     await page.screenshot({path: join(evidence, 'recent-' + width + '.png')});
   }
   await page.setViewportSize({width: 760, height: 640});
