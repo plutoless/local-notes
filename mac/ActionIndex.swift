@@ -86,7 +86,9 @@ final class ActionIndex {
         let boundary = anchor == nil ? "" : " AND (focus, id) \(reverse ? "<" : ">") (?, ?)"
         let dates = group == "earlier" ? "\(planDay) \(reverse ? "ASC" : "DESC"), " : ""
         let order = dates + (reverse ? "focus DESC, id DESC" : "focus, id")
-        let sql = "SELECT record FROM actions WHERE \(eligible) AND \(selection)\(boundary) ORDER BY \(order) LIMIT ? OFFSET ?"
+        // Without the date-first index SQLite can sort the entire earlier
+        // backlog by status and rank before returning the first seven rows.
+        let sql = "SELECT record FROM actions INDEXED BY plan_order WHERE \(eligible) AND \(selection)\(boundary) ORDER BY \(order) LIMIT ? OFFSET ?"
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let stmt = statement else { throw failure("Cannot query daily plan") }
         defer { sqlite3_finalize(stmt) }

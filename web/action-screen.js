@@ -156,7 +156,10 @@ export class ActionScreen {
     this.previous = null; this.retry = null; this.dirty = false;
     this.listRequest = (this.listRequest || 0) + 1;
     const repository = new ActionRepository(native, {onPlanWarnings: warnings => {
-      if (this.repository === repository) this.notice(warnings.join('\n'));
+      if (this.repository !== repository) return;
+      const details = warnings.join('\n');
+      if (repository.conflicts.size) this.notice('部分行动的版本需要核对。请打开「同步检查」查看。', true, details);
+      else this.notice(details);
     }});
     this.repository = repository;
     $('#action-editor').hidden = true;
