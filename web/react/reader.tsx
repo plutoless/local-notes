@@ -124,6 +124,7 @@ export function readerView(container:HTMLElement) {
       render();
     },
     markdown: () => markdown,
+    body: () => model.body,
     syncSelection: () => paragraph.current?.syncSelection(),
     highlight(line:number,query:string,highlight:(container:HTMLElement,text:string,query:string)=>void){
       const template=document.createElement('template');template.innerHTML=model.html;

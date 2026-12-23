@@ -738,7 +738,7 @@ async function resumeReading(entry, focusRow) {
 }
 
 function updateAttachmentPreview() {
-  const body = reader.text('body'), preview = [];
+  const body = reader.body(), preview = [];
   if (body.includes('Attachments/')) renderMarkdown(body, {notePath:current, attachments:preview});
   reader.set({attachmentPreview:preview.join('')});
 }
