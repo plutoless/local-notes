@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {ActionRepository, dailyPlan, leaveUnplanned, localDay, planToday, validateAction} from '../web/actions.js';
+import {ActionRepository, dailyPlan, effectivePlan, leaveUnplanned, localDay, planToday, validateAction} from '../web/actions.js';
 import {storageFixture} from './action-adapter.js';
 
 const friday = '2026-12-18';
@@ -102,4 +102,70 @@ test('selection is explicit, preserves ordinary edits and expires without changi
     assert.throws(() => validateAction({...selected, plannedDate}), /planned date/);
   }
   assert.throws(() => validateAction({...selected, focusPosition:null}), /planned date/);
+  assert.throws(() => validateAction({...selected, focusPosition:null, plannedDate:'2026-02-29'}, {fromStorage:true}), /planned date/);
+  await assert.rejects(reopened.save({description:'Invalid', plannedDate:'2026-02-29'}), /planned date/);
+});
+
+test('legacy edits retain an established day only along an uninterrupted equal-rank chain', async t => {
+  const fixture = await storageFixture();
+  t.after(() => fixture.close());
+  const repo = new ActionRepository(fixture.adapter);
+  await repo.open();
+  const seed = async description => (await repo.save({description, plannedDate:friday, focusPosition:4})).record;
+  const legacy = async (parent, patch) => {
+    const record = {...parent, revision:crypto.randomUUID(), parents:[parent.revision], plannedDate:undefined, ...patch};
+    const text = JSON.stringify(record);
+    await repo.request('actionWrite', {path:`revisions/${record.entityId}/${record.revision}.json`, text});
+    await repo.request('actionWrite', {path:`actions/${record.entityId}.json`, text});
+    return JSON.parse(text);
+  };
+  const initial = await seed('Original');
+  const once = await legacy(initial, {description:'Edited'});
+  const twice = await legacy(once, {description:'Edited again'});
+  const removed = await legacy(await seed('Removed'), {focusPosition:null, plannedDate:friday});
+  const retired = await legacy(await seed('Completed'), {status:'completed', focusPosition:null, plannedDate:friday});
+  const reselected = await legacy(await legacy(await seed('Reselected'), {focusPosition:null, plannedDate:friday}), {focusPosition:4});
+  const changed = await legacy(await seed('Changed order'), {focusPosition:9});
+  const reset = await legacy(await legacy(await seed('Reset'), {plannedDate:null}), {});
+  await repo.request('actionIndex', {record:twice});
+  const cached = new ActionRepository(fixture.adapter);
+  await cached.open({cached:true});
+  assert.deepEqual((await dailyPlan(cached, friday)).today, [{...twice, plannedDate:friday}]);
+  for (let i = 0; i < 2; i++) {
+    await fixture.removeIndex();
+    const fresh = new ActionRepository(fixture.adapter);
+    assert.deepEqual((await fresh.open()).warnings, []);
+    const plan = await dailyPlan(fresh, friday);
+    assert.deepEqual(plan.today, [{...twice, plannedDate:friday}]);
+    assert.deepEqual(ids(plan.toPlan).sort(), ids([changed, reset, reselected]).sort());
+    for (const action of [removed, retired]) {
+      const row = (await fresh.query({entityId:action.entityId})).actions[0];
+      assert.deepEqual(row, {...action, plannedDate:null});
+    }
+    for (const action of [twice, removed, retired]) {
+      const raw = JSON.stringify(action);
+      const directory = join(fixture.root, 'LocalNotesData');
+      assert.equal(await readFile(join(directory, 'actions', action.entityId + '.json'), 'utf8'), raw);
+      assert.equal(await readFile(join(directory, 'revisions', action.entityId, action.revision + '.json'), 'utf8'), raw);
+      assert.deepEqual((await fresh.history(action.entityId)).find(row => row.revision === action.revision), action);
+    }
+  }
+  const edited = (await repo.save({description:'Next edit'}, twice)).record;
+  assert.equal(edited.plannedDate, friday);
+  assert.deepEqual(edited.parents, [twice.revision]);
+  const reopened = (await repo.save({description:'Reopened', status:'todo'}, retired)).record;
+  assert.equal(reopened.plannedDate, null);
+  assert.equal(reopened.focusPosition, null);
+  assert.deepEqual((await dailyPlan(repo, friday)).today, [edited]);
+});
+
+test('a missing day never crosses a merge, gap or ineligible parent', () => {
+  const head = {entityType:'action', status:'todo', revision:'head', parents:['edit'], focusPosition:2};
+  const edit = {...head, revision:'edit', parents:['original']};
+  const original = {...head, revision:'original', parents:[], plannedDate:friday};
+  for (const parent of [{...edit, parents:['original','other']}, {...edit, parents:['missing']},
+    {...edit, status:'waiting'}, {...edit, deleted:true}, {...edit, parents:['head']}]) {
+    const history = new Map([head, parent, original].map(record => [record.revision,record]));
+    assert.deepEqual(effectivePlan(head, history), head);
+  }
 });

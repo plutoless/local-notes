@@ -32,13 +32,35 @@ export function canPlan(action) {
   return !action.deleted && !action.syncState && ['todo', 'in-progress'].includes(action.status);
 }
 
+// Older clients can drop the date on an ordinary edit, or retain a stale
+// date on removal. Derive a view only after validating the revision graph.
+// Current files, immutable history and conflict evidence keep their raw bytes.
+export function effectivePlan(record, history) {
+  if (record.entityType !== 'action') return record;
+  if (record.focusPosition == null || !canPlan(record)) {
+    return record.plannedDate == null ? record : {...record, plannedDate: null};
+  }
+  let version = record;
+  let remaining = history?.size ?? 0;
+  while (!Object.hasOwn(version, 'plannedDate') && version.parents?.length === 1 && remaining-- > 0) {
+    version = history?.get(version.parents[0]);
+    if (!version || !canPlan(version) || version.focusPosition !== record.focusPosition) return record;
+  }
+  return version !== record && version.plannedDate != null ? {...record, plannedDate: version.plannedDate} : record;
+}
+
 // Only current selections are indexed. A ranked legacy head with no day is
-// To Plan until handled. Reading never rewrites a revision or scans ancestors.
+// To Plan until handled. Reading never rewrites a revision.
 export async function dailyPlan(repository, day = localDay()) {
   if (!validDay(day)) throw Error('Invalid planned date');
   const plan = {day, today: [], toPlan: [], prior: []};
   for (let offset = 0; ; offset += 100) {
     const page = await repository.query({focus: true, offset, limit: 100});
+    // A cached index written by an older client may not have the inherited day.
+    if (repository.needsRefresh && page.actions.some(action => !Object.hasOwn(action, 'plannedDate') && action.parents?.length)) {
+      await repository.refreshCachedWorkspace();
+      return dailyPlan(repository, day);
+    }
     for (const action of page.actions) {
       if (!canPlan(action) || action.focusPosition == null) continue;
       if (action.plannedDate == null) plan.toPlan.push(action);
@@ -68,13 +90,13 @@ export function leaveUnplanned(repository, action) {
   return repository.save({...action, focusPosition: null, plannedDate: null}, action);
 }
 
-export function validateAction(record) {
+export function validateAction(record, {fromStorage = false} = {}) {
   if (record.formatVersion !== 1 || record.entityType !== 'action' || !uuid(record.entityId) || !uuid(record.revision) || !uuid(record.workspaceId)) throw Error('Invalid or unsupported action record');
   if (record.deleted !== undefined && typeof record.deleted !== 'boolean') throw Error('Invalid tombstone');
   if (!Array.isArray(record.parents) || record.parents.some(parent => !uuid(parent)) || record.parents.includes(record.revision)) throw Error('Invalid revision parents');
   if (!ACTION_STATES.includes(record.status) || typeof record.description !== 'string' || !record.description.trim()) throw Error('An action needs a description and valid state');
   if (record.focusPosition != null && (!Number.isFinite(record.focusPosition) || !['todo', 'in-progress'].includes(record.status))) throw Error('Invalid focus selection');
-  if (record.plannedDate != null && (record.focusPosition == null || !validDay(record.plannedDate))) throw Error('Invalid planned date');
+  if (record.plannedDate != null && ((!fromStorage && record.focusPosition == null) || !validDay(record.plannedDate))) throw Error('Invalid planned date');
   if (record.initiativeId !== null && (typeof record.initiativeId !== 'string' || !record.initiativeId.trim())) throw Error('Invalid initiative assignment');
   if (record.dueDate !== null && (!/^\d{4}-\d{2}-\d{2}$/.test(record.dueDate) || new Date(record.dueDate).toISOString().slice(0, 10) !== record.dueDate)) throw Error('Invalid due date');
   if (record.waitingOn !== null && typeof record.waitingOn !== 'string') throw Error('Invalid waiting condition');
@@ -193,7 +215,7 @@ export class ActionRepository {
           if (path.startsWith(`${this.collection}/`) || !['action', 'initiative', 'topic', 'candidate'].includes(parsed?.entityType)) throw Error('Unsupported record type; source retained');
           continue;
         }
-        const record = this.validate(parsed);
+        const record = this.validate(parsed, {fromStorage: true});
         if (record.workspaceId !== workspace) throw Error('Record belongs to another workspace');
         const revisionPath = `revisions/${record.entityId}/${record.revision}.json`;
         const canonical = path === revisionPath || path === `${this.collection}/${record.entityId}.json`;
@@ -240,7 +262,7 @@ export class ActionRepository {
         }
         checkWorkspace();
       }
-      records.push(record);
+      records.push(effectivePlan(record, history));
     }
     for (const id of currents.keys()) if (!revisions.has(id)) warnings.push(`${id}: Current record has no committed revision; original retained`);
     if (damaged.size) {
@@ -371,7 +393,7 @@ export class ActionRepository {
     const {files, warnings = []} = await this.request('actionFiles', {workspaceId: attempt.workspaceId}, storageReceiptTimeout);
     const path = `revisions/${attempt.entityId}/${attempt.revision}.json`;
     if (Object.hasOwn(files, path)) {
-      const record = this.validate(JSON.parse(files[path]));
+      const record = this.validate(JSON.parse(files[path]), {fromStorage: true});
       if (record.workspaceId !== attempt.workspaceId || record.entityId !== attempt.entityId ||
           record.revision !== attempt.revision) throw Error('Unexpected record identity');
       this.#verifyCreationInput(attempt, record);
@@ -397,7 +419,7 @@ export class ActionRepository {
   async history(entityId) {
     const {files} = await this.request('actionFiles');
     return Object.entries(files).filter(([path]) => path.startsWith(`revisions/${entityId}/`)).flatMap(([, text]) => {
-      try { return [this.validate(JSON.parse(text))]; } catch { return []; }
+      try { return [this.validate(JSON.parse(text), {fromStorage: true})]; } catch { return []; }
     });
   }
   // A delayed index rebuild on another connection can hide an unfinished
@@ -443,6 +465,10 @@ export class ActionRepository {
   }
   remove(previous) { return this.save({...previous, deleted: true}, previous); }
   prepare(fields, previous = null, parents = null) {
+    if (this.entityType === 'action' && fields.plannedDate != null && !validDay(fields.plannedDate)) throw Error('Invalid planned date');
+    if (previous?.entityType === 'action' && !parents) {
+      previous = effectivePlan(previous, this.recoveredHistory?.get(previous.entityId));
+    }
     const focusPosition = this.entityType === 'action' && !fields.deleted && ['todo', 'in-progress'].includes(fields.status || 'todo')
       ? (Object.hasOwn(fields, 'focusPosition') ? fields.focusPosition : previous?.focusPosition ?? null) : null;
     const plannedDate = focusPosition == null ? null
