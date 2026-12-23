@@ -1,3 +1,4 @@
+import {effectivePlan} from './actions.js';
 import {requestTaskLeave, bindModal, escapeInComposition, icon} from './presentation.js';
 import {syncView, syncDraftKey, readSyncDraft, editSyncValue, verifiedSyncRetry, updateSyncDraft, actionControl} from './assets/react-host.js';
 
@@ -111,7 +112,27 @@ export class SyncScreen {
         warnings.push(...result.warnings);
       }
       const records=[];
-      for(const repo of repos)for(const [id,conflict]of repo.conflicts||[]){const name=conflict.versions.find(v=>v.title||v.description);const value=structuredClone(conflict.tips[0]||conflict.versions[0]);records.push({key:`${repo.entityType}:${id}`,id,type:repo.entityType,repo,draftKey:syncDraftKey(repo.workspaceId,repo.entityType,id),hasDraft:Boolean(readSyncDraft(localStorage,syncDraftKey(repo.workspaceId,repo.entityType,id),{workspaceId:repo.workspaceId,entityType:repo.entityType,entityId:id})),...conflict,name:`${types[repo.entityType]}：${name?.title||name?.description||'未命名记录'}`,selected:'',value,json:JSON.stringify(value,null,2),invalid:false,committed:false,saving:false,message:'尚未选择解决版本。请先选择，再审核与编辑。',detail:''});}
+      for (const repo of repos) for (const [id,conflict] of repo.conflicts || []) {
+        const {entityType:type, workspaceId} = repo;
+        const draftKey = syncDraftKey(workspaceId, type, id);
+        const hasDraft = Boolean(readSyncDraft(localStorage, draftKey, {workspaceId,entityType:type,entityId:id}));
+        const name = conflict.versions.find(v => v.title || v.description);
+        // Compare and adopt the same plan shown by Today. Keep the raw
+        // revisions available separately for advanced inspection.
+        let {versions, tips} = conflict;
+        if (type === 'action' && !conflict.incomplete && !conflict.cyclic) {
+          const history = new Map(versions.map(record => [record.revision, record]));
+          versions = versions.map(record => effectivePlan(record, history));
+          tips = tips.map(record => effectivePlan(record, history));
+        }
+        const value = structuredClone(tips[0] || versions[0]);
+        records.push({
+          key:`${type}:${id}`, id, type, repo, draftKey, hasDraft, ...conflict, versions, tips, rawVersions:conflict.versions,
+          name:`${types[type]}：${name?.title || name?.description || '未命名记录'}`,
+          selected:'', value, json:JSON.stringify(value,null,2), invalid:false, committed:false, saving:false,
+          message:'尚未选择解决版本。请先选择，再审核与编辑。', detail:'',
+        });
+      }
       Object.assign(this.model,{records,warnings,checked:true,active:'',message:this.saved||'',detail:''});
       this.render();
       try { await this.changed(); }
@@ -164,7 +185,7 @@ export class SyncScreen {
     if(target)target.focus();else this.jump(key);
   }
   edit(key,field,value){const r=this.record(key);if(!r||r.committed||this.savePending||r.key!==this.model.active)return;
-    Object.assign(r,editSyncValue(r.value,field,value));
+    Object.assign(r,editSyncValue(r.value,field,value,r.tips));
     this.markDirty(r);if(r.invalid){r.message='JSON 格式无效。请修正后保存，编辑仍保留。';this.render();}
   }
   discard(key,restore=true){if(!key||this.model.active!==key||this.savePending)return;const r=this.record(key),revision=r?.selected;this.dirty=false;this.resolutionCommitted=false;this.saved='';this.model.active='';if(r){r.hasDraft=!this.clearDraft(r);r.selected='';r.committed=false;r.retryRecord=null;r.invalid=false;r.message='尚未选择解决版本。请先选择，再审核与编辑。';r.detail='';r.value=structuredClone(r.tips[0]||r.versions[0]);r.json=JSON.stringify(r.value,null,2);}this.model.message='';this.model.detail='';this.render();if(restore){const opener=[...(this.article(key)?.querySelectorAll('[data-revision]')||[])].find(n=>n.dataset.revision===revision);if(opener){opener.closest('details').open=true;opener.focus();}else this.jump(key);}}
