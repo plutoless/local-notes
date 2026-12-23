@@ -35,3 +35,4 @@ export {mountDocument} from './document';
 export {taskFormView} from './note-forms';
 export {mountFoundationCatalogue} from './foundation-catalogue';
 export {receiptView} from './presentation';
+export {attachmentFiles, readAttachment, attachmentMarkdown, bindNoteAttachments} from '../attachments.js';

@@ -1081,3 +1081,15 @@ body:has(#action-drawer[open]) .search-return-shell { display: none; }
   .recent-notes.editing .reader-breadcrumb-title { display: none; }
   .recent-notes.editing .reader-edit-tools { padding-inline: 8px; }
 }
+
+.note-attachment {
+  max-width: 100%; padding: 4px 8px; text-align: left; color: var(--accent);
+  background: var(--canvas); border: 1px solid var(--divider); vertical-align: middle;
+}
+.note-attachment[data-image] { display: block; padding: 0; overflow: hidden; }
+.note-attachment img { display: block; max-width: 100%; max-height: 66vh; object-fit: contain; }
+#attachment-preview { display: flex; gap: 8px; overflow-x: auto; margin-block: 8px; }
+#attachment-preview .note-attachment { flex: none; }
+#attachment-preview img { max-height: 96px; max-width: 180px; }
+.attachment-status { margin: 4px 18px; color: var(--workspace-muted); }
+.attachment-status:has(button) { color: var(--danger); }
