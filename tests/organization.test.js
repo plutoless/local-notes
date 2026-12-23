@@ -103,3 +103,21 @@ test('request preview shows exactly the messages awaiting explicit send', async 
  assert.deepEqual(outbound[2], outbound[1]);
  assert.equal(organization.requestPreview(service), '');
 });
+
+test('Action suggestions keep calendar dates on reviewed evidence only', () => {
+ const [batch] = batchesFor([{path:'quote.md',text:'Send the quote on 2028-02-29.'}]);
+ const data = JSON.parse(response(batch));
+ const proposal = data.candidates[0];
+ const parse = () => validateResponse(JSON.stringify(data), batch)[0];
+ proposal.suggestedDate = '2028-02-29';
+ assert.equal(parse().sources[0].suggestedDate, '2028-02-29');
+ for (const bad of ['2027-02-29', '0000-01-01', '2028-13-01', '2028-02-29T00:00Z', 'Friday', 42, ['2028-02-29']]) {
+  proposal.suggestedDate = bad;
+  assert.throws(parse, /Invalid response/);
+ }
+ proposal.suggestedDate = null;
+ assert.equal(parse().sources[0].suggestedDate, undefined);
+ proposal.type = 'topic';
+ proposal.suggestedDate = '2028-02-29';
+ assert.equal(parse().sources[0].suggestedDate, undefined);
+});

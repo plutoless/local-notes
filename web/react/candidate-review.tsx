@@ -3,6 +3,7 @@ import {flushSync} from 'react-dom';
 import {Button} from './components';
 import {Feedback} from './presentation';
 import {Field, FieldError, FieldLabel} from './ui/field';
+import {Input} from './ui/input';
 import {Textarea} from './ui/textarea';
 import {candidateEditable, candidateDestinationMessage} from '../candidate-review-model.js';
 
@@ -11,11 +12,11 @@ export interface CandidateRecord {
   entityId:string; workspaceId:string; revision:string; description:string;
   candidateType:'initiative'|'action'|'topic'|'relationship'|'progress';
   placement:string; reasoning:string; relevance:string; syncState?:string;
-  sources:{path:string;quote:string;start:number;end:number;fingerprint:string;fragmentId:string}[];
-  review?:{decision:CandidateDecision;state:'pending'|'done';suggestion:string;target?:unknown};
+  sources:{path:string;quote:string;start:number;end:number;fingerprint:string;fragmentId:string;suggestedDate?:string}[];
+  review?:{decision:CandidateDecision;state:'pending'|'done';suggestion:string;target?:{entityType:string;dueDate?:string|null}|null};
 }
 export interface CandidateCardModel {
-  record:CandidateRecord; error?:{message:string;diagnostic:string}; description:string; target:string; showEnded?:boolean; dirty:boolean; recovered?:boolean; stale?:boolean;
+  record:CandidateRecord; error?:{message:string;diagnostic:string}; description:string; dueDate:string; target:string; showEnded?:boolean; dirty:boolean; recovered?:boolean; stale?:boolean;
   disclosures:Record<string,boolean>;
 }
 export interface CandidateReviewModel {
@@ -24,6 +25,7 @@ export interface CandidateReviewModel {
 }
 export interface CandidateReviewCallbacks {
   activate:(id:string)=>void;
+  dueDate:(id:string,value:string)=>void;
   edit:(id:string,value:string)=>void; target:(id:string,value:string,showEnded?:boolean)=>void;
   disclosure:(id:string,label:string,open:boolean)=>void;
   source:(path:string,opener:HTMLButtonElement)=>void;
@@ -64,7 +66,7 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
   if (!model.cards.length) {
     return <p className="candidate-empty" role="status">{emptyState[model.availability||'empty']}</p>;
   }
-  return <>{model.cards.map(({record:r,error:cardError,description,target,dirty,recovered,stale,disclosures,showEnded=false})=>{
+  return <>{model.cards.map(({record:r,error:cardError,description,dueDate,target,dirty,recovered,stale,disclosures,showEnded=false})=>{
     const editable=candidateEditable(r);
     const details=(label:string,children:React.ReactNode)=><details className="ui-disclosure" open={disclosures[label]??(label==='确认前编辑建议'&&dirty)} onToggle={e=>c.disclosure(r.entityId,label,e.currentTarget.open)}><summary>{label}</summary>{children}</details>;
     const destination = model.destinations.find(i => i.entityId === target);
@@ -83,6 +85,7 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
           <h4>来源证据</h4>
           {r.sources.map((source,index) => <figure key={`${source.fragmentId}:${index}`}>
             <blockquote>{source.quote}</blockquote>
+            {source.suggestedDate && <p>建议截止日期：<time dateTime={source.suggestedDate}>{source.suggestedDate}</time></p>}
             <figcaption>
               <span>{source.path} [{source.start}–{source.end}]</span>
               <Button className="quiet ui-compact" disabled={model.busy} aria-label={`打开来源：${source.path}，建议：${r.description}`} onClick={e => c.source(source.path,e.currentTarget)}>打开来源</Button>
@@ -92,6 +95,7 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
       </div>
       <p className="candidate-receipt ui-feedback" data-state={r.syncState?'failed':r.review?.state==='done'?'saved':undefined} role="status">{model.pendingId===r.entityId?'正在保存决定…':r.syncState?'存在同步冲突，请打开「同步检查」。':r.review?`处理决定：${receipts[r.review.decision]}，${r.review.state==='done'?'已保存':'待恢复'}`:'等待你确认'}</p>
       {r.review?.suggestion&&r.review.suggestion!==r.description&&<p>保存的建议：{r.review.suggestion}</p>}
+      {r.review?.target?.entityType === 'action' && <p>行动截止日期：{r.review.target.dueDate || '未设置'}</p>}
       {editable&&<div className="candidate-decisions">
         {details('确认前编辑建议', <Field>
           <FieldLabel htmlFor={`candidate-edit-${r.entityId}`}>编辑建议</FieldLabel>
@@ -102,6 +106,15 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
             ? <FieldError id={`candidate-edit-${r.entityId}-hint`}>建议内容不能为空，请填写后再确认。</FieldError>
             : <p id={`candidate-edit-${r.entityId}-hint`} role="status">{stale?'建议版本已变化，请重新核对并编辑，或放弃旧草稿。':recovered?'已恢复本机编辑草稿，尚未确认。':dirty?'编辑尚未保存，选择处理方式后保存。':''}</p>}
         </Field>)}
+        {r.candidateType === 'action' && <Field>
+          <FieldLabel htmlFor={`candidate-date-${r.entityId}`}>截止日期（可选）</FieldLabel>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input id={`candidate-date-${r.entityId}`} type="date" className="max-w-48" max="9999-12-31"
+              disabled={model.busy} value={dueDate} onChange={e => c.dueDate(r.entityId, e.target.value)}/>
+            <Button className="quiet ui-compact" disabled={model.busy || !dueDate}
+              onClick={() => c.dueDate(r.entityId, '')}>清除日期</Button>
+          </div>
+        </Field>}
         <DestinationPicker action={r.candidateType === 'action'} destinations={model.destinations} target={target}
           busy={model.busy} selectedEnded={selectedEnded} showEnded={showEnded} choose={(value, show) => c.target(r.entityId, value, show)}/>
         <div className="organization-actions">{(Object.keys(decisions) as CandidateDecision[]).map(decision=><Button key={decision} className={decision==='confirm'?'primary':'quiet ui-compact'} disabled={model.busy || (decision === 'attach' && blockedAttachment)} aria-label={`${decisions[decision]}：${r.description}`} onClick={e=>c.decide(r,decision,e.currentTarget)}>{decisions[decision]}</Button>)}</div>

@@ -19,3 +19,12 @@ test('only undecided or targetless deferred candidates remain editable', () => {
     assert.equal(candidateEditable({syncState:'conflict',review:{decision,state:'done'}}),false);
   }
 });
+
+test('a cleared due date survives private draft recovery without overriding another revision', () => {
+  for (const dueDate of ['', '2028-02-29']) {
+    const saved = JSON.stringify({revision:'current', description:'Send quote', dueDate});
+    assert.equal(readCandidateDraft(saved, 'current').dueDate, dueDate);
+    assert.equal(readCandidateDraft(saved, 'other'), null);
+  }
+  assert.equal(readCandidateDraft(JSON.stringify({revision:'current', description:'Send quote', dueDate:'2027-02-29'}), 'current'), null);
+});

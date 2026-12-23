@@ -1185,3 +1185,36 @@ for (const mode of ['manual edits', 'verified moves', 'no edits']) test(`moves b
  else assert.equal((await allRecords(actions))[0].sources[0].path, intent.to);
  assert.equal((await actions.history(written.entityId)).length, count + (mode === 'manual edits' ? 0 : 1));
 });
+
+test('a chosen due date survives interrupted confirmation, rebuild and competing retries', async () => {
+ const s = await setup();
+ try {
+  const proposal = JSON.parse(response('action'));
+  proposal.candidates[0].suggestedDate = '2028-02-29';
+  const fields = validateResponse(JSON.stringify(proposal), batch)[0];
+  const save = async () => (await s.candidates.save({...fields, status:'suggested'})).record;
+  const candidate = await save();
+  s.f.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'done');
+  await assert.rejects(s.review.decide(candidate, 'confirm', {description:'Send revised quote', dueDate:'2028-03-01'}), /Not saved/);
+  await s.f.removeIndex();
+  const reopened = new CandidateRepository(s.adapter);
+  await reopened.open();
+  const review = new CandidateReview(s.adapter, reopened);
+  await review.open();
+  const [pending] = await allRecords(reopened);
+  assert.equal(pending.review.state, 'pending');
+  assert.equal(pending.review.target.dueDate, '2028-03-01');
+  await Promise.all([review.decide(candidate, 'confirm'), review.decide(candidate, 'confirm', {dueDate:null})]);
+  const actions = await allRecords(review.targets.action);
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].dueDate, '2028-03-01');
+  assert.equal(actions[0].description, 'Send revised quote');
+  assert.equal(actions[0].sources[0].path, 'reference.md');
+  assert.equal((await review.targets.action.history(actions[0].entityId)).length, 1);
+  const target = (await review.targets.initiative.save({title:'Quotes', goal:'', progress:'', status:'active', sources:[]})).record;
+  const attached = await review.decide(await save(), 'attach', {targetId:target.entityId});
+  assert.equal(attached.review.target.dueDate, '2028-02-29');
+  const cleared = await review.decide(await save(), 'confirm', {dueDate:null});
+  assert.equal(cleared.review.target.dueDate, null);
+ } finally { await s.f.close(); }
+});

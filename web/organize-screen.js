@@ -2,6 +2,7 @@ import {organizationView, candidateReviewView, readCandidateDraft, candidateDest
 import {drawer, requestTaskLeave, pageAvailability, feedback} from './presentation.js';
 import {native} from './bridge.js';
 import {CandidateRepository, Organization, CandidateReview, CandidateDestinationError, CandidateSourceError} from './organization.js';
+import {suggestedDueDate} from './candidate-review-model.js';
 import {TopicNameError} from './library.js';
 import {allRecords} from './initiatives.js';
 const $ = selector => document.querySelector(selector);
@@ -74,12 +75,8 @@ export class OrganizeScreen {
     });
     this.candidateUI = candidateReviewView($('#ai-results'), {
       activate: id => { this.activeCandidate = id; },
-      edit: (id, value) => {
-        this.activeCandidate = id; this.recoveredDrafts.delete(id); this.drafts.set(id, value);
-        if (this.candidateErrors.get(id)?.topicName) this.candidateErrors.delete(id);
-        const record = this.candidateRecords.find(r => r.entityId === id);
-        this.draftRevisions.set(id, record.revision); this.saveCandidateDraft(record); this.renderCandidates();
-      },
+      edit: (id, description) => this.editCandidate(id, {description}),
+      dueDate: (id, dueDate) => this.editCandidate(id, {dueDate}),
       target: (id, value, showEnded) => {
         const context = this.candidateContext.get(id) || {};
         context.target = value;
@@ -97,14 +94,15 @@ export class OrganizeScreen {
         const session = this.session;
         this.reviewing = record.entityId; this.renderCandidates();
         try {
-          await this.review.decide(record, decision, {description: this.drafts.get(record.entityId) ?? record.review?.suggestion ?? record.description, targetId: this.candidateContext.get(record.entityId)?.target || ''});
+          const {description, dueDate} = this.candidateFields(record);
+          await this.review.decide(record, decision, {description, dueDate: dueDate || null, targetId: this.candidateContext.get(record.entityId)?.target || ''});
           if (session !== this.session) return;
           this.drafts.delete(record.entityId); this.clearCandidateDraft(record.entityId);
           this.status('决定已保存到本地。每条建议都需要单独确认。');
         } catch (error) {
           if (session === this.session && error instanceof CandidateDestinationError && !error.pending) {
             // Keep the revision the reviewer actually saw, even if refresh discovers a peer edit.
-            this.drafts.set(record.entityId, this.drafts.get(record.entityId) ?? record.review?.suggestion ?? record.description);
+            this.drafts.set(record.entityId, this.candidateFields(record));
             this.draftRevisions.set(record.entityId, record.revision);
             this.saveCandidateDraft(record);
           }
@@ -322,12 +320,27 @@ export class OrganizeScreen {
       throw error;
     } finally { if (current()) { this.state.inventoryLoading = false; this.controls(); } }
   }
+  candidateFields(record) {
+    const draft = this.drafts.get(record.entityId);
+    return {
+      description: draft?.description ?? record.review?.suggestion ?? record.description,
+      dueDate: draft?.dueDate ?? record.review?.deferredDueDate ?? suggestedDueDate(record)
+    };
+  }
+  editCandidate(id, changes) {
+    const record = this.candidateRecords.find(r => r.entityId === id);
+    this.activeCandidate = id; this.recoveredDrafts.delete(id);
+    this.drafts.set(id, {...this.candidateFields(record), ...changes});
+    if (this.candidateErrors.get(id)?.topicName) this.candidateErrors.delete(id);
+    this.draftRevisions.set(id, record.revision);
+    this.saveCandidateDraft(record); this.renderCandidates();
+  }
   candidateDraftKey(id) { return `candidate-draft:${this.repository.workspaceId}:${id}`; }
   saveCandidateDraft(record) {
     const id = record.entityId, context = this.candidateContext.get(id);
     localStorage.setItem(this.candidateDraftKey(id), JSON.stringify({
       revision: this.draftRevisions.get(id) ?? record.revision,
-      description: this.drafts.get(id) ?? record.review?.suggestion ?? record.description,
+      ...this.candidateFields(record),
       target: context?.target || '', showEnded: Boolean(context?.showEnded)
     }));
   }
@@ -355,7 +368,7 @@ export class OrganizeScreen {
       feedback($('#ai-review-feedback'), this.reviewSectionError ? '暂无法读取工作目录中的建议。请重新打开整理后重试。' : '', this.reviewSectionError);
     }
     this.candidateUI.render({cards: records.map(record => ({record, error: this.candidateErrors.get(record.entityId),
-      description: this.drafts.get(record.entityId) ?? record.review?.suggestion ?? record.description,
+      ...this.candidateFields(record),
       dirty: this.drafts.has(record.entityId), recovered: this.recoveredDrafts.has(record.entityId), stale: this.drafts.has(record.entityId) && this.draftRevisions.get(record.entityId) !== record.revision, target: this.candidateContext.get(record.entityId)?.target || '', showEnded: Boolean(this.candidateContext.get(record.entityId)?.showEnded), disclosures: this.candidateContext.get(record.entityId)?.disclosures || {}})),
       destinations: this.destinations || [], busy: Boolean(this.reviewing),
       pendingId: this.reviewing || undefined,
@@ -394,7 +407,7 @@ export class OrganizeScreen {
       if (!this.drafts.has(record.entityId)) {
         const draft = readCandidateDraft(localStorage.getItem(this.candidateDraftKey(record.entityId)), record.revision);
         if (draft) {
-          this.drafts.set(record.entityId, draft.description); this.recoveredDrafts.add(record.entityId);
+          this.drafts.set(record.entityId, {description: draft.description, dueDate: draft.dueDate}); this.recoveredDrafts.add(record.entityId);
           this.draftRevisions.set(record.entityId, record.revision);
           this.candidateContext.set(record.entityId, {...this.candidateContext.get(record.entityId), target: draft.target, showEnded: draft.showEnded});
         }
