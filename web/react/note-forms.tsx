@@ -103,3 +103,21 @@ export function taskFormView(body:HTMLElement,footer:HTMLElement,options:TaskFor
   setSubmitLabel(options.submitLabel);
   return {setSubmitLabel,form:body.querySelector<HTMLFormElement>('form')!,status:body.querySelector<HTMLElement>(`#${options.statusId}`)!,error:options.errorId?body.querySelector<HTMLElement>(`#${options.errorId}`)!:null,submit:footer.querySelector<HTMLButtonElement>('button[type=submit]')!};
 }
+
+export function captureBarView(container:HTMLElement, start:()=>void, discard:()=>void, resume:()=>void) {
+  const root = createRoot(container);
+  function render(temporary:boolean, disabled:boolean, confirm = false) {
+    flushSync(() => root.render(confirm ? <>
+      <span>放弃临时记录？</span>
+      <Button key="discard" className="danger ui-compact" onClick={discard}>确认放弃</Button>
+      <Button key="edit" className="quiet ui-compact" onClick={resume}>继续编辑</Button>
+    </> : temporary ? <>
+      <span>临时记录 · 原草稿已保留</span>
+      <Button key="edit" className="quiet ui-compact" disabled={disabled} onClick={() => render(true, false, true)}>放弃这条</Button>
+    </> : <>
+      <span>随手记</span>
+      <Button className="quiet ui-compact" disabled={disabled} onClick={start}>另记一条</Button>
+    </>));
+  }
+  return render;
+}

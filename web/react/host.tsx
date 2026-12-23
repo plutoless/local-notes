@@ -32,6 +32,6 @@ export {readCandidateDraft, candidateDestinationMessage} from '../candidate-revi
 export {drawerContent, leaveContent} from './overlays';
 export {actionControl, feedbackContent} from './presentation';
 export {mountDocument} from './document';
-export {taskFormView} from './note-forms';
+export {captureBarView, taskFormView} from './note-forms';
 export {mountFoundationCatalogue} from './foundation-catalogue';
 export {receiptView} from './presentation';

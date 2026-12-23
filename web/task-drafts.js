@@ -104,3 +104,42 @@ export async function createCapture(draft, workspaceId, request, prepare) {
   }
   return markdown;
 }
+
+// Keep the original key and payload readable by existing installations. A
+// separate namespace avoids collisions with Initiative working-note drafts.
+export function captureDraftKey(workspaceId, temporary = false) {
+  return (temporary ? 'temporary-capture-draft:' : 'capture-draft:') + workspaceId;
+}
+
+export function startTemporaryCapture(workspaceId, original) {
+  const key = captureDraftKey(workspaceId, true);
+  if (!sameCaptureDraft(JSON.parse(localStorage.getItem(captureDraftKey(workspaceId))), original)
+    || JSON.parse(localStorage.getItem(key))) throw Error('草稿已变更，请重新打开。');
+  // Reserve even an empty interruption. Hiding before the first character
+  // must not direct the next input to the original.
+  const draft = {'capture-title':'', 'capture-body':'', 'capture-path':newCapturePath()};
+  localStorage.setItem(key, JSON.stringify(draft));
+  return {key, temporary:true, draft};
+}
+
+export async function resumeCapture(workspaceId, readNote, owns) {
+  for (const temporary of [true, false]) {
+    const key = captureDraftKey(workspaceId, temporary);
+    const raw = localStorage.getItem(key);
+    const stored = JSON.parse(raw);
+    if (!stored && temporary) continue;
+    const draft = stored && await recoverCaptureDraft(stored, readNote);
+    if (!owns()) return;
+    if (localStorage.getItem(key) !== raw || (!temporary && JSON.parse(localStorage.getItem(captureDraftKey(workspaceId, true))))) {
+      throw Error('草稿已变更，请重新打开。');
+    }
+    if (stored && !draft) {
+      // Retire only a verified receipt. A stale B must not mask unfinished A.
+      try { localStorage.removeItem(key); }
+      catch { localStorage.setItem(key, 'null'); }
+      if (temporary) continue;
+    }
+    if (draft && draft !== stored) localStorage.setItem(key, JSON.stringify(draft));
+    return {key, temporary, draft};
+  }
+}

@@ -9,7 +9,7 @@ import {WorkspaceFavorites} from './library.js';
 import {LibraryScreen} from './library-screen.js';
 import {titleOf,withTitle,safePath,resolveWikiTarget,escapeHTML as esc,renderMarkdown} from './core.js';
 import {native} from './bridge.js';
-import {captureControls, captureValues, createCapture, recoverCaptureDraft, sameCaptureDraft} from './task-drafts.js';
+import {captureControls, captureValues, createCapture, resumeCapture, sameCaptureDraft, startTemporaryCapture} from './task-drafts.js';
 import {InitiativeScreen} from './initiative-screen.js';
 import {allRecords, captureNoteMove, moveReferences, fingerprint} from './initiatives.js';
 import {FocusScreen} from './focus-screen.js';
@@ -735,6 +735,13 @@ const shortDrawer = drawer({id: 'note-task-drawer', title: '随手记', onDismis
 shortDrawer.panel.classList.add('note-task-sheet');
 const {form:shortForm,status:shortStatus,submit:shortSubmit} = taskFormView(shortDrawer.body,shortDrawer.footer,{id:'note-task-form',statusId:'note-task-status',cancel:()=>leaveShortTask()});
 const shortFields = noteFieldsView(shortForm);
+const interruptAction = window.webkit?.messageHandlers?.notes && actionControl('另记一条', () => shortTask?.interrupt?.(), {density:'compact'});
+if (interruptAction) shortDrawer.footer.prepend(interruptAction.host);
+function updateInterrupt() {
+  if (!interruptAction) return;
+  interruptAction.control.hidden = !shortTask?.interrupt;
+  interruptAction.control.disabled = Boolean(shortSaving || !shortDirty());
+}
 function shortInput() { return JSON.stringify(Object.fromEntries(Object.entries(shortTask.values()).filter(([id]) => !shortForm.querySelector('#' + id)?.matches('input[type=hidden]')))); }
 function shortDirty() { return Boolean(shortTask && shortInput() !== shortTask.initial); }
 function readShortDraft(key) {
@@ -772,19 +779,16 @@ function shortTaskAdapter() {
     discard: () => !owns() || closeShortTask(), close: () => !owns() || closeShortTask()};
 }
 function leaveShortTask() { return shortTask ? requestTaskLeave(shortTaskAdapter()) : Promise.resolve(true); }
-function openShortTask({title, controls, key, values, save, opener, submit = '保存', quickCapture = false, savedCapture = null}) {
+function openShortTask({title, controls, key, values, save, opener, submit = '保存', quickCapture = false, temporary = false, interrupt}) {
   if (shortTask || document.querySelector('dialog[open]')) return;
   shortTaskOpening++;
   shortDrawer.panel.classList.toggle('quick-capture-sheet', quickCapture);
   shortFields.show(controls);
   shortStatus.replaceChildren();
   shortStatus.removeAttribute('data-state');
-  shortTask = {key, values, save, quickCapture}; shortTask.initial = shortInput();
+  shortTask = {key, values, save, quickCapture, temporary, interrupt}; shortTask.initial = shortInput();
   const draft = readShortDraft(key);
-  if (savedCapture && sameCaptureDraft(draft, savedCapture)) {
-    shortTask.savedCapture = savedCapture;
-    shortStatus.textContent = '上次的笔记已保存。';
-  } else if (draft) {
+  if (draft) {
     for (const [id, value] of Object.entries(draft)) { const input = shortForm.querySelector('#' + id); if (input) shortFields.set(id,{value}); }
     shortStatus.textContent = '已恢复未保存草稿，请核对后保存。';
     if (draft.committed) {
@@ -792,6 +796,7 @@ function openShortTask({title, controls, key, values, save, opener, submit = '�
       shortStatus.textContent = '笔记已创建，请重试关联。';
     }
   }
+  updateInterrupt();
   shortDrawer.setTitle(title); shortSubmit.textContent = shortTask.committed ? '重试关联' : submit;
   shortDrawer.open(shortForm.querySelector('input:not([type=hidden]),textarea,button'), opener);
 }
@@ -803,12 +808,13 @@ function lockCapturedNote(task) {
 shortForm.oninput = () => {
   if (!shortTask?.key) return;
   shortTask.savedCapture = null;
+  updateInterrupt();
   if (shortForm.querySelector('#capture-title[aria-invalid=true]') && $('#capture-body').value.trim()) {
     shortFields.set('capture-title',{invalid:false,error:undefined});
   }
   try {
     const dirty = shortDirty();
-    if (dirty) localStorage.setItem(shortTask.key, JSON.stringify(shortTask.values()));
+    if (dirty || shortTask.temporary) localStorage.setItem(shortTask.key, JSON.stringify(shortTask.values()));
     else if (!discardShortDraft(shortTask)) return;
     shortStatus.textContent = dirty ? '尚未保存' : '';
   }
@@ -822,6 +828,7 @@ function saveShortTask(openSaved) {
   let reveal;
   const write = (async () => {
     await Promise.resolve();
+    updateInterrupt();
     shortForm.inert = true; shortSubmit.disabled = true; shortStatus.removeAttribute('data-state'); shortStatus.textContent = '正在保存…';
     try {
       const afterSave = await task.save();
@@ -843,6 +850,7 @@ function saveShortTask(openSaved) {
       return false;
     } finally {
       shortSaving = false;
+      updateInterrupt();
       shortForm.inert = false;
       shortSubmit.disabled = false;
       if (openSaved && shortTask === task) {
@@ -883,26 +891,47 @@ async function openCapture(initiative = null, opener = $('#new')) {
     catch (error) { notice(error.message); return; }
     if (openingId !== captureOpening || workspaceId !== rootKey || choosingWorkspace) return;
   }
-  const key = initiative ? `capture-draft:${workspaceId}:${initiative.entityId}` : `capture-draft:${workspaceId}`;
-  const readNote = path => note('read', {path, workspaceId});
-  const draft = !initiative && readShortDraft(key);
-  let savedCapture = null, attempt;
-  if (draft) {
+  let key, attempt, temporary = false;
+  if (initiative) key = `capture-draft:${workspaceId}:${initiative.entityId}`;
+  else {
     const workspace = workspaceGeneration, page = pageGeneration, opening = shortTaskOpening, request = noteLoadRequest;
-    const recovered = await recoverCaptureDraft(draft, readNote);
-    if (!recovered) savedCapture = draft;
-    if (openingId !== captureOpening || workspace !== workspaceGeneration || page !== pageGeneration || opening !== shortTaskOpening || request !== noteLoadRequest || workspaceId !== rootKey) return;
-    attempt = recovered?.attempt;
-    if (recovered && recovered !== draft) {
-      try { localStorage.setItem(key, JSON.stringify(recovered)); }
-      catch { notice('本机草稿未能保存，请重试。'); return; }
+    const owns = () => openingId === captureOpening && workspace === workspaceGeneration && page === pageGeneration
+      && opening === shortTaskOpening && request === noteLoadRequest && workspaceId === rootKey;
+    try {
+      const current = await resumeCapture(workspaceId, path => note('read', {path, workspaceId}), owns);
+      if (!owns()) return;
+      key = current.key;
+      temporary = current.temporary;
+      attempt = current.draft?.attempt;
+    } catch {
+      if (owns()) notice('无法恢复本机草稿，请重试。');
+      return;
     }
   }
   const title = () => $('#capture-title'), body = () => $('#capture-body');
   const values = () => captureValues(shortForm, attempt);
   const repository = initiatives.repository;
   let linkedRevision = null;
-  openShortTask({title: initiative ? '新建工作笔记' : '随手记', opener, quickCapture: !initiative, key, savedCapture, controls: captureControls(),
+  function interruptCapture() {
+    if (shortSaving || taskLeavePending() || !shortDirty() || workspaceId !== rootKey) return;
+    try {
+      const original = values();
+      localStorage.setItem(key, JSON.stringify(original));
+      const next = startTemporaryCapture(workspaceId, original);
+      key = shortTask.key = next.key;
+      attempt = undefined;
+      shortTask.interrupt = null;
+      shortTask.temporary = true;
+      shortFields.show(captureControls(next.draft));
+      shortTask.initial = shortInput();
+      shortDrawer.setTitle('临时记录');
+      shortStatus.textContent = '原草稿已保留。';
+      updateInterrupt();
+      body().focus();
+    } catch { shortStatus.textContent = '无法另记一条，请保留窗口并重试。'; }
+  }
+  openShortTask({title: initiative ? '新建工作笔记' : temporary ? '临时记录' : '随手记', opener, quickCapture: !initiative,
+    key, temporary, interrupt: !initiative && !temporary ? interruptCapture : null, controls: captureControls(),
     values, submit: '创建笔记', save: async () => {
       if (!title().value.trim() && !body().value.trim()) { shortFields.set('capture-title',{invalid:true,error:'请填写标题或正文。'}); return false; }
       if (workspaceId !== rootKey) throw Error('工作区已切换，请重新打开。');
