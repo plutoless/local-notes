@@ -4,9 +4,9 @@ body {
   grid-template-rows: minmax(0, 1fr) auto;
   background: var(--surface);
 }
-main { display: block; padding: 12px 20px 8px; }
+main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; padding: 12px 20px 8px; }
 #note-task-form {
-  height: 100%;
+  grid-row: 2;
   grid-template-rows: auto minmax(0, 1fr);
   gap: 8px;
 }
@@ -14,16 +14,18 @@ main { display: block; padding: 12px 20px 8px; }
 #note-task-form label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 #note-task-form #capture-title,
 #note-task-form #capture-body {
-  border-color: transparent;
+  border-color: var(--line);
   padding-inline: 6px;
   box-shadow: none;
   font-size: 16px;
 }
-#note-task-form #capture-title { border-radius: 0; border-bottom-color: var(--divider); font-weight: 600; }
+#note-task-form #capture-title { font-weight: 600; }
 #note-task-form #capture-body { flex: 1; min-height: 0; field-sizing: fixed; resize: none; }
-#note-task-form :is(input, textarea):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-#note-task-status:empty { display: none; }
-body.quick-capture-sheet #note-task-status:not(:empty) {
+#note-task-form :is(input, textarea):focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
+body.quick-capture-sheet #note-task-status[hidden] { display: none; }
+#note-task-status p { margin: 0; }
+#note-task-status pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+body.quick-capture-sheet #note-task-status[data-state="ready"]:not(:empty) {
   position: absolute;
   inset: auto 212px 8px 20px;
   max-height: 44px;
@@ -37,4 +39,9 @@ body.quick-capture-sheet #note-task-status:not(:empty) {
   color: var(--muted);
   line-height: 22px;
 }
-body.quick-capture-sheet #note-task-status[data-state="failed"]:not(:empty) { color: var(--danger); }
+body.quick-capture-sheet #note-task-status[data-state="failed"]:not(:empty) {
+  max-height: 32dvh;
+  overflow: auto;
+  color: var(--danger);
+  margin-bottom: 8px;
+}

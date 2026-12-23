@@ -217,6 +217,9 @@ try:
     probe.wait("document.activeElement.id === 'global-search-input'")
     command(':escape')
     probe.wait("!document.querySelector('#global-search').open")
+    command("document.querySelector('nav [data-view=notes]').click()")
+    probe.wait("!!document.querySelector('#library-recent')")
+    command("document.querySelector('#library-recent').click()")
     command("addEventListener('reference-change', e => { if(e.detail) window.captured = e.detail; })")
     wait(lambda: command(':loads') > 0, 'panel page did not load')
     if not args.no_activation:
@@ -264,6 +267,8 @@ try:
     assert len(notes) == 1 and notes[0].read_text() == '# 无标题\n\nSynthetic Alpha'
     probe.wait('!!window.captured')
     assert command('return window.captured.path') == str(notes[0].relative_to(out/'Sync'))
+    probe.wait("document.querySelector('#items [data-path]')?.dataset.path === window.captured.path")
+    assert command("return [...document.querySelectorAll('#items [data-path]')].filter(el => el.dataset.path === window.captured.path).length") == 1
     print('PASS registered, search, panel, DOM focus, resume, Command-Return, single Note and refresh')
     print('SKIP cross-application activation and focus return' if args.no_activation else 'PASS cross-application activation and focus return')
     open_capture('')
@@ -357,7 +362,21 @@ try:
     assert sorted(f.read_text() for f in notes.glob('*.md')) == [
         '# 无标题\n\nLater B', '# 无标题\n\nLater D', '# 无标题\n\nSubmitted A', '# 无标题\n\nSubmitted C']
     open_capture('')
+    type_body('Lost receipt')
+    hold_reply()
+    command(':save')
+    wait(lambda: panel('return !!window.resume'), 'create reply was not held')
+    saved = next(f for f in notes.glob('*.md') if f.read_text().endswith('Lost receipt'))
+    command(':hide')
+    interrupted_panel()
+    open_capture('')
     quit_app()
+    saved.rename(notes/'moved.md')
+    launch('Recovery')
+    open_capture('')
+    quit_app()
+    assert not saved.exists() and len(list(notes.glob('*.md'))) == 5
+    print('PASS verified draft stays cleared across a blank exit, file move and restart')
     print('PASS delayed successful reply retains later input, next capture is blank')
 finally:
     for child in [process, origin]:

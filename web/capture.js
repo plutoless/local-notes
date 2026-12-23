@@ -1,20 +1,21 @@
 import {noteFieldsView, taskFormView} from './assets/react-host.js';
 import {storageReceiptTimeout} from './actions.js';
 import {native} from './bridge.js';
-import {escapeInComposition} from './presentation.js';
+import {escapeInComposition, feedback} from './presentation.js';
 import {captureControls, captureValues, createCapture, newCapturePath, recoverCaptureDraft, sameCaptureDraft} from './task-drafts.js';
 
-const {form, status, submit} = taskFormView(document.querySelector('main'), document.querySelector('footer'), {
-  id: 'note-task-form', statusId: 'note-task-status', cancelId: 'hide-capture', cancel: hide
+const saveLabel = '保存  ⌘↩';
+const {form, status, submit, setSubmitLabel} = taskFormView(document.querySelector('main'), document.querySelector('footer'), {
+  id: 'note-task-form', statusId: 'note-task-status', cancelId: 'hide-capture', cancel: hide,
+  cancelLabel: '暂时收起', submitLabel: saveLabel
 });
-document.querySelector('#hide-capture').textContent = '暂时收起';
-submit.textContent = '保存  ⌘↩';
 const fields = noteFieldsView(form);
 const composing = escapeInComposition(document);
-let session, saving, opening = 0;
+let session, saving, retryToken, opening = 0;
 
-function report(message, failed = false) {
-  status.textContent = message;
+function report(message, failed = false, diagnostic = '') {
+  feedback(status, message, diagnostic);
+  status.hidden = !message;
   status.dataset.state = failed ? 'failed' : 'ready';
 }
 
@@ -44,6 +45,7 @@ window.releaseCapture = () => {
   if (saving || !persist()) return false;
   opening++;
   session = null;
+  retryToken = null;
   fields.show([]);
   return true;
 };
@@ -57,19 +59,29 @@ window.presentCapture = async token => {
   try {
     const {workspaceId} = await native('workspace', {}, storageReceiptTimeout);
     const key = 'capture-draft:' + workspaceId;
-    const stored = JSON.parse(localStorage.getItem(key));
+    const raw = localStorage.getItem(key);
+    const stored = JSON.parse(raw);
     const draft = stored && await recoverCaptureDraft(stored, path =>
       native('read', {workspaceId, path}, storageReceiptTimeout));
     if (request !== opening) return;
+    // Only retire the snapshot verified on disk. A later edit may already own this key.
+    if (localStorage.getItem(key) !== raw) throw Error('Draft changed during recovery');
+    if (stored && !draft) localStorage.removeItem(key);
+    retryToken = null;
+    setSubmitLabel(saveLabel);
     session = {key, workspaceId, token, attempt:draft?.attempt, edited:Boolean(draft && draft !== stored)};
     const controls = captureControls(draft || {});
-    fields.show(controls.map(field => ({...field, help:undefined, optional:false})));
-    form.elements['capture-title'].placeholder = '标题（可选）';
-    form.elements['capture-body'].placeholder = '记下想法…';
+    const placeholders = {'capture-title':'标题（可选）', 'capture-body':'记下想法…'};
+    fields.show(controls.map(field => ({...field, help:undefined, optional:false, placeholder:placeholders[field.id]})));
     report(draft ? '已恢复本机草稿。' : '');
     return focusBody();
-  } catch {
-    if (request === opening) report('无法读取工作区或本机草稿，请重试。', true);
+  } catch (error) {
+    if (request !== opening) return;
+    retryToken = token;
+    setSubmitLabel('重新载入');
+    report('无法读取工作区或本机草稿。请检查笔记目录后重新载入。', true, error.message);
+    submit.focus();
+    return true;
   }
 };
 
@@ -80,11 +92,16 @@ fields.onInput(() => {
 });
 
 function hide() {
-  if (session) return native('hideCapture', {token:session.token});
+  const token = session?.token ?? retryToken;
+  if (token) return native('hideCapture', {token});
 }
 
 async function save() {
-  if (saving || !session) return;
+  if (saving) return;
+  if (!session) {
+    if (retryToken) await window.presentCapture(retryToken);
+    return;
+  }
   const owner = session;
   let submitted = captureValues(form, owner.attempt);
   if (!submitted['capture-title'].trim() && !submitted['capture-body'].trim()) {
@@ -123,13 +140,13 @@ async function save() {
     }
     await native('captureSaved', {token:owner.token, workspaceId:owner.workspaceId, path:submitted['capture-path'], dismiss:!newer});
   } catch (error) {
-    report('保存未完成，请重试。' + error.message, true);
+    report('保存未完成，请检查笔记目录后重试。', true, error.message);
   } finally {
     saving = false;
     submit.disabled = false;
   }
 }
-form.onsubmit = event => { event.preventDefault(); save(); };
+form.onsubmit = event => { event.preventDefault(); if (!composing(event)) save(); };
 document.addEventListener('keydown', event => {
   if (composing(event)) return;
   if (event.key === 'Escape') { event.preventDefault(); hide(); }
