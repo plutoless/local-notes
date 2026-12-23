@@ -1,0 +1,2109 @@
+<!doctype html>
+<!-- Throwaway desktop prototype. Which of five layouts best balances fast writing with a visible Today plan?
+     Open this file directly with ?variant=A through E. Mock data is shared in memory only. -->
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>拾记 · 五种桌面设计</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body,
+    h1,
+    h2,
+    h3,
+    p,
+    ul,
+    ol {
+      margin: 0;
+    }
+    body {
+      background: #e4e6ea;
+      color: #252832;
+      font:
+        15px/1.55 -apple-system,
+        BlinkMacSystemFont,
+        'PingFang SC',
+        'Microsoft YaHei',
+        sans-serif;
+      -webkit-font-smoothing: antialiased;
+      --serif: 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif;
+    }
+    button,
+    input,
+    textarea {
+      font: inherit;
+      color: inherit;
+      background: none;
+      border: 0;
+      padding: 0;
+    }
+    button {
+      cursor: pointer;
+      text-align: left;
+      transition:
+        background 0.15s,
+        box-shadow 0.15s;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    button:hover {
+      background: color-mix(in srgb, currentColor 7%, transparent);
+    }
+    button:active {
+      transform: translateY(1px);
+    }
+    button:focus-visible,
+    input:focus-visible,
+    textarea:focus-visible,
+    [contenteditable]:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    svg {
+      display: block;
+      flex: none;
+    }
+    .ico {
+      width: 19px;
+      height: 19px;
+      stroke-width: 1.75;
+      fill: none;
+      stroke: currentColor;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    b,
+    strong {
+      font-weight: 600;
+    }
+    h1,
+    h2,
+    h3 {
+      line-height: 1.36;
+      font-weight: 650;
+    }
+    h1 {
+      font-size: 32px;
+      letter-spacing: -0.8px;
+    }
+    h2 {
+      font-size: 21px;
+    }
+    h3 {
+      font-size: 17px;
+    }
+    small,
+    .small {
+      font-size: 13px;
+    }
+    small,
+    .muted,
+    .soft {
+      color: var(--muted);
+    }
+    .small .ico,
+    small .ico {
+      width: 16px;
+      height: 16px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .grow {
+      flex: 1;
+      min-width: 0;
+    }
+    .col {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+    }
+    .scroll {
+      overflow: auto;
+      scrollbar-width: thin;
+      scrollbar-color: #8c919b44 transparent;
+      min-height: 0;
+    }
+    .truncate {
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      overflow: hidden;
+      min-width: 0;
+    }
+    .clip {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      background: var(--accent);
+      border-radius: 50%;
+    }
+    .vline {
+      height: 19px;
+      width: 1px;
+      background: var(--line);
+      margin: 0 4px;
+    }
+    .icoBtn {
+      width: 35px;
+      height: 35px;
+      border-radius: 8px;
+    }
+    .primary {
+      background: var(--accent);
+      color: var(--on, #fff);
+      padding: 0 15px;
+      height: 37px;
+      line-height: 1;
+      border-radius: 9px;
+      font-size: 14px;
+      font-weight: 550;
+    }
+    .primary:hover {
+      background: color-mix(in srgb, var(--accent) 90%, #000);
+    }
+    .sub {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .sub svg {
+      width: 16px;
+      height: 16px;
+    }
+    .text {
+      font-size: 14px;
+      color: var(--accent);
+      padding: 6px 8px;
+      border-radius: 6px;
+    }
+    .lights {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex: none;
+    }
+    .lights i {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #ff605c;
+      border: 1px solid #0000000a;
+    }
+    .lights i + i {
+      background: #ffbd44;
+    }
+    .lights i + i + i {
+      background: #00ca4e;
+    }
+    .brand {
+      display: flex;
+      gap: 9px;
+      align-items: center;
+      font-size: 18px;
+      font-weight: 650;
+    }
+    .mark {
+      width: 27px;
+      height: 27px;
+      color: var(--accent);
+    }
+    .heading {
+      height: 66px;
+      flex: none;
+      display: flex;
+      align-items: center;
+      padding: 0 25px;
+      gap: 14px;
+    }
+    .search {
+      height: 38px;
+      min-width: 0;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      color: var(--muted);
+      background: var(--sheet);
+      font-size: 14px;
+      justify-content: start;
+      padding: 0 12px;
+    }
+    .search kbd,
+    .key {
+      font:
+        12px -apple-system,
+        BlinkMacSystemFont,
+        sans-serif;
+      margin-left: auto;
+      color: var(--muted);
+    }
+    .tag {
+      background: var(--light);
+      color: var(--accent);
+      padding: 3px 9px;
+      font-size: 12px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    .tag .ico {
+      width: 13px;
+      height: 13px;
+    }
+    .check {
+      display: block;
+      flex: none;
+      width: 17px;
+      height: 17px;
+      border: 1.5px solid #929caa;
+      border-radius: 5px;
+    }
+    .done .check {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--on, #fff);
+    }
+    .check .ico {
+      width: 14px;
+      height: 14px;
+      stroke-width: 2.6;
+    }
+    .done .taskText {
+      text-decoration: line-through;
+      color: var(--muted);
+    }
+    .task {
+      display: flex;
+      justify-content: start;
+      width: 100%;
+      padding: 9px 0;
+      border-radius: 6px;
+      gap: 11px;
+      font-size: 14px;
+    }
+    .task small {
+      margin-left: auto;
+      font-variant-numeric: tabular-nums;
+    }
+    .divider {
+      height: 1px;
+      background: var(--line);
+      margin: 16px 0;
+    }
+    .art {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      display: block;
+      border-radius: inherit;
+    }
+    .art svg {
+      width: 100%;
+      height: 100%;
+    }
+    .hero {
+      width: 100%;
+      height: 177px;
+      margin: 23px 0;
+      border-radius: 10px;
+      overflow: hidden;
+      display: block;
+    }
+    .body {
+      font-size: 16px;
+      line-height: 1.95;
+      letter-spacing: 0.15px;
+      overflow-wrap: anywhere;
+    }
+    .body h3 {
+      margin: 24px 0 10px;
+      font-size: 19px;
+    }
+    .body p + p {
+      margin-top: 14px;
+    }
+    .body p,
+    .title {
+      outline: none !important;
+    }
+    .title {
+      overflow-wrap: anywhere;
+    }
+    .foot {
+      padding: 13px 25px;
+      border-top: 1px solid var(--line);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .noteActions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .noteActions .icoBtn {
+      color: var(--muted);
+    }
+    .today {
+      padding: 8px 11px;
+      border-radius: 9px;
+      gap: 9px;
+      font-size: 14px;
+    }
+    .pill {
+      font-size: 12px;
+      font-weight: 600;
+      border-radius: 6px;
+      padding: 1px 7px;
+      color: var(--accent);
+      background: var(--light);
+    }
+    .today .ico {
+      width: 17px;
+      height: 17px;
+    }
+    .activeStar svg {
+      fill: #e3a54c;
+      color: #e3a54c;
+    }
+    #viewport {
+      position: relative;
+      margin: auto;
+    }
+    #app {
+      position: relative;
+      color: var(--ink);
+      background: var(--sheet);
+      width: 1280px;
+      height: 820px;
+      overflow: hidden;
+      transform-origin: top left;
+      --sheet: #fff;
+      --ink: #212b39;
+      --muted: #758195;
+      --accent: #3267cf;
+      --light: #e7efff;
+      --line: #e5e9f0;
+      --bg: #f4f6fa;
+      display: flex;
+      isolation: isolate;
+    }
+    body {
+      overflow-x: hidden;
+    }
+    #frame {
+      display: grid;
+      place-items: center;
+      width: 100%;
+      min-height: calc(100dvh - 72px);
+      padding-top: 8px;
+    }
+    #switcher {
+      position: fixed;
+      left: 50%;
+      bottom: max(10px, env(safe-area-inset-bottom));
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 6px;
+      background: #202127;
+      color: white;
+      border: 1px solid #ffffff20;
+      box-shadow: 0 5px 20px #0003;
+      border-radius: 16px;
+      font-size: 13px;
+      white-space: nowrap;
+    }
+    #switcher button {
+      padding: 8px 12px;
+      border-radius: 10px;
+      height: 36px;
+      gap: 6px;
+    }
+    #switcher button.on {
+      color: #202127;
+      background: #fff;
+      font-weight: 600;
+    }
+    #switcher .ico {
+      width: 16px;
+      height: 16px;
+    }
+    #switcher button:hover:not(.on) {
+      background: #ffffff24;
+    }
+    #switcher small {
+      padding: 0 8px;
+      color: #c9cbd1;
+    }
+    #hint {
+      display: none;
+      text-align: center;
+      color: #525867;
+      font-size: 13px;
+      margin-top: 20px;
+    }
+    #app {
+      border-radius: 14px;
+      box-shadow:
+        0 1px 3px #0002,
+        0 8px 28px #26314314;
+    }
+    body:has(.D) {
+      background: #111419;
+    }
+    body:has(.B) {
+      background: #e3ded4;
+    }
+    body:has(.E) {
+      background: #dbe1dc;
+    }
+    body:has(.C) {
+      background: #e6e4e1;
+    }
+    @media (max-width: 780px) {
+      #switcher button {
+        padding: 8px 10px;
+      }
+      #switcher button:not(.on) span,
+      #switcher small {
+        display: none;
+      }
+      #switcher {
+        gap: 0;
+      }
+      #frame {
+        min-height: 0;
+        padding-top: 4vh;
+      }
+      #hint {
+        display: block;
+      }
+      body:has(.D) #hint {
+        color: #ccc;
+      }
+    }
+    /* A — editor and recents */
+    .leftA {
+      background: #f3f6fa;
+      border-right: 1px solid var(--line);
+      width: 326px;
+      flex: none;
+    }
+    .leftA .heading {
+      height: 72px;
+      padding: 0 23px;
+      gap: 17px;
+    }
+    .leftA .brand {
+      font-size: 17px;
+    }
+    .leftA .search {
+      margin: 3px 20px 12px;
+    }
+    .leftA .today {
+      margin: 0 20px 10px;
+      background: #e4edfc;
+      color: #265cb4;
+      justify-content: start;
+      padding: 12px 13px;
+    }
+    .leftA .today .pill {
+      background: #fff9;
+    }
+    .group {
+      margin: 15px 15px 5px;
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .listA {
+      padding: 0 10px 14px;
+    }
+    .listA button {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      width: 100%;
+      gap: 6px;
+      padding: 14px 15px;
+      border-radius: 10px;
+    }
+    .listA .selected {
+      background: #fff;
+      box-shadow:
+        0 1px 6px #152e5812,
+        0 0 0 1px #e2e9f5;
+    }
+    .selected strong {
+      color: var(--accent);
+    }
+    .listA button p {
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .leftA .foot {
+      height: 53px;
+      padding: 0 21px;
+      font-size: 13px;
+    }
+    .A .page {
+      padding: 22px 0 46px;
+      width: min(710px, 82%);
+      margin: auto;
+    }
+    .A .page .sub {
+      margin-top: 14px;
+      gap: 13px;
+    }
+    .A .page .hero {
+      height: 192px;
+      margin: 27px 0 24px;
+    }
+    .A .body h3 {
+      margin-top: 22px;
+    }
+    .A .heading.main {
+      border-bottom: 1px solid #edf0f4;
+      gap: 10px;
+    }
+    .A .editor > .foot {
+      border: 0;
+      padding: 13px 36px;
+    }
+    .A .page .task {
+      padding: 5px 0;
+      font-size: 15px;
+    }
+    .A .page h1 {
+      font-size: 33px;
+    }
+    .A .leftA .primary {
+      height: 32px;
+      width: 32px;
+      padding: 0;
+    }
+
+    /* B — calendar journal */
+    #app.B {
+      --ink: #39352f;
+      --sheet: #fffefb;
+      --bg: #f8f5ee;
+      --muted: #8b8176;
+      --line: #e9e3d8;
+      --accent: #b74e2d;
+      --light: #f9e7db;
+    }
+    .B .shell {
+      width: 336px;
+      flex: none;
+      border-right: 1px solid var(--line);
+      background: var(--bg);
+      padding: 0 30px;
+    }
+    .B .shell .heading {
+      padding: 0;
+      gap: 23px;
+      height: 69px;
+    }
+    .B .shell .mark {
+      display: none;
+    }
+    .B .brand {
+      font-size: 17px;
+    }
+    .bigdate {
+      font:
+        62px/1.1 Georgia,
+        serif;
+      letter-spacing: -2px;
+      margin-right: 5px;
+    }
+    .calendar {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      margin: 15px 0 10px;
+      gap: 5px 2px;
+    }
+    .calendar > * {
+      text-align: center;
+      justify-self: center;
+      font:
+        14px/34px -apple-system,
+        sans-serif;
+      font-variant-numeric: tabular-nums;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      position: relative;
+    }
+    .calendar span {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .calendar .lightday {
+      opacity: 0.3;
+    }
+    .calendar .withNotes:after {
+      content: '';
+      position: absolute;
+      bottom: 1px;
+      background: currentColor;
+      width: 4px;
+      height: 4px;
+      border-radius: 5px;
+      left: 15px;
+    }
+    .calendar .cur {
+      background: var(--accent);
+      color: #fff;
+    }
+    .calendar .cur:after {
+      display: none;
+    }
+    .B .heading.main {
+      padding: 0 40px;
+      gap: 22px;
+      border-bottom: 1px solid var(--line);
+    }
+    .B .heading .picked {
+      box-shadow: inset 0 -2px var(--accent);
+      color: var(--accent);
+      height: 100%;
+      font-weight: 600;
+    }
+    .B .stream {
+      width: 740px;
+      margin: auto;
+      padding: 31px 0 80px;
+    }
+    .stream h1 {
+      font: 700 34px var(--serif);
+    }
+    .B .shell h3 {
+      font-size: 16px;
+    }
+    .B .task {
+      padding: 10px 0;
+    }
+    .B .shell .foot {
+      padding-inline: 0;
+    }
+    .B .datehead {
+      align-items: baseline;
+      margin-bottom: 18px;
+    }
+    .jot {
+      border: 1px solid #e4dacf;
+      background: #fff;
+      padding: 14px 17px 10px;
+      box-shadow: 0 2px 4px #6b523709;
+      border-radius: 12px;
+      margin: 0 0 26px 79px;
+    }
+    .jot textarea {
+      outline: none !important;
+      width: 100%;
+      resize: none;
+      height: 48px;
+      font-size: 15px;
+    }
+    .B .jot .primary {
+      height: 30px;
+      border-radius: 7px;
+      font-size: 13px;
+    }
+    .entry {
+      display: grid;
+      grid-template-columns: 75px 1fr;
+      width: 100%;
+      align-items: start;
+      gap: 0;
+      justify-content: stretch;
+      border-radius: 8px;
+    }
+    .time {
+      font:
+        14px/26px ui-monospace,
+        Menlo,
+        monospace;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .entry .story {
+      padding: 0 0 26px 26px;
+      min-height: 136px;
+      position: relative;
+      border-left: 1px solid #e4dacf;
+    }
+    .story:before {
+      content: '';
+      width: 7px;
+      height: 7px;
+      background: var(--accent);
+      box-shadow: 0 0 0 5px var(--sheet);
+      border-radius: 50%;
+      position: absolute;
+      left: -4px;
+      top: 9px;
+    }
+    .story p {
+      margin: 8px 0 12px;
+      color: #685f56;
+      line-height: 1.8;
+    }
+    .story h2 {
+      font: 700 21px/1.4 var(--serif);
+    }
+    .story .hero {
+      height: 135px;
+      margin: 13px 0 11px;
+    }
+    .B .search {
+      width: 198px;
+      height: 34px;
+      background: var(--bg);
+      border: 0;
+    }
+    .B .task .check {
+      border-radius: 50%;
+    }
+    .B .task small {
+      font-size: 12px;
+    }
+    .B .brand:before {
+      content: '';
+      background: var(--accent);
+      width: 11px;
+      height: 16px;
+      clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 74%, 0 100%);
+    }
+    /* C — visual notes */
+    #app.C {
+      --ink: #242525;
+      --muted: #717370;
+      --accent: #262926;
+      --light: #f0f0eb;
+      --line: #e3e4df;
+      --bg: #f7f7f3;
+      --sheet: #fffffd;
+      background: var(--bg);
+      flex-direction: column;
+    }
+    .C .heading {
+      border-bottom: 1px solid var(--line);
+      gap: 25px;
+      padding: 0 32px;
+      background: var(--sheet);
+      height: 71px;
+    }
+    .C .heading .brand {
+      margin-left: 8px;
+    }
+    .C .heading .search {
+      width: 270px;
+      background: #f6f6f4;
+      border: 0;
+    }
+    .C .heading .today {
+      padding: 8px 0;
+    }
+    .C .today .pill {
+      background: #f9e496;
+    }
+    .C .gallery {
+      padding: 31px 54px 60px;
+    }
+    .C h1 {
+      font-size: 30px;
+    }
+    .C .head {
+      margin-bottom: 26px;
+      gap: 18px;
+    }
+    .filters {
+      gap: 6px;
+    }
+    .filters button {
+      border-radius: 50px;
+      font-size: 14px;
+      padding: 6px 16px;
+      color: var(--muted);
+    }
+    .filters .sel {
+      background: var(--ink);
+      color: white;
+    }
+    .tiles {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 21px;
+    }
+    .tile {
+      background: white;
+      border-radius: 15px;
+      overflow: hidden;
+      border: 1px solid #0000000d;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0;
+      justify-content: start;
+      height: 306px;
+      box-shadow: 0 2px 4px #232c2b05;
+      transition:
+        transform 0.2s,
+        box-shadow 0.2s;
+    }
+    .tile:hover {
+      box-shadow: 0 8px 20px #17231f13;
+      transform: translateY(-3px);
+      background: #fff;
+    }
+    .tile .cover {
+      height: 149px;
+      flex: none;
+      overflow: hidden;
+    }
+    .tile .copy {
+      padding: 18px 21px 17px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+    }
+    .tile h2 {
+      font-size: 19px;
+      margin-bottom: 7px;
+    }
+    .tile p {
+      font-size: 14px;
+      color: #666b66;
+      line-height: 1.65;
+    }
+    .tile .sub {
+      font-size: 12px;
+      margin-top: auto;
+    }
+    .tile.quote .copy {
+      padding: 25px 27px 20px;
+    }
+    .tile.quote h2 {
+      font-size: 16px;
+      font-weight: 550;
+    }
+    .tile.quote p {
+      font: 600 22px/1.7 var(--serif);
+      color: var(--ink);
+      -webkit-line-clamp: 4;
+      padding: 0;
+    }
+    .tile.quote .quotation {
+      font: 56px/0.9 Georgia;
+      color: #95652e;
+      height: 37px;
+      margin: 16px 0 0;
+    }
+    .tile .swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+    }
+    .tile .tickline {
+      border-bottom: 1px solid #0001;
+      display: flex;
+      gap: 10px;
+      font-size: 15px;
+      align-items: center;
+      padding: 10px 0;
+    }
+    .tile .tickline + .tickline {
+      border-bottom: 0;
+    }
+    .tile .tickline svg {
+      width: 16px;
+    }
+    .C .tile .minihead {
+      font-size: 20px;
+      margin-bottom: 12px;
+    }
+    .tile .sub .ico {
+      width: 14px;
+      height: 14px;
+    }
+    .tile .taskText {
+      color: var(--ink);
+    }
+    .C .tiles.dense {
+      grid-template-columns: 1fr;
+      gap: 9px;
+    }
+    .dense .tile {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      width: 100%;
+      height: 98px;
+    }
+    .dense .tile .copy {
+      padding: 12px 18px;
+      gap: 0;
+      min-width: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+    }
+    .dense .tile .cover {
+      height: 96px;
+      width: 164px;
+    }
+    .dense .tile h2 {
+      margin: 0;
+      font: 600 17px/1.5 inherit;
+    }
+    .dense .tile p {
+      font:
+        14px/1.5 -apple-system,
+        sans-serif;
+      -webkit-line-clamp: 1;
+      grid-row: 2;
+    }
+    .dense .tile .sub {
+      margin: 0;
+      gap: 12px;
+    }
+    .dense .tile .quotation,
+    .dense .tickline {
+      display: none;
+    }
+    /* D — focused writing */
+    #app.D {
+      --ink: #e1e1df;
+      --muted: #a3a4ac;
+      --line: #36383e;
+      --light: #3c362b;
+      --sheet: #1c1e23;
+      --bg: #26282d;
+      --accent: #edbc74;
+      --on: #211c18;
+      flex-direction: column;
+    }
+    .D .heading {
+      padding: 0 29px;
+      gap: 15px;
+    }
+    .D .heading .lights {
+      margin-right: 23px;
+    }
+    .D .heading .today {
+      border: 1px solid var(--line);
+      padding: 6px 12px;
+    }
+    .D .heading .icoBtn {
+      color: var(--muted);
+    }
+    .D .heading .icoBtn:hover {
+      color: white;
+    }
+    .D .manuscript {
+      width: 695px;
+      margin: 0 auto;
+      padding: 49px 0 96px;
+      position: relative;
+    }
+    .D .manuscript h1 {
+      font: 600 41px/1.5 var(--serif);
+      letter-spacing: 2px;
+      margin: 10px 0 9px;
+      color: #f5f1e9;
+    }
+    .D .manuscript .body {
+      font: 18px/2.04 var(--serif);
+      color: #d0d0ce;
+      letter-spacing: 0.7px;
+    }
+    .D .manuscript .body h3 {
+      color: #f2ece0;
+      font-size: 21px;
+      font-weight: 600;
+      margin: 27px 0 9px;
+    }
+    .D .manuscript .sub {
+      margin-bottom: 34px;
+      gap: 14px;
+    }
+    .D .manuscript blockquote {
+      font: 18px/1.95 var(--serif);
+      color: #e0bc84;
+      padding: 0 22px;
+      border-left: 2px solid #cd9e61;
+      margin: 27px 0;
+    }
+    .D .foot {
+      height: 51px;
+      padding: 0 32px;
+      gap: 17px;
+      color: #969aa4;
+    }
+    .D .outline {
+      position: absolute;
+      left: 46px;
+      top: 211px;
+      gap: 8px;
+      align-items: start;
+      color: #717781;
+    }
+    .outline button {
+      font-size: 13px;
+      justify-content: start;
+      padding: 7px 0;
+      gap: 12px;
+    }
+    .outline button:before {
+      content: '';
+      height: 1px;
+      width: 17px;
+      background: currentColor;
+    }
+    .outline button:first-of-type {
+      color: #d4ae74;
+    }
+    .outline small {
+      margin-bottom: 11px;
+      font-size: 12px;
+      color: #90929b;
+    }
+    .D .manuscript .tag {
+      background: none;
+      color: var(--accent);
+      font-size: 13px;
+      letter-spacing: 1px;
+      padding: 0;
+    }
+    .D .manuscript .task {
+      font-size: 16px;
+      color: #cccbca;
+    }
+    .D .sidefile {
+      position: absolute;
+      right: 27px;
+      top: 210px;
+      width: 166px;
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      align-items: start;
+      gap: 13px;
+      padding: 10px;
+      text-align: left;
+      color: var(--muted);
+    }
+    .D .sidefile .art {
+      height: 87px;
+      border-radius: 6px;
+      opacity: 0.84;
+    }
+    .D .sidefile small {
+      font-size: 12px;
+    }
+    .D .mode {
+      color: var(--accent);
+      gap: 7px;
+    }
+
+    /* E — project workbench */
+    #app.E {
+      --ink: #233832;
+      --muted: #73827c;
+      --light: #e2eee6;
+      --accent: #226449;
+      --line: #e3e9e5;
+      --sheet: #fff;
+      --bg: #f3f6f3;
+    }
+    .E .rail {
+      width: 226px;
+      flex: none;
+      background: #173d34;
+      color: #eaf3ec;
+      padding: 0 15px;
+      --muted: #a9c6b9;
+      --accent: #c6efd3;
+      --line: #ffffff20;
+    }
+    .rail .lights {
+      height: 52px;
+      margin-left: 10px;
+    }
+    .rail .brand {
+      margin: 15px 10px 27px;
+      font-size: 21px;
+    }
+    .rail .search {
+      background: #ffffff0c;
+      border-color: #ffffff1f;
+      margin: 0 1px 19px;
+    }
+    .rail .nav {
+      width: 100%;
+      padding: 11px 12px;
+      justify-content: start;
+      border-radius: 8px;
+      font-size: 14px;
+      gap: 12px;
+    }
+    .rail .nav:hover {
+      background: #ffffff12;
+    }
+    .rail .nav.sel {
+      background: #ffffff20;
+      font-weight: 600;
+    }
+    .rail .nav .num {
+      margin-left: auto;
+      color: #bed4cb;
+      font-size: 13px;
+    }
+    .rail .label {
+      font-size: 12px;
+      letter-spacing: 1px;
+      margin: 27px 10px 8px;
+      color: #9abcaf;
+    }
+    .E .heading {
+      height: 64px;
+      border-bottom: 1px solid var(--line);
+      padding: 0 38px;
+    }
+    .E .dash {
+      padding: 29px 42px 32px;
+    }
+    .E .projectTop {
+      margin-bottom: 26px;
+    }
+    .projectTop .sub {
+      margin-bottom: 10px;
+    }
+    .E h1 {
+      font-size: 30px;
+    }
+    .E .banner {
+      height: 160px;
+      display: flex;
+      background: #eaf1ec;
+      border-radius: 12px;
+      overflow: hidden;
+      margin-bottom: 31px;
+      isolation: isolate;
+      position: relative;
+    }
+    .banner .art {
+      width: 47%;
+      position: absolute;
+      height: 100%;
+      right: 0;
+      z-index: -1;
+      mask-image: linear-gradient(90deg, transparent, #000 55%);
+      border-radius: 0;
+    }
+    .banner .message {
+      padding: 23px 27px;
+      max-width: 65%;
+      font-size: 15px;
+    }
+    .banner p {
+      margin: 9px 0 11px;
+      line-height: 1.7;
+    }
+    .banner .text {
+      padding: 2px 0;
+      font-size: 13px;
+    }
+    .E .shelves {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+      gap: 34px;
+    }
+    .E .shelves h2 {
+      font-size: 18px;
+    }
+    .docrow {
+      width: 100%;
+      text-align: left;
+      padding: 17px 2px;
+      border-bottom: 1px solid var(--line);
+      gap: 14px;
+      justify-content: start;
+    }
+    .docrow p {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+    .docrow .badge {
+      width: 39px;
+      height: 45px;
+      background: var(--bg);
+      color: var(--accent);
+      border-radius: 7px;
+      display: grid;
+      place-items: center;
+    }
+    .docrow .badge svg {
+      width: 21px;
+      height: 21px;
+    }
+    .E .shelves > section {
+      min-width: 0;
+    }
+    .E .rightcol {
+      border-left: 1px solid var(--line);
+      padding-left: 30px;
+    }
+    .rightcol .task {
+      padding: 12px 0;
+    }
+    .rightcol .sub {
+      margin-top: 15px;
+    }
+    .rightcol .file {
+      width: 100%;
+      justify-content: start;
+      font-size: 14px;
+      gap: 12px;
+      padding: 9px 0;
+    }
+    .file svg {
+      color: var(--accent);
+    }
+    .rightcol .divider {
+      margin-block: 18px;
+    }
+    .E .track {
+      height: 5px;
+      background: #e7eee9;
+      margin: 17px 0 7px;
+      border-radius: 5px;
+      overflow: hidden;
+    }
+    .track span {
+      display: block;
+      background: #398763;
+      height: 100%;
+    }
+    .E .sectionHead {
+      height: 35px;
+      margin-bottom: 5px;
+    }
+    .E .dash .primary {
+      border-radius: 8px;
+    }
+    /* Shared prototype actions. */
+    #overlay:empty {
+      display: none;
+    }
+    #overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 20;
+      display: grid;
+      place-items: center;
+      background: #10192338;
+      backdrop-filter: blur(3px);
+    }
+    .panel {
+      width: 560px;
+      background: var(--sheet);
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      box-shadow: 0 24px 90px #1115;
+      max-height: 730px;
+      overflow: auto;
+      padding: 25px 30px;
+      animation: enter 0.15s ease-out;
+    }
+    .panel.wide {
+      width: 830px;
+      max-height: 755px;
+      padding: 23px 52px 40px;
+    }
+    .panel .top {
+      margin-bottom: 17px;
+    }
+    .panel .hero {
+      height: 175px;
+    }
+    .panel .body {
+      font-size: 16px;
+    }
+    .panel h1 {
+      font-size: 30px;
+    }
+    .panel .sub {
+      margin-top: 10px;
+    }
+    .panel input,
+    .panel textarea {
+      background: var(--bg);
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      padding: 12px 14px;
+      outline-offset: 0;
+    }
+    .panel textarea {
+      resize: none;
+      min-height: 176px;
+      line-height: 1.8;
+      margin: 14px 0;
+    }
+    .panel .task {
+      font-size: 16px;
+      padding: 14px 0;
+    }
+    .panel .docrow {
+      padding: 13px 4px;
+    }
+    .panel .menuBtn {
+      width: 100%;
+      justify-content: start;
+      gap: 14px;
+      padding: 13px;
+      border-radius: 8px;
+    }
+    .panel button small {
+      margin-left: auto;
+    }
+    .panel .searchResults {
+      max-height: 408px;
+      overflow: auto;
+      margin: 12px 0;
+    }
+    .panel .small {
+      line-height: 1.8;
+    }
+    .panel .strip {
+      background: var(--bg);
+      padding: 16px 19px;
+      border-radius: 10px;
+      line-height: 1.9;
+      margin: 13px 0;
+    }
+    .panel .datehead {
+      margin-bottom: 12px;
+    }
+    .panel .taskText {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    #toast {
+      position: absolute;
+      z-index: 25;
+      bottom: 45px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--ink);
+      color: var(--sheet);
+      border-radius: 10px;
+      padding: 10px 17px;
+      box-shadow: 0 5px 24px #0002;
+      font-size: 14px;
+      pointer-events: none;
+    }
+    #toast:empty {
+      display: none;
+    }
+    .panel .quicktag {
+      display: flex;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+    .panel .task small {
+      flex: none;
+    }
+    .panel .tag {
+      margin-right: 4px;
+    }
+    .panel .icoBtn {
+      border: 1px solid var(--line);
+    }
+    .panel .menuBtn > .ico:first-child {
+      color: var(--accent);
+    }
+    .panel .body blockquote {
+      margin: 16px 0;
+      border-left: 3px solid var(--line);
+      padding-left: 14px;
+    }
+    .panel .filehero {
+      height: 370px;
+      overflow: hidden;
+      border-radius: 12px;
+    }
+    #app .panel .body {
+      color: var(--ink);
+    }
+    @keyframes enter {
+      from {
+        opacity: 0.5;
+        transform: translateY(5px);
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        transition: none !important;
+        animation: none !important;
+      }
+    }
+    @media (max-width: 460px) {
+      #switcher button {
+        padding: 7px 8px;
+        font-size: 12px;
+      }
+      #switcher .icoBtn {
+        width: 30px;
+      }
+    }
+    @media (orientation: landscape) and (max-height: 530px) {
+      #frame {
+        padding-top: 6px;
+      }
+      #hint {
+        display: none;
+      }
+    }
+    .panel .docrow {
+      display: flex;
+    }
+    .panel .docrow .grow {
+      min-width: 0;
+    }
+    .outline button {
+      max-width: 190px;
+      overflow-wrap: anywhere;
+    }
+    .entry .story,
+    .tile .copy {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+  </style>
+  <div id="frame">
+    <div id="viewport"><div id="app"></div></div>
+  </div>
+  <div id="hint">桌面原型 · 可双指放大，或横屏查看</div>
+  <nav id="switcher" aria-label="设计方案"></nav>
+  <script>
+    const $ = (s) => document.querySelector(s),
+      app = $('#app');
+    const esc = (s) =>
+      String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+    const names = { A: '轻盈双栏', B: '日历手帐', C: '灵感画廊', D: '沉浸写作', E: '项目工作台' };
+    let v = (new URL(location.href).searchParams.get('variant') || 'A').toUpperCase();
+    if (!Object.hasOwn(names, v)) v = 'A';
+    const paths = {
+      new: 'M12 5v14M5 12h14',
+      write: 'M14 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M9 15l4-1 9-9-3-3-9 9zM17 4l3 3',
+      search: 'M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0m-2 6 5 5',
+      check: 'm5 12 5 5L20 6',
+      box: 'M21 12a9 9 0 1 1-9-9q2 0 3 .5M8 11l4 4 9-10',
+      calendar: 'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2M7 3v4m10-4v4M3 10h18M8 14h2v2H8z',
+      next: 'm9 5 7 7-7 7',
+      prev: 'm15 5-7 7 7 7',
+      down: 'm5 9 7 7 7-7',
+      close: 'M6 6l12 12M6 18 18 6',
+      dot: 'M5 12h.1m6.9 0h.1m6.9 0h.1',
+      star: 'm12 2 3 6.5 7 1-5 5 1.3 7-6.3-3.4-6.3 3.4 1.3-7-5-5 7-1z',
+      file: 'M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h5',
+      book: 'M6 3h13v18H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM4 17h15M9 7h6',
+      folder: 'M3 5h7l2 2h9v13H3zM3 10h18',
+      clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+      tag: 'M3 3h9l10 10-9 9L3 12zm5 5h.01',
+      clip: 'm21 11-8 8a6 6 0 1 1-9-9l8-8a4 4 0 0 1 6 6L9 17a2 2 0 0 1-3-3l8-8',
+      image: 'M3 4h18v16H3zM3 17l6-6 4 4 3-3 5 5M15 8h.1',
+      grid: 'M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h7v7h-7z',
+      list: 'M4 6h16M4 12h16M4 18h16',
+      arr: 'M5 12h14m-6-6 6 6-6 6',
+      setting: 'M4 7h4m4 0h8M4 17h8m4 0h4M8 4h4v6H8zm4 10h4v6h-4z',
+      panel: 'M3 4h18v16H3zM9 4v16',
+      spark: 'm10 4 2.5 6 6 2.5-6 2.5-2.5 6-2.5-6-6-2.5 6-2.5zM19 2v6m-3-3h6',
+      sync: 'M21 9A9 9 0 0 0 5 6L3 9m0-6v6h6M3 15a9 9 0 0 0 16 3l2-3m0 6v-6h-6',
+      pin: 'M15 3l6 6-6 1-4 6-4-4 6-4zM9 14l-6 7',
+      mount: 'M2 19 9 6l4 7 3-5 6 11z',
+      eye: 'M2 12q10-15 20 0-10 15-20 0M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+      sun: 'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',
+      flag: 'M5 21V4q4-3 8 0t8 0v10q-4 3-8 0t-8 0',
+      square: 'M4 4h16v16H4z',
+      menu: 'M3 7h18M3 12h18M3 17h18',
+    };
+    function I(n) {
+      return `<svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="${paths[n]}" ${n === 'dot' ? 'style="stroke-width:3.6"' : ''}/></svg>`;
+    }
+    const btn = (a, t, cls = '', label = '') =>
+      `<button data-do="${a}" class="${cls}" ${label ? `aria-label="${esc(label)}" title="${esc(label)}"` : ''}>${t}</button>`;
+    const ib = (a, i, t, cls = '') => btn(a, I(i), 'icoBtn ' + cls, t);
+    const lights = '<div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>',
+      gap = '<div class="grow"></div>',
+      bar = '<div class="vline"></div>';
+    const brand = `<div class="brand"><svg class="mark" viewBox="0 0 32 32" fill="none"><path d="M2 8Q2 4 6 4H17L27 14V25Q27 29 23 29H6Q2 29 2 25Z" fill="currentColor"/><path d="M17 4V13H26M8 17h10m-10 5h7" stroke="white" stroke-width="2" stroke-linecap="round" opacity=".92"/><path d="M22 3l7 7" stroke="currentColor" stroke-width="3.8" stroke-linecap="round"/></svg>拾记</div>`;
+
+    let serial = 0;
+    function art(kind = 0) {
+      const id = 'art' + ++serial;
+      let seed = 161;
+      const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      const repeat = (n, fn) => Array.from({ length: n }, (_, i) => fn(i)).join('');
+      const P = (d, c) => `<path d="${d}" fill="${c}"/>`;
+      const tree = (x, y, h, c) =>
+        `<g transform="translate(${x},${y}) scale(${h / 60})" fill="${c}"><path d="M-1 0h3v-50h-3zM0-60l-8 21 4-1-10 17 7-2-11 17L0-11l17 4-9-17 6 3-9-19 4 2z"/></g>`;
+      let drawing = `<defs><linearGradient id="sky${id}" x2="0" y2="1"><stop stop-color="#a5cdd9"/><stop offset="1" stop-color="#ffefcd"/></linearGradient><linearGradient id="sea${id}" x2="0" y2="1"><stop stop-color="#78b9bd"/><stop offset="1" stop-color="#30778c"/></linearGradient></defs>
+ <rect width="1000" height="380" fill="url(#sky${id})"/><circle cx="343" cy="135" r="49" fill="#fff4cf"/>
+ <g fill="#fff9e5" opacity=".9"><path d="M0 64h74q32-24 60 0 50-9 63 5l105 6H0zM420 109h38q15-9 35-6 14-14 42 1 23-5 45 5l85 4H404zM747 65h107q39-39 80-14 22-14 66-13v34z"/></g>
+ ${P('M0 95 52 104 70 100 147 135 217 145 264 165 376 181 0 181z', '#84adb7')}
+ ${P('M0 124 65 135 72 140 127 149 155 165 220 177 0 186z', '#548a9e')}
+ ${P('M470 177 530 165 547 158 582 160 630 140 670 142 743 118 866 116 985 142 1000 180z', '#8bafb0')}
+ <rect y="177" width="1000" height="203" fill="url(#sea${id})"/>
+ ${repeat(94, () => `<path d="M${rnd() * 800} ${180 + rnd() * 200}h${8 + rnd() * 89}" stroke="#d8efe3" stroke-width="${0.5 + rnd() * 2.5}" opacity=".4"/>`)}
+ ${repeat(32, () => `<path d="M${269 + rnd() * 120} ${180 + rnd() * 120}h${5 + rnd() * 43}" stroke="#fff4cd" stroke-width="${1 + rnd() * 2}" opacity=".79"/>`)}
+ <g stroke="#244b59" stroke-width="2" fill="none" stroke-linecap="round"><path d="M427 70q9 0 14 7 3-7 12-8M462 84q5 0 9 5 3-5 9-5M397 93q6-1 10 4 3-6 9-6"/></g>
+ <g transform="translate(222 206)"><path d="M0 0l-15 21h15zM3-9v30h18z" fill="#fff8d6"/><path d="M-17 24h41l-6 5h-29z" fill="#394d5f"/></g>
+ ${P('M1000 150 925 123 859 148 783 153 752 166 698 172 650 188 606 190 592 199 549 205 522 222 479 234 527 239 582 232 620 245 684 235 715 252 1000 283z', '#234d55')}
+ ${P('M575 214 632 191 692 181 818 140 1000 130V329L779 260 693 209z', '#65836c')}
+ <g transform="translate(707,62)"><path d="M-15 104L-9 29H9L18 104Z" fill="#fff8d8"/><path d="M3 28H9L18 104H7Z" fill="#d6cead"/><path d="M-12 55H12L14 72H-13Z" fill="#d25436"/><path d="M-13 26H13V31H-13Z M-9 10H9V26H-9Z M-3 104V89H3V104 M-2 42h4v7h-4Z" fill="#173a49"/><path d="M-6 14H-1V23H-6ZM1 14H6V23H1Z" fill="#ffd575"/><path d="M-14 11 0 1 14 11Z" fill="#b6422a"/><path d="M0 2v-9" stroke="#18465a" stroke-width="2"/><path d="M18 80h48v23H18z" fill="#fff5d9"/><path d="M12 81l10-13h38l12 13z" fill="#c74c32"/><path d="M27 91h8v12h-8zm15-3h7v7h-7zm12 0h7v7h-7z" fill="#305366"/></g>
+ ${repeat(20, (i) => tree(785 + i * 12, 161 - i * 0.4, 28 + rnd() * 65, '#2e5c52'))}
+ ${P('M1000 114Q806 151 737 168T564 205L690 187Q833 201 728 226T546 299L410 380H1000Z', '#9ea765')}
+ ${P('M727 167Q919 194 773 237T633 380H483Q547 308 674 266T816 200Q829 186 727 167Z', '#f1d89d')}
+ ${P('M0 321 51 328 129 294 190 321 292 307 353 328 452 312 552 330 619 377 0 380z', '#477269')}
+ ${P('M1000 192Q897 193 855 256T686 329L616 380H1000Z', '#39634e')}
+ ${repeat(27, (i) => tree(i * 10 - 20, 376 - rnd() * 30, 35 + rnd() * 114, '#194d50'))}
+ ${repeat(22, (i) => tree(820 + i * 12, 345 - rnd() * 39, 55 + rnd() * 120, '#164548'))}
+ ${P('M0 273Q83 291 143 341L212 330Q355 316 488 380H0ZM1000 245Q891 260 817 325L750 342 673 380H1000Z', '#103c40')}
+ ${repeat(108, (i) => `<circle cx="${i % 2 ? rnd() * 360 : 820 + rnd() * 190}" cy="${331 + rnd() * 51}" r="${rnd() * 3 + 0.6}" fill="${['#ec9b47', '#f3cb72', '#68926a'][i % 3]}"/>`)}`;
+      if (kind === 2)
+        drawing = `<rect width="1000" height="380" fill="#e5ba86"/><path d="M0 300 620 0h200L240 380H0z" fill="#f7d59e"/><rect y="298" width="1000" height="82" fill="#ac6946"/><ellipse cx="489" cy="328" rx="268" ry="15" fill="#92553b"/><path d="M340 297h180v23H340z" fill="#264c46"/><path d="M356 270h148v27H356z" fill="#fff0c9"/><path d="M367 274v19M380 274v19M469 274v19" stroke="#d39553" stroke-width="5"/><path d="M619 141v174" stroke="#4b3b30" stroke-width="14"/><ellipse cx="619" cy="317" rx="85" ry="13" fill="#3b3c33"/><path d="M443 191Q457 31 619 31T795 191Z" fill="#b9512e"/><ellipse cx="619" cy="190" rx="176" ry="19" fill="#f9df9d"/><path d="M683 191v58" stroke="#402d26" stroke-width="3"/><circle cx="683" cy="250" r="6" fill="#77452c"/><path d="M254 202h73l-8 111h-56z" fill="#f8e6bf"/><path d="M289 221Q296 120 222 86M289 221Q294 116 356 81M282 218L268 29" stroke="#395d46" fill="none" stroke-width="5"/>${repeat(7, (i) => `<ellipse cx="${i % 2 ? 243 : 326}" cy="${60 + 19 * i}" rx="51" ry="17" transform="rotate(${i % 2 ? 38 : -45} ${i % 2 ? 243 : 326} ${60 + 19 * i})" fill="${i % 2 ? '#36583c' : '#517543'}"/>`)}`;
+      if (kind === 5)
+        drawing = `<rect width="1000" height="380" fill="#b7c8a8"/><path d="M0 287Q400 141 1000 221v159H0" fill="#e9dbbd"/>${[310, 506, 706].map((x, n) => `<g transform="translate(${x} 0)">${repeat(7, (i) => `<path d="M0 244Q${i * 11 - 42} 139 ${i * 18 - 59} ${64 + i * 6}" stroke="#396648" stroke-width="4" fill="none"/><ellipse cx="${i * 18 - 59}" cy="${64 + i * 6}" rx="19" ry="49" fill="${['#315d47', '#487e59', '#73955b'][i % 3]}" transform="rotate(${i * 16 - 44} ${i * 18 - 59} ${64 + i * 6})"/>`)}<path d="M-75 201H75L57 321H-57Z" fill="${['#c46c44', '#eee4c3', '#956543'][n]}"/><rect x="-81" y="197" width="162" height="22" rx="4" fill="${['#aa563c', '#f7efd4', '#704d3c'][n]}"/></g>`).join('')}`;
+      return `<span class="art"><svg viewBox="0 0 1000 380" preserveAspectRatio="xMidYMid slice" role="img" aria-label="${kind === 2 ? '书房的台灯' : kind === 5 ? '窗前的绿植' : '沿海山路和灯塔'}"><defs><filter id="${id}"><feTurbulence type="fractalNoise" baseFrequency=".57" numOctaves="3" stitchTiles="stitch"/></filter></defs>${drawing}<rect width="1000" height="380" filter="url(#${id})" opacity=".15" style="mix-blend-mode:multiply"/></svg></span>`;
+    }
+
+    const notes = [
+      [
+        '海边散步的路线',
+        '周六想去海边走走。从旧车站出发，沿着海岸线一直走到白色灯塔。全程大约六公里，留出一个下午，慢慢走。',
+        '旅行',
+        '10:42',
+        24,
+        0,
+      ],
+      ['读书摘记 · 关于散步', '走得慢一点，才能看见那些没有写在地图上的地方。', '阅读', '09:18', 24],
+      ['给书房添一盏灯', '桌面靠窗，傍晚会有一点反光。想找一盏暖色、可调角度的台灯。', '生活', '21:05', 23, 2],
+      ['周末的采购清单', '去市场的路上顺便买一束洋桔梗，放在餐桌中央。', '生活', '18:24', 23],
+      ['沿途的咖啡馆', '灯塔附近有家叫「潮汐」的小店。靠窗的长桌朝西，适合等日落。', '旅行', '16:36', 22],
+      ['春天的种植计划', '薄荷放在窗台，迷迭香和罗勒分开种。每周日检查土壤湿度。', '生活', '11:20', 21, 5],
+      ['旧车站的时刻表', '去程 13:20，回程 18:40。出站往右，沿着老铁路走到白色的小桥。', '旅行', '14:07', 20],
+      ['拍照要带的东西', '一卷黑白胶片、一块备用电池，还有那支轻便的定焦镜头。', '旅行', '09:35', 19],
+    ].map(([title, body, tag, time, day, image], id) => ({
+      id,
+      title,
+      body,
+      tag,
+      time,
+      day,
+      image,
+      star: [0, 1, 4].includes(id),
+    }));
+    const tasks = [
+      ['确认周末的车票', '11:30'],
+      ['把路线发给小林', '15:00'],
+      ['去书店取书', '18:00'],
+      ['查一下海边的天气', '09:00', true],
+    ].map(([name, time, done]) => ({ name, time, done }));
+    const linkedTasks = tasks.slice(0, 2);
+    let selected = 0,
+      day = 24,
+      filter = '全部',
+      list = false,
+      draft = '',
+      q = '',
+      draftTitle = '',
+      layer = '',
+      extra = '过了白色的小桥，右手边有一家旧书店。再走二十分钟就能到观景台，傍晚沿着木栈道回到码头。',
+      line = '把时间留给沿途的风景，走到哪里，就在哪里停一会儿。',
+      section = '沿途想看的地方';
+    const note = () => notes.find((n) => n.id === selected),
+      remain = () => tasks.filter((x) => !x.done),
+      num = () => remain().length;
+    const search = () => btn('search', I('search') + '搜索笔记<kbd>⌘ K</kbd>', 'search');
+    const more = () => ib('more', 'dot', '更多工具');
+    const today = (preview = false) =>
+      btn(
+        'today',
+        I('calendar') +
+          '今天' +
+          `<span class="pill">${num()}</span>${preview ? `<span class="truncate small">${esc(remain()[0]?.name || '全部完成')}</span>${gap}${I('next')}` : ''}`,
+        'today',
+      );
+    const add = (text = '新建笔记') => btn('new', I('new') + text, 'primary', '新建笔记');
+    const actions = () =>
+      `<div class="noteActions">${ib('star', 'star', note().star ? '取消收藏' : '收藏', note().star ? 'activeStar' : '')}${ib('details', 'panel', '笔记详情')}${more()}</div>`;
+    const tags = (n) => `<span class="tag">${I('tag')}${esc(n.tag)}</span>`;
+    const task = (t, i = tasks.indexOf(t)) =>
+      btn(
+        'check:' + i,
+        `<span class="check">${t.done ? I('check') : ''}</span><span class="taskText">${esc(t.name)}</span><small>${esc(t.time)}</small>`,
+        'task' + (t.done ? ' done' : ''),
+      );
+    const edit = (field, text, tag = 'p', cls = '') =>
+      `<${tag} class="${cls}" contenteditable="true" spellcheck="false" data-field="${field}">${esc(text)}</${tag}>`;
+    const intro = (n) =>
+      `<div class="sub">${tags(n)}<span>12 月 ${n.day} 日　${n.time}</span>${n.image !== undefined ? I('clip') + ' 1 个附件' : ''}</div>`;
+    const hero = (n) => (n.image === undefined ? '' : btn('art:' + n.id, art(n.image), 'hero', '查看图片'));
+    const receipt = () => `<div class="sub receipt">${I('check')}已暂存 · 原型</div>`;
+    function paper(n, dark = false) {
+      return `${edit('title', n.title, 'h1', 'title')}${intro(n)}${dark ? '' : hero(n)}
+  <div class="body">${edit('body', n.body)}
+  ${
+    n.id === 0
+      ? `${dark ? edit('line', line, 'blockquote') : ''}${edit('section', section, 'h3')}${edit('extra', extra)}
+  <h3 id="todo-title">出发前</h3>${linkedTasks.map((t) => task(t)).join('')}`
+      : ''
+  }</div>`;
+    }
+    function doc(n) {
+      return btn(
+        'note:' + n.id,
+        `<span class="badge">${I(n.image !== undefined ? 'image' : 'file')}</span><div class="grow"><strong class="truncate" style="display:block">${esc(n.title)}</strong><p class="truncate">${esc(n.body)}</p></div><small>${n.day === 24 ? n.time : '12/' + n.day}</small>`,
+        'docrow',
+      );
+    }
+    function VariantA() {
+      let last;
+      return `<aside class="leftA col"><div class="heading">${lights}${brand}${gap}${add('')}</div>${search()}${today(true)}
+ <div class="listA scroll grow">${notes
+   .map((n) => {
+     const start = last !== n.day;
+     last = n.day;
+     return (
+       (start
+         ? `<div class="group">${n.day === 24 ? '今天' : n.day === 23 ? '昨天' : '12 月 ' + n.day + ' 日'}</div>`
+         : '') +
+       btn(
+         'note:' + n.id,
+         `<div class="row"><strong class="truncate">${esc(n.title)}</strong>${gap}<small>${n.time}</small></div><p class="truncate">${esc(n.body)}</p>`,
+         n.id === selected ? 'selected' : '',
+       )
+     );
+   })
+   .join('')}</div>
+ <div class="foot row">${I('folder')}我的笔记 ${gap}${ib('more', 'setting', '工作区工具')}</div></aside>
+ <main class="editor grow col"><div class="heading main">${ib('search', 'book', '笔记库')}<span class="muted small">全部笔记</span>${I('next')}<span class="small">${esc(note().tag)}</span>${gap}${actions()}</div>
+ <div class="scroll grow"><article class="page">${paper(note())}</article></div>
+ <div class="foot row">${receipt()}${gap}${ib('focus', 'eye', '进入沉浸写作')}</div></main>`;
+    }
+    function cal() {
+      return `<div class="row"><b>2026 年 12 月</b>${gap}${ib('day:-1', 'prev', '前一天')}${ib('day:1', 'next', '后一天')}</div>
+ <div class="calendar">${Array.from('一二三四五六日')
+   .map((x) => '<span>' + x + '</span>')
+   .join(
+     '',
+   )}${Array.from({ length: 35 }, (_, i) => (i >= 1 && i <= 31 ? btn('date:' + i, i, (day === i ? 'cur ' : '') + (notes.some((n) => n.day === i) ? 'withNotes' : '')) : `<span class="lightday">${i === 0 ? 30 : i - 31}</span>`)).join('')}</div>`;
+    }
+    function VariantB() {
+      const daily = notes.filter((n) => n.day === day);
+      return `<aside class="col shell"><div class="heading">${lights}${brand}${gap}${more()}</div><div class="row" style="margin:9px 0 27px"><span class="bigdate">${day}</span><div><h3>星期${'日一二三四五六'[new Date(2026, 11, day).getDay()]}</h3><small>${daily.length} 条记录</small></div>${gap}${ib('date:24', 'calendar', '回到今天')}</div>
+ ${cal()}<div class="divider"></div><div class="row"><h3>今日待办</h3><span class="pill">${num()}</span>${gap}${ib('today', 'next', '查看今天')}</div><div class="scroll grow">${tasks.map(task).join('')}</div><div class="foot row">${I('book')}${notes.length} 篇笔记${gap}${btn('search', '查看全部 ' + I('arr'), 'text')}</div></aside>
+ <main class="grow col"><div class="heading main">${btn('date:24', '日记流', 'picked')}${btn('search', '全部笔记', 'muted')}${gap}${search()}${add('新建')}</div>
+ <div class="scroll grow"><section class="stream"><div class="datehead row"><h1>${day === 24 ? '今天' : day === 23 ? '昨天' : '当天记录'}</h1><small>12 月 ${day} 日</small></div>
+ <div class="jot"><textarea id="jot" placeholder="此刻，想记下什么？" aria-label="快速记录">${esc(draft)}</textarea><div class="row">${ib('newImage', 'image', '插入示例图片')}${ib('new', 'clip', '打开随手记')}${gap}<small>⌘ ↵</small>${btn('save', '记下', 'primary')}</div></div>
+ ${daily.map((n) => btn('note:' + n.id, `<span class="time">${n.time}</span><div class="story"><h2>${esc(n.title)}</h2><p>${esc(n.body)}</p>${n.image !== undefined ? `<div class="hero">${art(n.image)}</div>` : ''}${tags(n)}</div>`, 'entry')).join('') || '<p class="muted" style="padding:30px 80px">这天还没有记录。</p>'}</section></div></main>`;
+    }
+    function tile(n) {
+      const quote = n.id === 1 || n.id === 4,
+        bg = n.id === 1 ? '#faedcc' : n.id === 4 ? '#e5edf5' : n.id === 3 ? '#f3e8e1' : '';
+      return `<button class="tile ${quote ? 'quote' : ''}" data-do="note:${n.id}" style="background-color:${bg}">${n.image !== undefined ? `<div class="cover">${art(n.image)}</div>` : ''}
+ <div class="copy"><h2 class="truncate ${n.id === 3 ? 'minihead' : ''}">${esc(n.title)}</h2>${quote ? '<div class="quotation">“</div>' : ''}
+ <p class="clip">${esc(n.body)}</p>${n.id === 3 ? ['番茄、罗勒和口蘑', '咖啡豆和燕麦奶', '洋桔梗一束'].map((s) => `<span class="tickline">${I('square')}${s}</span>`).join('') : ''}
+ <div class="sub"><span class="swatch" style="background:${n.tag === '旅行' ? '#5892aa' : n.tag === '阅读' ? '#c28b4b' : '#789b74'}"></span>${esc(n.tag)}${gap}${n.star ? I('star') : ''}${n.day === 24 ? n.time : '12 月 ' + n.day + ' 日'}</div></div></button>`;
+    }
+    function VariantC() {
+      const filtered = notes.filter((n) => filter === '全部' || n.tag === filter || (filter === '收藏' && n.star));
+      return `<div class="heading">${lights}${brand}${bar}${today()}${gap}${search()}${more()}${add()}</div><main class="scroll grow gallery"><div class="row head"><h1>我的笔记</h1><small>${filtered.length} 篇</small>${gap}<div class="row filters">${['全部', '收藏', '旅行', '阅读', '生活'].map((x) => btn('filter:' + x, x, x === filter ? 'sel' : '')).join('')}</div>${bar}${ib('layout', list ? 'grid' : 'list', list ? '切换卡片' : '切换列表')}</div><div class="tiles ${list ? 'dense' : ''}">${filtered.map(tile).join('')}</div></main>`;
+    }
+    function VariantD() {
+      const n = note();
+      return `<div class="heading">${lights}${ib('search', 'panel', '最近笔记')}${ib('search', 'search', '搜索')}${bar}<span class="small muted">拾记　 /　 ${esc(n.tag)}</span>${gap}${today()}${ib('new', 'write', '新建笔记')}${actions()}</div>
+ <aside class="outline col"><small>大纲</small>${btn('jump:title', '引言')}${n.id === 0 ? btn('jump:section', esc(section)) + btn('jump:todo-title', '出发前') : ''}</aside>
+ <main class="scroll grow" id="manu"><article class="manuscript">${paper(n, true)}</article></main>
+ ${n.image !== undefined ? btn('art:' + n.id, `<small>随文图片</small>${art(n.image)}<span class="truncate">${n.id === 0 ? '灯塔与海岸.png' : '参考图.png'}</span>`, 'sidefile') : ''}
+ <div class="foot row">${btn('search', I('list') + '最近笔记')}${bar}${btn('details', '笔记详情')}${gap}<span class="mode row">${I('eye')}专注写作</span>${gap}<span id="count">${[n.title, n.body, ...(n.id === 0 ? [line, extra, section] : [])].join('').length} 字</span>${bar}${receipt()}</div>`;
+    }
+    function VariantE() {
+      const nav = (a, i, name, n = '', c = '') =>
+        btn(a, I(i) + name + `<span class="num">${n}</span>`, 'nav ' + c);
+      return `<aside class="rail col">${lights}${brand}${search()}${nav('search', 'book', '全部笔记', notes.length)}${nav('today', 'calendar', '今天', num())}${nav('favorites', 'star', '收藏', notes.filter((n) => n.star).length)}
+ <div class="label">项目</div>${nav('project', 'folder', '海岸散步计划', notes.filter((n) => n.tag === '旅行').length, 'sel')}${nav('life', 'folder', '书房改造', 1)}${nav('green', 'folder', '阳台花园', 1)}<div class="label">工具</div>${nav('ai', 'spark', 'AI 整理')}${nav('sync', 'sync', '同步检查')}${gap}${nav('more', 'setting', '更多工具')}<div style="height:15px"></div></aside>
+ <main class="col grow"><div class="heading">${I('folder')}<span class="muted small">项目</span>${I('next')}<b class="small">海岸散步计划</b>${gap}${more()}${add()}</div>
+ <div class="scroll grow dash"><div class="projectTop row"><h1>海岸散步计划</h1><span class="tag">进行中</span>${gap}<small>最后更新　今天 10:42</small></div>
+ <div class="banner">${art()}<div class="message"><strong>当前进展</strong><p>旧车站到灯塔的步行路线已定，沿途会经过书店和咖啡馆。<br>还需要确认往返车票，再把路线发给小林。</p>${btn('ai', I('spark') + '有新记录，核对后拟进展', 'text')}</div></div>
+ <div class="shelves"><section><div class="row sectionHead"><h2>最近的项目笔记</h2>${gap}${btn('project', '查看全部' + I('next'), 'text')}</div>${notes
+   .filter((x) => x.tag === '旅行')
+   .slice(0, 4)
+   .map(doc)
+   .join('')}</section>
+ <section class="rightcol"><div class="row sectionHead"><h2>今天</h2><span class="pill">${num()}</span>${gap}${ib('today', 'next', '安排今天')}</div><div class="track"><span style="width:${(100 * (tasks.length - num())) / tasks.length}%"></span></div>${tasks.slice(0, 4).map(task).join('')}<div class="divider"></div><h3 style="margin-bottom:9px">常用资料</h3>${btn('art:0', I('image') + '灯塔与海岸.png', 'file')}${btn('note:6', I('file') + '旧车站的时刻表', 'file')}</section></div></div></main>`;
+    }
+
+    let attach = false,
+      noticeTimer;
+    function size() {
+      const scale = Math.min(
+        (innerWidth - 14) / 1280,
+        innerWidth < 780 && innerWidth < innerHeight ? 1 : Math.max(0.21, (innerHeight - 84) / 820),
+        1.4,
+      );
+      const box = $('#viewport');
+      box.style.width = 1280 * scale + 'px';
+      box.style.height = 820 * scale + 'px';
+      app.style.transform = 'scale(' + scale + ')';
+    }
+    function PrototypeSwitcher() {
+      $('#switcher').innerHTML = `<small>交互原型</small>${ib('cycle:-1', 'prev', '上一个方案')}${Object.keys(
+        names,
+      )
+        .map((k) => btn('variant:' + k, k + '<span>' + names[k] + '</span>', v === k ? 'on' : ''))
+        .join('')}${ib('cycle:1', 'next', '下一个方案')}`;
+    }
+    function render() {
+      serial = 0;
+      app.className = v;
+      app.innerHTML =
+        { A: VariantA, B: VariantB, C: VariantC, D: VariantD, E: VariantE }[v]() +
+        `<div id="overlay"></div><div role="status" id="toast"></div>`;
+      PrototypeSwitcher();
+      size();
+      if (layer) panel(layer);
+    }
+    function change(k) {
+      v = k;
+      layer = '';
+      const url = new URL(location.href);
+      url.searchParams.set('variant', v);
+      try {
+        history.replaceState(null, '', url);
+      } catch {}
+      render();
+    }
+    function say(msg) {
+      const t = $('#toast');
+      t.textContent = msg;
+      clearTimeout(noticeTimer);
+      noticeTimer = setTimeout(() => (t.textContent = ''), 2500);
+    }
+    const menu = (action, icon, text, side = '') =>
+      btn(action, I(icon) + text + gap + '<small>' + side + '</small>' + I('next'), 'menuBtn');
+    function results() {
+      const query = q.trim().toLowerCase();
+      const items = notes.filter((n) =>
+        (n.title + ' ' + n.body + ' ' + n.tag + (n.id === 0 ? extra + line + section : ''))
+          .toLowerCase()
+          .includes(query),
+      );
+      return items.map(doc).join('') || '<p class="muted">没有匹配的笔记。</p>';
+    }
+    function panel(kind) {
+      layer = kind;
+      const n = note();
+      let title = '',
+        content = '',
+        wide = false;
+      switch (kind) {
+        case 'search':
+          title = '搜索笔记';
+          content = `<input id="query" aria-label="搜索" placeholder="标题、正文或主题" value="${esc(q)}"><div class="searchResults">${results()}</div>`;
+          break;
+        case 'new':
+          title = '随手记';
+          content = `<input id="headline" placeholder="标题（可选）" value="${esc(draftTitle)}"><textarea id="draft" placeholder="写下新内容…">${esc(draft)}</textarea><div class="row">${btn('attach', I('image') + (attach ? '移除示例图片' : '插入示例图片'), 'text')}${gap}<small>⌘ ↵</small>${btn('save', '保存笔记', 'primary')}</div>`;
+          break;
+        case 'today':
+          title = '今天的待办';
+          content = `<div class="row muted">12 月 24 日　星期四 ${gap}<small>已完成 ${tasks.length - num()} / ${tasks.length}</small></div><div class="divider"></div>${tasks.map(task).join('')}<div class="divider"></div><div class="row"><input id="todoInput" placeholder="加入今天…" aria-label="添加待办">${btn('addtask', I('new') + '添加', 'primary')}</div><div class="strip row"><span>昨天未完成</span>${gap}${tasks.some((t) => t.name === '整理照片') ? '已安排' : btn('carry', '整理照片 · 今天继续', 'text')}</div>`;
+          break;
+        case 'read':
+          wide = true;
+          title = '编辑笔记';
+          content = `${paper(n)}<div class="divider"></div><div class="row">${receipt()}${gap}${actions()}</div>`;
+          break;
+        case 'art':
+          title = '随文图片';
+          wide = true;
+          content = `<div class="filehero">${art(n.image)}</div><div class="divider"></div>${btn('note:' + n.id, I('file') + esc(n.title), 'text')}`;
+          break;
+        case 'details':
+          title = '笔记详情';
+          content = `<h2>${esc(n.title)}</h2>${intro(n)}<div class="strip">${n.tag === '旅行' ? '项目　海岸散步计划' : '主题　' + esc(n.tag)}<br>格式　Markdown</div>${menu('star', 'star', n.star ? '取消收藏' : '加入收藏')}${menu('ai', 'spark', '提取待办')}${menu('focus', 'eye', '沉浸写作')}`;
+          break;
+        case 'more':
+          title = '更多工具';
+          content =
+            menu('search', 'book', '全部笔记', '⌘ K') +
+            menu('new', 'write', '随手记', '⌘ N') +
+            menu('today', 'calendar', '今天的待办', num()) +
+            menu('favorites', 'star', '我的收藏') +
+            menu('project', 'folder', '项目与进展') +
+            menu('sort', 'tag', '批量整理') +
+            menu('ai', 'spark', 'AI 整理与提取待办') +
+            menu('sync', 'sync', '同步检查');
+          break;
+        case 'project':
+        case 'favorites':
+        case 'life':
+        case 'green':
+          title = { project: '海岸散步计划', favorites: '我的收藏', life: '书房改造', green: '阳台花园' }[kind];
+          content =
+            (kind === 'project'
+              ? '<div class="strip">路线已定，等待确认往返车票。' +
+                btn('variant:E', '查看项目工作台 ' + I('arr'), 'text') +
+                '</div>'
+              : '') +
+            notes
+              .filter((x) =>
+                kind === 'project'
+                  ? x.tag === '旅行'
+                  : kind === 'favorites'
+                    ? x.star
+                    : x.id === (kind === 'life' ? 2 : 5),
+              )
+              .map(doc)
+              .join('');
+          break;
+        case 'sort':
+          title = '批量整理';
+          content = `<p class="muted">选择要关联到「海岸散步计划」的示例笔记。</p><div class="searchResults">${notes.map((x) => `<label class="row" style="padding:10px 0"><input type="checkbox" name="link" value="${x.id}" style="width:auto">${esc(x.title)}</label>`).join('')}</div>${btn('link', '关联到项目', 'primary')}`;
+          break;
+        case 'ai':
+          title = '核对资料';
+          content = `<p class="muted">仅演示核对流程，不会发送内容或调用 AI。</p><div class="strip"><label class="row"><input type="checkbox" checked id="consent" style="width:auto">${esc(n.title)}</label><p class="small">${esc(n.body)}</p></div>${btn('suggest', '查看示例建议', 'primary')}`;
+          break;
+        case 'suggest':
+          title = '示例建议';
+          content = `<p class="muted">确认后，才会加入原型中的「今天」。</p><div class="strip"><input id="suggested" value="${n.tag === '旅行' ? '查好灯塔附近的返程时间' : '回看《' + esc(n.title) + '》'}"></div>${btn('accept', '确认加入今天', 'primary')}`;
+          break;
+        case 'sync':
+          title = '同步检查';
+          content =
+            '<div class="strip">示例工作区 · 暂无冲突</div><p class="muted">原型只使用内存中的示例内容，没有连接本机目录或同步服务。</p>';
+          break;
+      }
+      $('#overlay').innerHTML =
+        `<section role="dialog" aria-modal="true" aria-label="${title}" class="panel ${wide ? 'wide' : ''}"><div class="row top"><h2>${title}</h2>${gap}${ib('close', 'close', '关闭')}</div>${content}</section>`;
+      ($('#draft') || $('#query') || $('#overlay button'))?.focus({ preventScroll: true });
+    }
+    function showNote(id) {
+      selected = Number(id);
+      layer = '';
+      render();
+      if (!['A', 'D'].includes(v)) panel('read');
+    }
+    function save() {
+      if (!draft.trim() && !draftTitle.trim() && !attach) {
+        panel('new');
+        return;
+      }
+      const id = notes.length;
+      notes.unshift({
+        id,
+        title: draftTitle.trim() || draft.trim().split('\n')[0].slice(0, 18) || '图片笔记',
+        body: draft,
+        day: v === 'B' ? day : 24,
+        tag: '随记',
+        time: '刚刚',
+        image: attach ? 0 : undefined,
+      });
+      draft = draftTitle = '';
+      attach = false;
+      filter = '全部';
+      selected = id;
+      layer = '';
+      render();
+      if (v === 'E') panel('read');
+      say('已加入示例笔记 · 刷新后重置');
+    }
+    function run(action) {
+      const [a, x] = action.split(':');
+      switch (a) {
+        case 'variant':
+          return change(x);
+        case 'cycle':
+          return change('ABCDE'[('ABCDE'.indexOf(v) + 5 + Number(x)) % 5]);
+        case 'focus':
+          return change('D');
+        case 'close':
+          layer = '';
+          render();
+          break;
+        case 'date':
+          day = Number(x);
+          render();
+          break;
+        case 'day':
+          day = ((day + Number(x) + 30) % 31) + 1;
+          render();
+          break;
+        case 'note':
+          return showNote(x);
+        case 'art':
+          selected = Number(x);
+          panel('art');
+          break;
+        case 'check': {
+          const t = tasks[Number(x)];
+          t.done = !t.done;
+          const top = $('main.scroll')?.scrollTop;
+          render();
+          if (top && $('main.scroll')) $('main.scroll').scrollTop = top;
+          break;
+        }
+        case 'star':
+          note().star = !note().star;
+          render();
+          say(note().star ? '已收藏' : '已取消收藏');
+          break;
+        case 'filter':
+          filter = x;
+          render();
+          break;
+        case 'layout':
+          list = !list;
+          render();
+          break;
+        case 'save':
+          save();
+          break;
+        case 'newImage':
+          attach = true;
+          panel('new');
+          break;
+        case 'attach':
+          attach = !attach;
+          panel('new');
+          break;
+        case 'jump':
+          (x === 'todo-title' ? $('#todo-title') : $('[data-field="' + x + '"]'))?.scrollIntoView({
+            block: 'center',
+            behavior: 'smooth',
+          });
+          break;
+        case 'search':
+          q = '';
+          panel('search');
+          break;
+        case 'addtask':
+        case 'carry':
+        case 'accept': {
+          const text =
+            a === 'carry' ? '整理照片' : (a === 'addtask' ? $('#todoInput') : $('#suggested')).value.trim();
+          if (text) {
+            tasks.unshift({ name: text, time: '今天' });
+            layer = 'today';
+            render();
+          }
+          break;
+        }
+        case 'link':
+          document
+            .querySelectorAll('[name=link]:checked')
+            .forEach((e) => (notes.find((n) => n.id === Number(e.value)).tag = '旅行'));
+          layer = 'project';
+          render();
+          break;
+        case 'suggest':
+          if ($('#consent').checked) panel('suggest');
+          else say('请先选中一篇笔记');
+          break;
+        default:
+          panel(a);
+      }
+    }
+    document.addEventListener('click', (event) => {
+      const b = event.target.closest('[data-do]');
+      if (b) run(b.dataset.do);
+      else if (event.target.id === 'overlay') run('close');
+    });
+    document.addEventListener('input', (e) => {
+      const f = e.target.dataset.field;
+      if (f) {
+        const t = e.target.innerText;
+        if (f === 'extra') extra = t;
+        else if (f === 'section') section = t;
+        else if (f === 'line') line = t;
+        else note()[f] = t;
+        if (v === 'A') {
+          const row = $('.listA .selected');
+          if (row) {
+            row.querySelector('strong').textContent = note().title;
+            row.querySelector('p').textContent = note().body;
+          }
+        }
+        if ($('#count')) $('#count').textContent = $('.manuscript').innerText.length + ' 字';
+      }
+      if (e.target.id === 'query') {
+        q = e.target.value;
+        $('.searchResults').innerHTML = results();
+      }
+      if (['draft', 'jot'].includes(e.target.id)) draft = e.target.value;
+      if (e.target.id === 'headline') draftTitle = e.target.value;
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.isComposing) return;
+      if (e.key === 'Escape' && layer) {
+        e.preventDefault();
+        return run('close');
+      }
+      const key = e.key.toLowerCase(),
+        cmd = e.metaKey || e.ctrlKey;
+      if (cmd && ['n', 'k'].includes(key)) {
+        e.preventDefault();
+        return run(key === 'n' ? 'new' : 'search');
+      }
+      if (key === 'enter' && cmd && ['jot', 'draft', 'headline'].includes(e.target.id)) {
+        e.preventDefault();
+        return save();
+      }
+      if (key === 'enter' && e.target.id === 'todoInput') return run('addtask');
+      if (key === 'enter' && e.target.id === 'query') {
+        e.preventDefault();
+        return $('.searchResults button')?.click();
+      }
+      if (key === 'enter' && e.target.dataset.field === 'title') {
+        e.preventDefault();
+        return $('[data-field=body]')?.focus();
+      }
+      if (e.target.closest('input,textarea,[contenteditable]') || layer) return;
+      if (key === 'arrowleft' || key === 'arrowright') {
+        e.preventDefault();
+        run('cycle:' + (key === 'arrowleft' ? -1 : 1));
+      }
+    });
+    addEventListener('resize', size);
+    render();
+  </script>
+</html>
