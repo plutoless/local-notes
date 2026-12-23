@@ -83,8 +83,11 @@ try {
   await all.press('Enter');
   await page.locator('#items [data-entity-id]').filter({hasText: action}).waitFor();
   assert.equal(await page.locator('#action-filter').inputValue(), '', 'All Actions clears a previous status filter');
-  await home.press('Enter');
+  await shot('all-actions');
+  assert.equal(await page.evaluate(() => window.reopenMainWindow()), true);
   await sidebar.getByText(action, {exact: true}).waitFor();
+  await rows.first().waitFor();
+  await shot('reopened');
   await rows.first().focus();
   await page.keyboard.press('ArrowDown');
   assert.equal(await page.evaluate(() => document.activeElement.dataset.path), route);
@@ -102,7 +105,12 @@ try {
   }
   await leaveUnplanned(repository, initial);
   await body.fill(await body.inputValue() + '\n\n' + added);
+  assert.equal(await page.evaluate(() => window.reopenMainWindow()), false, 'a dirty editor keeps its route');
+  assert.equal(await body.isVisible(), true);
+  assert.equal(await page.locator('#task-leave-decision').count(), 0);
   await page.getByRole('button', {name: '返回：最近笔记', exact: true}).press('Enter');
+  await page.locator('#task-leave-decision').waitFor();
+  assert.equal(await page.evaluate(() => window.reopenMainWindow()), false, 'reopen does not answer a leave decision');
   await page.getByRole('button', {name: '保存并离开', exact: true}).press('Enter');
   await sidebar.getByText(action, {exact: true}).waitFor();
   assert.equal(await sidebar.getByRole('listitem').count(), 1, 'return from editing reads the changed plan');
@@ -132,7 +140,7 @@ try {
   await reopened.getByText('今天还没有安排行动。', {exact: true}).waitFor();
   assert.equal((await dailyPlan(repository, day)).today[0].description, action, 'midnight does not rewrite yesterday');
   assert.deepEqual(errors, []);
-  console.log('PASS Desktop home: initial layout, narrow keyboard navigation, All Actions selection, editing, return, disk readback and midnight');
+  console.log('PASS Desktop home: initial layout, narrow keyboard navigation, All Actions selection, safe reopen, protected editing, return, disk readback and midnight');
 } catch (error) {
   if (page && !page.isClosed()) await shot('failure');
   console.error(errors);

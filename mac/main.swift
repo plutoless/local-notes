@@ -271,6 +271,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {false}
     func applicationWillTerminate(_ notification: Notification) { capture.unregister() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // The application-wide flag also counts the Quick Capture panel.
+        // Only a hidden main window may leave its current route on reopen.
+        if !window.isVisible && !window.isMiniaturized && !sender.isHidden &&
+            leaveToken == nil && !terminationPending && !allowTermination {
+            web.evaluateJavaScript("void window.reopenMainWindow?.()", completionHandler: nil)
+        }
         window.makeKeyAndOrderFront(nil)
         return false
     }

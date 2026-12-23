@@ -1333,6 +1333,13 @@ function reloadConflict() {
   return noteConflictPending;
 }
 window.hasUnsavedChanges = () => { const task = activeTask(); return Boolean(task && (task.dirty() || task.pending?.())); };
+if (desktop) window.reopenMainWindow = () => {
+  // An interrupted close can leave an editor or a decision in the retained WebView.
+  if (choosingWorkspace || taskLeavePending() || window.hasUnsavedChanges()) return false;
+  if (globalSearch.panel.open) globalSearch.close();
+  if (document.querySelector('dialog[open]')) return false;
+  return navigate('recent').catch(error => { notice(error.message); return false; });
+};
 window.requestNativeLeave = token => {
   flush().then(allowed => native('leaveResult', {token, allowed}), error => {
     notice('离开请求未完成：' + error.message);
