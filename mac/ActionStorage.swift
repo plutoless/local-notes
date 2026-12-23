@@ -62,10 +62,12 @@ final class ActionStorage {
     }
     // The current file and index can lag a committed revision. Verify the sole
     // tip from immutable history while local revision writers share this lock.
-    private func reviewedHead(_ expected: String, in directory: URL, workspace: String, text: String) throws -> Bool {
+    private func reviewedHead(_ expected: String, at url: URL, workspace: String, text: String, entityType: String?) throws -> Bool {
+        let directory = url.deletingLastPathComponent()
         let id = directory.lastPathComponent
         guard let next = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-              let type = next["entityType"] as? String, type == "action" || type == "initiative",
+              let type = next["entityType"] as? String, ["action", "initiative", "candidate"].contains(type),
+              type == entityType, next["revision"] as? String == url.deletingPathExtension().lastPathComponent,
               next["workspaceId"] as? String == workspace, next["entityId"] as? String == id,
               next["parents"] as? [String] == [expected] else { return false }
         let current = try file("\(type)s/\(id).json")
@@ -106,7 +108,7 @@ final class ActionStorage {
         }
         return parents.isEmpty
     }
-    private func write(_ path: String, _ text: String, workspace: String, expected: String?) throws -> Bool {
+    private func write(_ path: String, _ text: String, workspace: String, expected: String?, entityType: String?) throws -> Bool {
         let url = try file(path)
         if path.hasPrefix("revisions/") {
             let directory = url.deletingLastPathComponent()
@@ -117,7 +119,7 @@ final class ActionStorage {
             if fm.fileExists(atPath: url.path) {
                 guard try String(contentsOf: url, encoding: .utf8) == text else { throw failure("Immutable revision already exists") }
             } else {
-                if let expected, (try? reviewedHead(expected, in: directory, workspace: workspace, text: text)) != true { return false }
+                if let expected, (try? reviewedHead(expected, at: url, workspace: workspace, text: text, entityType: entityType)) != true { return false }
                 let temporary = directory.appendingPathComponent("." + UUID().uuidString + ".tmp")
                 defer { try? fm.removeItem(at: temporary) }
                 try Data(text.utf8).write(to: temporary)
@@ -165,7 +167,7 @@ final class ActionStorage {
         case "actionFiles": let records = try files(req["known"] as? [String: String] ?? [:]); return ["files": records, "warnings": readWarnings, "stamps": stamps]
         case "actionWrite":
             let written = try write(req["path"] as? String ?? "", req["text"] as? String ?? "",
-                                    workspace: id, expected: req["expectedRevision"] as? String)
+                                    workspace: id, expected: req["expectedRevision"] as? String, entityType: req["entityType"] as? String)
             return written ? [:] : ["stale": true]
         case "actionIndex", "actionQuery":
             return try ActionIndex(privateRoot: privateRoot, workspaceId: id, entityType: req["entityType"] as? String ?? "action").run(req)

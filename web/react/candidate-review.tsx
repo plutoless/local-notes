@@ -5,7 +5,7 @@ import {Feedback} from './presentation';
 import {Field, FieldError, FieldLabel} from './ui/field';
 import {Input} from './ui/input';
 import {Textarea} from './ui/textarea';
-import {candidateEditable, candidateDestinationMessage} from '../candidate-review-model.js';
+import {candidateEditable, candidateDestinationMessage, mismatchedDates} from '../candidate-review-model.js';
 
 export type CandidateDecision = 'confirm'|'attach'|'reference'|'later'|'ignore';
 export interface CandidateRecord {
@@ -70,6 +70,8 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
     const editable=candidateEditable(r);
     const dateConflict = r.candidateType === 'action' && new Set(r.sources.map(s => s.suggestedDate).filter(Boolean)).size > 1;
     const details=(label:string,children:React.ReactNode)=><details className="ui-disclosure" open={disclosures[label]??(label==='确认前编辑建议'&&dirty)} onToggle={e=>c.disclosure(r.entityId,label,e.currentTarget.open)}><summary>{label}</summary>{children}</details>;
+    const mismatches = mismatchedDates(r);
+    const dateHint = mismatches.length ? `candidate-date-hint-${r.entityId}` : undefined;
     const destination = model.destinations.find(i => i.entityId === target);
     const selectedEnded = destination?.status === 'ended';
     const blockedAttachment = r.candidateType === 'action' && Boolean(target) && (!destination || selectedEnded);
@@ -88,7 +90,7 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
           <div className="candidate-passages">
             {r.sources.map(({suggestedDate, ...source},index) => <figure key={`${source.fragmentId}:${index}`}>
               <blockquote>{source.quote}</blockquote>
-              {suggestedDate && (dateConflict && editable
+              {suggestedDate && (dateConflict && editable && !mismatches.includes(suggestedDate)
                 ? <Button className="quiet ui-compact candidate-date-choice" disabled={model.busy}
                     aria-pressed={dueDate === suggestedDate}
                     onClick={() => c.dueDate(r.entityId, suggestedDate)}>
@@ -118,8 +120,11 @@ export function CandidateReviewContent({model,callbacks:c}:{model:CandidateRevie
         </Field>)}
         {r.candidateType === 'action' && <Field>
           <FieldLabel htmlFor={`candidate-date-${r.entityId}`}>截止日期（可选）</FieldLabel>
+          {dateHint && <p id={dateHint} className="ui-feedback" data-state="failed" role="status">
+            建议日期 {mismatches.join('、')} 与引文中的日期不符，请核对后填写或留空。
+          </p>}
           <div className="flex flex-wrap items-center gap-2">
-            <Input id={`candidate-date-${r.entityId}`} type="date" className="max-w-48" max="9999-12-31"
+            <Input id={`candidate-date-${r.entityId}`} type="date" aria-describedby={dateHint} className="max-w-48" max="9999-12-31"
               disabled={model.busy} value={dueDate} onChange={e => c.dueDate(r.entityId, e.target.value)}/>
             <Button className="quiet ui-compact" disabled={model.busy || !dueDate}
               onClick={() => c.dueDate(r.entityId, '')}>清除日期</Button>

@@ -3,7 +3,20 @@ export function validCandidateDate(value) {
     && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 }
 
+// Check only literal calendar dates. Relative language stays with the reviewer.
+export function mismatchedDates(record) {
+  const mismatches = new Set();
+  for (const {quote, suggestedDate} of record.sources) {
+    if (!suggestedDate) continue;
+    const dates = [...quote.matchAll(/(?:^|[^0-9])([0-9]{4}-[0-9]{2}-[0-9]{2})(?![0-9])/g)]
+      .map(match => match[1]).filter(validCandidateDate);
+    if (dates.length && !dates.includes(suggestedDate)) mismatches.add(suggestedDate);
+  }
+  return [...mismatches];
+}
+
 export function suggestedDueDate(record) {
+  if (mismatchedDates(record).length) return '';
   const dates = new Set(record.sources.map(source => source.suggestedDate).filter(Boolean));
   return dates.size === 1 ? [...dates][0] : '';
 }

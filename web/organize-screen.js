@@ -404,8 +404,21 @@ export class OrganizeScreen {
     this.offset = offset; this.candidateLoadFailed = false;
     this.candidateRecords = page.actions; this.destinations = destinations.filter(r => !r.syncState);
     for (const record of page.actions) {
-      if (!this.drafts.has(record.entityId)) {
-        const draft = readCandidateDraft(localStorage.getItem(this.candidateDraftKey(record.entityId)), record.revision);
+      const id = record.entityId;
+      if (this.drafts.has(id)) {
+        const revision = this.draftRevisions.get(id);
+        if (revision && revision !== record.revision && revision === this.repository.dateOnlyParent(record)) {
+          this.draftRevisions.set(id, record.revision);
+          this.saveCandidateDraft(record);
+        }
+      } else {
+        const saved = localStorage.getItem(this.candidateDraftKey(id));
+        if (!saved) continue;
+        let draft = readCandidateDraft(saved, record.revision);
+        if (!draft) {
+          const parent = this.repository.dateOnlyParent(record);
+          if (parent) draft = readCandidateDraft(saved, parent);
+        }
         if (draft) {
           this.drafts.set(record.entityId, {description: draft.description, dueDate: draft.dueDate}); this.recoveredDrafts.add(record.entityId);
           this.draftRevisions.set(record.entityId, record.revision);

@@ -63,7 +63,38 @@ export function validateCandidate(record) {
   }
   return record;
 }
+function sameSuggestion(record, candidate) {
+  return record.candidateType === candidate.candidateType && record.description === candidate.description
+    && record.placement === candidate.placement && record.sources.length === candidate.sources.length
+    && record.sources.every((source, index) => ['path', 'quote', 'fingerprint', 'noteFingerprint', 'start', 'end']
+      .every(key => source[key] === candidate.sources[index][key]));
+}
+
+// A repeat analysis may supply a missing date, never overwrite an existing one.
+function addMissingDates(record, candidate) {
+  if (record.candidateType !== 'action' || record.review || record.syncState) return null;
+  let changed = false;
+  const sources = record.sources.map((source, index) => {
+    const date = candidate.sources[index].suggestedDate;
+    if (!date || source.suggestedDate) return source;
+    changed = true;
+    return {...source, suggestedDate: date};
+  });
+  return changed ? {...record, sources} : null;
+}
+
 export class CandidateRepository extends ActionRepository {
+  // Only a verified date-only revision can inherit a private draft from its parent.
+  dateOnlyParent(record) {
+    if (record.review || record.syncState || record.candidateType !== 'action' || !record.sources.some(s => s.suggestedDate)) return;
+    const [, parent] = this.lineage(record);
+    if (!parent || !sameSuggestion(parent, record)) return;
+    const updated = addMissingDates(parent, record);
+    if (updated && sameRevisionContent({...updated, revision: record.revision, parents: record.parents, modifiedAt: record.modifiedAt}, record)) {
+      return parent.revision;
+    }
+  }
+
   confirmationId(candidate) { return confirmationId(candidate.entityId); }
   approvalUnavailable(actionId, incomplete) {
     // The confirmation ID flips one bit, so reversing it locates the Candidate.
@@ -112,12 +143,15 @@ export class Organization {
     if (this.running) throw Error('Analysis already running');
     if (!this.batches?.length) throw Error('Preview nonempty notes before sending');
     this.running = true; const generation = ++this.generation, workspaceId = this.repository.workspaceId;
+    const checkRun = () => {
+      if (generation !== this.generation || workspaceId !== this.repository.workspaceId) throw Error('Canceled');
+    };
     try {
       while (this.covered < this.batches.length) {
         const batch = this.batches[this.covered];
         progress(`Analyzing fragment ${this.covered + 1}/${this.batches.length}; completed ${this.covered}`);
         const response = await this.adapter('aiAnalyze', {workspaceId, messages: [{role: 'system', content: SYSTEM_PROMPT}, fragmentMessage(batch)]});
-        if (generation !== this.generation || workspaceId !== this.repository.workspaceId) throw Error('Canceled');
+        checkRun();
         // For a multi-Note selection, don't offer a deadline while another
         // selected Note may contradict it. Single-Note partial results stay available.
         const dated = [], ready = [];
@@ -128,18 +162,23 @@ export class Organization {
         const publishDates = this.#noteFingerprints.size <= 1 || this.covered + 1 === this.batches.length;
         if (publishDates) ready.push(...reconcileActionDates([...this.#pendingDates, ...dated], this.#noteFingerprints));
         for (const candidate of ready) {
-          if (generation !== this.generation) throw Error('Canceled');
+          checkRun();
           // Retry after a partial save reuses matching persisted suggestions.
-          let duplicate = false;
+          let duplicate;
           for (let offset = 0; ; offset += 50) {
             const page = await this.repository.query({offset, limit: 50});
-            if (page.actions.flatMap(r => this.repository.conflicts?.get(r.entityId)?.versions || [r]).some(r => r.candidateType === candidate.candidateType && r.description === candidate.description && r.placement === candidate.placement && r.sources.length === candidate.sources.length && r.sources.every((source, index) => ['path', 'quote', 'fingerprint', 'noteFingerprint', 'start', 'end'].every(key => source[key] === candidate.sources[index][key])))) { duplicate = true; break; }
-            if (!page.hasMore) break;
+            duplicate = page.actions.flatMap(r => this.repository.conflicts?.get(r.entityId)?.versions || [r])
+              .find(r => sameSuggestion(r, candidate));
+            if (duplicate || !page.hasMore) break;
           }
-          if (generation !== this.generation || workspaceId !== this.repository.workspaceId) throw Error('Canceled');
+          checkRun();
           if (!duplicate) await this.repository.save({...candidate, status: 'suggested'});
+          else if (!this.repository.conflicts?.has(duplicate.entityId)) {
+            const updated = addMissingDates(duplicate, candidate);
+            if (updated) await this.repository.saveReviewed(updated, duplicate, checkRun);
+          }
         }
-        if (generation !== this.generation || workspaceId !== this.repository.workspaceId) throw Error('Canceled');
+        checkRun();
         if (publishDates) this.#pendingDates = [];
         else this.#pendingDates.push(...dated);
         this.covered++;

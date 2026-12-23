@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {moveReferences} from '../web/initiatives.js';
-import {batchesFor, validateResponse, CandidateRepository, Organization} from '../web/organization.js';
+import {batchesFor, validateResponse, CandidateRepository, CandidateReview, Organization} from '../web/organization.js';
 import {storageFixture} from './action-adapter.js';
 const response = batch => JSON.stringify({candidates: [{type: 'action', content: 'Check the proposal', placement: 'Independent suggestion', reasoning: 'An explicit step is described', relevance: 'Historical; current relevance unknown', sources: [{fragmentId: batch.fragmentId, quote: batch.text.slice(0, 20)}]}]});
 test('complete traceable batches and strict evidence validation resist injected instructions', () => {
@@ -120,4 +120,102 @@ test('Action suggestions keep calendar dates on reviewed evidence only', () => {
  proposal.type = 'topic';
  proposal.suggestedDate = '2028-02-29';
  assert.equal(parse().sources[0].suggestedDate, undefined);
+});
+
+test('reanalyzing the same evidence adds a missing deadline once without replacing a decision', async t => {
+ const f = await storageFixture();
+ t.after(() => f.close());
+ const repository = new CandidateRepository(f.adapter);
+ await repository.open();
+ let suggestedDate;
+ const adapter = async (cmd, args) => {
+  if (cmd === 'read') return {text:'Send on 2028-02-29.'};
+  if (cmd !== 'aiAnalyze') return f.adapter(cmd, args);
+  const batch = JSON.parse(args.messages[1].content);
+  if (batch.path === 'other.md') return {text:'{"candidates":[]}'};
+  const {candidates:[proposal]} = JSON.parse(response(batch));
+  const candidates = ['Check the proposal', 'Ignore this', 'Send the quote'].map(content => ({...proposal, content, suggestedDate}));
+  return {text:JSON.stringify({candidates})};
+ };
+ const org = new Organization(adapter, repository);
+ const analyze = async paths => {
+  await org.preview(paths);
+  await org.run();
+  const {actions} = await repository.query();
+  assert.equal(actions.length, 3);
+  return actions.sort((a,b) => a.description.localeCompare(b.description));
+ };
+ const [original, skipped, accepted] = await analyze(['reference.md']);
+ const review = new CandidateReview(adapter, repository);
+ await review.open();
+ const ignored = await review.decide(skipped, 'ignore');
+ const confirmed = await review.decide(accepted, 'confirm', {dueDate:'2028-03-04'});
+ suggestedDate = '2028-02-29';
+ const [updated, kept, saved] = await analyze(['reference.md', 'other.md']);
+ assert.equal(updated.entityId, original.entityId);
+ assert.equal(updated.sources[0].suggestedDate, suggestedDate);
+ assert.deepEqual(updated.parents, [original.revision]);
+ assert.deepEqual(kept, ignored);
+ assert.deepEqual(saved, confirmed);
+ assert.equal(saved.review.target.dueDate, '2028-03-04');
+ await f.removeIndex();
+ await repository.open();
+ assert.deepEqual(await analyze(['reference.md']), [updated, ignored, confirmed]);
+ suggestedDate = null;
+ assert.deepEqual(await analyze(['reference.md']), [updated, ignored, confirmed]);
+ assert.equal((await repository.history(original.entityId)).length, 2);
+});
+
+test('a concurrent review wins over a newly suggested date at the native write boundary', async t => {
+ const f = await storageFixture();
+ t.after(() => f.close());
+ const peer = new CandidateRepository(f.adapter);
+ await peer.open();
+ const review = new CandidateReview(f.adapter, peer);
+ await review.open();
+ let original, dated = false, ignored;
+ const adapter = async (cmd, args) => {
+  if (cmd === 'read') return {text:'Send on 2028-02-29.'};
+  if (cmd === 'aiAnalyze') {
+   const data = JSON.parse(response(JSON.parse(args.messages[1].content)));
+   if (dated) data.candidates[0].suggestedDate = '2028-02-29';
+   return {text:JSON.stringify(data)};
+  }
+  if (cmd === 'actionWrite' && args.expectedRevision && !ignored) {
+   ignored = await review.decide(original, 'ignore');
+  }
+  return f.adapter(cmd, args);
+ };
+ const repository = new CandidateRepository(adapter);
+ await repository.open();
+ const org = new Organization(adapter, repository);
+ await org.preview(['reference.md']); await org.run();
+ [original] = (await repository.query()).actions;
+ dated = true;
+ await org.preview(['reference.md']); await org.run();
+ await repository.open();
+ assert.equal(ignored.review.decision, 'ignore');
+ assert.deepEqual((await repository.query()).actions, [ignored]);
+ assert.equal(repository.conflicts.size, 0);
+});
+
+test('guarded Candidate writes verify the entity, revision path and reviewed parent', async t => {
+ const f = await storageFixture();
+ t.after(() => f.close());
+ const repository = new CandidateRepository(f.adapter);
+ await repository.open();
+ const [batch] = batchesFor([{path:'reference.md', text:'Send on 2028-02-29.'}]);
+ const [fields] = validateResponse(response(batch), batch);
+ const {record} = await repository.save({...fields, status:'suggested'});
+ const next = repository.prepare({...record, sources:[{...record.sources[0], suggestedDate:'2028-02-29'}]}, record);
+ const request = {workspaceId:record.workspaceId, entityType:'candidate', expectedRevision:record.revision,
+  path:`revisions/${record.entityId}/${next.revision}.json`, text:JSON.stringify(next)};
+ for (const invalid of [{entityType:'action'}, {entityId:crypto.randomUUID()}, {revision:crypto.randomUUID()},
+   {workspaceId:crypto.randomUUID()}, {parents:[]}, {parents:[crypto.randomUUID()]}, {parents:[record.revision, crypto.randomUUID()]}]) {
+  const result = await f.adapter('actionWrite', {...request, text:JSON.stringify({...next, ...invalid})});
+  assert.equal(result.stale, true);
+ }
+ assert.equal((await f.adapter('actionWrite', {...request, entityType:'initiative'})).stale, true);
+ assert.deepEqual(await repository.history(record.entityId), [record]);
+ assert.deepEqual(await f.adapter('actionWrite', request), {});
 });

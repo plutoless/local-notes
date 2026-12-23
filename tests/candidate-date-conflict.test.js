@@ -44,6 +44,8 @@ for (const dueDate of [monday.date, null]) {
     try {
       const session = await openReview(fixture.root, first.adapter);
       candidate = await analyze(session);
+      const repeated = await analyze(session, [monday, friday]);
+      assert.deepEqual(repeated, candidate, 'Reanalysis preserves one undecided card and its revision');
       assert.deepEqual(await allRecords(session.review.targets.action), []);
       // Interrupt after the Action write, before the Candidate's receipt is durable.
       first.fail((cmd, args) => cmd === 'actionWrite' && JSON.parse(args.text).review?.state === 'done');
