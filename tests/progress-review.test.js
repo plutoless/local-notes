@@ -168,3 +168,49 @@ test('each source can be excluded and changing the configured service invalidate
   assert.equal(s.service.requests.length, 1);
   assert.deepEqual(await s.repository.history(s.record.entityId), [s.record]);
 });
+
+test('Progress removes complete embedded destinations from preview and the controlled endpoint', async t => {
+  const s = await progressFixture(); t.after(() => s.close());
+  const source = [
+    '普通正文。',
+    '![附件](<data:text/plain,alpha(test)SECRET-TAIL>)',
+    '![附件](data:text/plain,a(b(c))NESTED-TAIL)',
+    '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB\nCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=">',
+    "<img src='DATA:text/plain;base64,FIRST\r\nSECOND'>",
+    '保留后文。'
+  ].join('\n');
+  await writeFile(join(s.f.root, '测量.md'), source);
+  const review = await open(s);
+  const omitted = omitBudget(review);
+  const {body, problem} = review.preview(omitted);
+  assert.equal(problem, '');
+  assert.equal(s.service.requests.length, 0);
+  await review.send(omitted);
+  assert.deepEqual(s.service.requests, [body]);
+  for (const value of [review.sources, body, s.service.requests]) {
+    const text = JSON.stringify(value);
+    assert.match(text, /普通正文。/);
+    assert.match(text, /保留后文。/);
+    assert.doesNotMatch(text, /alpha|SECRET-TAIL|NESTED-TAIL|iVBOR|CAQAAA|FIRST|SECOND/);
+  }
+});
+
+test('unbounded embedded data blocks disclosure until the affected source is excluded', async t => {
+  const s = await progressFixture(); t.after(() => s.close());
+  for (const source of ['![附件](<data:text/plain,alpha(test)UNSAFE)', '![附件](data:text/plain,abc(def)UNSAFE',
+      '<img src="data:image/png;base64,abc\nUNSAFE', 'data:text/plain,abc\nUNSAFE']) {
+    await writeFile(join(s.f.root, '测量.md'), source);
+    const review = await open(s);
+    const omitted = omitBudget(review);
+    const {body, problem} = review.preview(omitted);
+    assert.match(problem, /排除/);
+    assert.ok(!JSON.stringify(body).includes('UNSAFE'));
+    const count = s.service.requests.length;
+    await assert.rejects(review.send(omitted), /排除/);
+    assert.equal(s.service.requests.length, count);
+    omitted.add(review.sources.findIndex(row => row.label === '测量.md'));
+    await review.send(omitted);
+    assert.equal(s.service.requests.length, count + 1);
+    assert.ok(!JSON.stringify(s.service.requests.at(-1)).includes('UNSAFE'));
+  }
+});

@@ -10,7 +10,8 @@ const browser = await chromium.launch({headless:true, executablePath:process.env
 const s = await progressFixture();
 try {
   const page = await browser.newPage({viewport:{width:1180, height:840}, deviceScaleFactor:2});
-  const errors = [], calls = [];
+  const errors = [], calls = [], leaves = [];
+  let writeGate;
   page.setDefaultTimeout(8000);
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', async route => {
@@ -20,6 +21,11 @@ try {
   });
   await page.exposeFunction('bridge', async request => {
     calls.push(request.cmd);
+    if (request.cmd === 'leaveResult') { leaves.push([request.token, request.allowed]); return {}; }
+    if (request.cmd === 'actionWrite' && request.expectedRevision && writeGate) {
+      writeGate.started.resolve();
+      await writeGate.release.promise;
+    }
     try { return await s.adapter(request.cmd, request); }
     catch (error) { return {error:error.message, code:error.code}; }
   });
@@ -33,7 +39,13 @@ try {
     await page.locator('#progress-start').waitFor();
     await page.waitForFunction(() => !document.querySelector('#workspace-overview').disabled);
   };
-  const dialog = page.getByRole('dialog');
+  const dialog = page.locator('#progress-review');
+  const decision = page.locator('#task-leave-decision');
+  const focused = node => node.evaluate(element => document.activeElement === element);
+  const choose = async name => {
+    await decision.getByRole('button', {name, exact:true}).click();
+    await page.waitForFunction(async () => !(await import('/presentation.js')).taskLeavePending());
+  };
   const button = name => dialog.getByRole('button', {name, exact:true});
   const capture = name => page.screenshot({path:evidence + '/' + name + '.png', animations:'disabled'});
   const preview = async () => {
@@ -62,8 +74,15 @@ try {
     assert.deepEqual(calls.filter(cmd => cmd.startsWith('ai')), []);
     await capture('reminder');
     await preview();
-    await button('取消').click();
+    const first = dialog.getByRole('checkbox').first();
+    await first.focus();
+    await page.keyboard.press('Shift+Tab');
+    assert.ok(await focused(button('发送并拟稿')), 'reverse Tab wraps to the last action');
+    await page.keyboard.press('Tab');
+    assert.ok(await focused(first), 'forward Tab wraps to the first source');
+    await page.keyboard.press('Escape');
     await dialog.waitFor({state:'hidden'});
+    assert.ok(await focused(page.locator('#progress-start')), 'Escape returns to the opener');
     assert.equal(s.service.requests.length, 0);
     assert.ok(!calls.includes('aiAnalyze'));
     const body = await preview();
@@ -74,14 +93,51 @@ try {
     await capture('narrow');
     await page.setViewportSize({width:1180, height:840});
     await send(body);
+    const editor = dialog.getByLabel('建议进展');
+    await editor.focus();
+    await page.keyboard.press('Shift+Tab');
+    assert.ok(await focused(button('确认采用')));
+    await page.keyboard.press('Tab');
+    assert.ok(await focused(editor));
+    await editor.fill('尚未采用的修改');
+    assert.equal(await page.evaluate(() => window.hasUnsavedChanges()), true);
+    await editor.evaluate(node => node.setSelectionRange(1, 4));
+    await page.keyboard.press('Escape');
+    await decision.waitFor();
+    assert.equal(await decision.getByRole('button').count(), 2, 'leaving must never offer implicit adoption');
+    await capture('leave-edited');
+    await page.keyboard.press('Escape');
+    await decision.waitFor({state:'hidden'});
+    assert.deepEqual(await editor.evaluate(node => [document.activeElement === node, node.value, node.selectionStart, node.selectionEnd]),
+      [true, '尚未采用的修改', 1, 4]);
+    await page.evaluate(() => window.requestNativeLeave('edited'));
+    await choose('继续编辑');
+    assert.deepEqual(leaves, [['edited', false]]);
+    await page.locator('nav [data-view="focus"]').evaluate(node => node.click());
+    await choose('继续编辑');
+    assert.equal(await editor.inputValue(), '尚未采用的修改');
     await button('拒绝草稿').click();
+    await choose('放弃更改并离开');
+    assert.ok(await focused(page.locator('#progress-start')));
+    assert.equal(await page.evaluate(() => window.hasUnsavedChanges()), false);
     assert.deepEqual(await s.repository.history(s.record.entityId), [s.record]);
     await send(await preview());
     await dialog.getByLabel('建议进展').fill(approved);
     await capture('proposal');
+    writeGate = {started:Promise.withResolvers(), release:Promise.withResolvers()};
     await button('确认采用').click();
+    try {
+      await writeGate.started.promise;
+      await page.evaluate(() => window.requestNativeLeave('saving'));
+      assert.equal(await page.evaluate(() => window.hasUnsavedChanges()), true);
+      assert.ok(await page.evaluate(async () => (await import('/presentation.js')).taskLeavePending()));
+      assert.deepEqual(leaves, [['edited', false]], 'native leave waits for the immutable write');
+    } finally { writeGate.release.resolve(); }
     await dialog.waitFor({state:'hidden'});
     await page.locator('#workspace-progress').filter({hasText:approved}).waitFor();
+    await page.waitForFunction(async () => !(await import('/presentation.js')).taskLeavePending());
+    assert.deepEqual(leaves, [['edited', false], ['saving', true]]);
+    assert.ok(await focused(page.locator('#progress-start')));
     await page.reload();
     await open();
     assert.equal(await page.locator('#workspace-progress').innerText(), approved);

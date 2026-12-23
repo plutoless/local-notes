@@ -140,7 +140,7 @@ export async function requestTaskLeave(task) {
     await task.pending?.();
     let failure = '';
     while (task.dirty()) {
-      const choice = await taskLeaveChoice(task.label, failure, task.committed?.(), task.focusOrigin?.());
+      const choice = await taskLeaveChoice(task, failure);
       if (choice === 'continue') return false;
       if (choice === 'discard') { await task.discard(); break; }
       try {
@@ -152,14 +152,15 @@ export async function requestTaskLeave(task) {
   } finally { leavingTask = false; task.resume?.(); }
 }
 
-function taskLeaveChoice(label, failure, committed, focusOrigin) {
+function taskLeaveChoice(task, failure) {
   return new Promise(resolve => {
-    const origin = focusOrigin || document.activeElement;
+    const origin = task.focusOrigin?.() || document.activeElement;
     const selection = typeof origin?.selectionStart === 'number'
       ? [origin.selectionStart, origin.selectionEnd, origin.selectionDirection] : null;
     const panel = document.createElement('dialog'); panel.id = 'task-leave-decision'; panel.className = 'task-leave-decision ui-panel ui-modal';
     panel.setAttribute('aria-labelledby', 'task-leave-title');
-    const content = leaveContent(panel, {label, failure, committed:Boolean(committed)}, finish);
+    const content = leaveContent(panel, {label:task.label, failure, committed:Boolean(task.committed?.()),
+      discardOnly:task.discardOnly}, finish);
     const {keep} = content;
     document.body.append(panel);
     bindModal(panel, () => finish('continue'));

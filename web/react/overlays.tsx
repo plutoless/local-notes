@@ -26,14 +26,15 @@ export function drawerContent(panel: HTMLDialogElement, id: string, initialTitle
 }
 
 export type LeaveChoice = 'continue' | 'discard' | 'save';
-export interface LeaveModel { label: string; failure: string; committed: boolean }
+export interface LeaveModel { label: string; failure: string; committed: boolean; discardOnly?: boolean }
 export function LeaveContent({model, choose}: {model: LeaveModel; choose: (choice: LeaveChoice) => void}) {
   return <><AlertDialogHeader><AlertDialogTitle id="task-leave-title">离开{model.label}</AlertDialogTitle>
-    <AlertDialogDescription>{model.committed ? '版本已保存，恢复尚未完成。保存并离开会重试恢复；放弃更改并离开只会清除本机待处理状态，已保存版本仍保留。' : '当前编辑尚未保存。请选择保存并离开、放弃更改并离开，或继续编辑。'}</AlertDialogDescription></AlertDialogHeader>
+    <AlertDialogDescription>{model.discardOnly ? '草稿已修改，离开会丢失这些修改。如需采用，请继续编辑并选择「确认采用」。'
+      : model.committed ? '版本已保存，恢复尚未完成。保存并离开会重试恢复；放弃更改并离开只会清除本机待处理状态，已保存版本仍保留。' : '当前编辑尚未保存。请选择保存并离开、放弃更改并离开，或继续编辑。'}</AlertDialogDescription></AlertDialogHeader>
     <p role="alert">{model.failure}</p><AlertDialogFooter className="ui-actions">
       <Button onClick={() => choose('continue')}>继续编辑</Button>
       <Button className="danger" onClick={() => choose('discard')}>放弃更改并离开</Button>
-      <Button className="primary" onClick={() => choose('save')}>保存并离开</Button>
+      {!model.discardOnly && <Button className="primary" onClick={() => choose('save')}>保存并离开</Button>}
     </AlertDialogFooter></>;
 }
 export function leaveContent(panel: HTMLDialogElement, model: LeaveModel, choose: (choice: LeaveChoice) => void) {

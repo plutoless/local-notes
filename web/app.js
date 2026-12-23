@@ -537,6 +537,7 @@ function noteTask() {
 function activeTask() {
   // The frontmost editing surface owns the leave intent. Hidden/recovered
   // editors remain private and never participate in this decision.
+  if (initiatives.progressTask) return initiatives.progressTask;
   if (organize.settingsDrawer.panel.open) return organize.settingsTask();
   if (shortDrawer.panel.open) return shortTaskAdapter();
   if (libraryScreen.linkDrawer?.panel.open) return libraryScreen.linkTask();

@@ -3,7 +3,6 @@ import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {Button} from './components';
 import {Textarea} from './ui/textarea';
-import type {InitiativeRecord} from './initiatives';
 import './progress-review.css';
 
 interface Review {
@@ -11,35 +10,32 @@ interface Review {
   sources:{kind:string; label:string; text:string}[];
   preview(excluded:Set<number>):{body:unknown; problem:string};
   send(excluded:Set<number>):Promise<string>;
-  accept(text:string):Promise<InitiativeRecord>;
-  cancel():Promise<void>;
 }
 interface Props {
   review:Review;
-  close:(record?:InitiativeRecord)=>void;
+  dismiss:()=>void;
+  edit:(dirty:boolean)=>void;
+  accept:(text:string)=>Promise<void>;
 }
-function ProgressDialog({review, close}:Props) {
+function ProgressDialog({review, dismiss, edit, accept}:Props) {
   const [excluded, setExcluded] = useState(new Set<number>());
   const [proposal, setProposal] = useState<string>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const input = useRef<HTMLTextAreaElement>(null);
+  const original = useRef('');
   const comparing = proposal !== undefined;
   const {body, problem} = review.preview(excluded);
-  function dismiss() {
-    if (comparing && pending) return;
-    void review.cancel().catch(() => {});
-    close();
-  }
   async function submit() {
     if (pending) return;
     setError('');
     setPending(true);
     try {
       if (comparing) {
-        close(await review.accept(proposal));
+        await accept(proposal);
       } else {
         const draft = await review.send(excluded);
+        original.current = draft;
         flushSync(() => {setProposal(draft); setPending(false);});
         input.current?.focus();
       }
@@ -48,8 +44,7 @@ function ProgressDialog({review, close}:Props) {
         comparing ? '暂未确认保存，请重新打开事项核对进展。' : '拟稿失败。请检查服务后重试，当前进展未变。');
     } finally { setPending(false); }
   }
-  return <dialog id="progress-review" className="ui-modal ui-panel" aria-labelledby="progress-heading"
-    onCancel={event => {event.preventDefault(); dismiss();}}>
+  return <dialog id="progress-review" className="ui-modal ui-panel" aria-labelledby="progress-heading">
     <header>
       <h2 id="progress-heading">{comparing ? '核对进展草稿' : '核对拟稿资料'}</h2>
       <p>{comparing ? '确认采用后才会替换当前进展。' : '取消勾选可排除资料。参考资料和附件内容默认不发送。'}</p>
@@ -58,7 +53,7 @@ function ProgressDialog({review, close}:Props) {
       {comparing && <>
         <h3>{excluded.has(0) ? '当前进展（未发送）' : '当前进展'}</h3><p className="progress-current">{review.sources[0].text || '尚未记录进展'}</p>
         <label className="ui-field">建议进展<Textarea ref={input} rows={4} value={proposal} disabled={pending}
-          onChange={event => setProposal(event.target.value)}/></label>
+          onChange={event => {setProposal(event.target.value); edit(event.target.value !== original.current);}}/></label>
         <h3>拟稿依据</h3>
       </>}
       {review.sources.map(({label, text}, index) => comparing && (index === 0 || excluded.has(index)) ? null :
@@ -89,13 +84,8 @@ function ProgressDialog({review, close}:Props) {
 
 export function progressDialog(container:HTMLElement) {
   const root = createRoot(container);
-  return (review:Review, accepted:(record:InitiativeRecord)=>void) => {
-    const close = (record?:InitiativeRecord) => {
-      container.querySelector('dialog')?.close();
-      flushSync(() => root.render(null));
-      if (record) accepted(record);
-    };
-    flushSync(() => root.render(<ProgressDialog review={review} close={close}/>));
-    container.querySelector('dialog')!.showModal();
+  return (props:Props) => {
+    flushSync(() => root.render(<ProgressDialog {...props}/>));
+    return {panel:container.querySelector('dialog')!, clear:() => flushSync(() => root.render(null))};
   };
 }

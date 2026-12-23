@@ -1,6 +1,6 @@
 import {initiativeSources, initiativeEnding, mountInitiativeControls, initiativeRows, initiativeLinks, initiativeNoteCheck, initiativeActions, initiativeDecisions, mountInitiativeSource, openInitiativeAction, receiptView} from './assets/react-host.js';
 import {recoverTaskDraft} from './task-drafts.js';
-import {destinationProblem, pageAvailability, requestTaskLeave, statusLabel, errorFeedback, progressLabel, drawer} from './presentation.js';
+import {destinationProblem, pageAvailability, requestTaskLeave, statusLabel, errorFeedback, progressLabel, drawer, bindModal} from './presentation.js';
 import {InitiativeRepository, initiativeChanges, allRecords, endInitiative, EndingReviewError, EndingConflictError, InitiativeDestinationError, unfinished, fingerprint, sourceState} from './initiatives.js';
 import {native} from './bridge.js';
 const $ = selector => document.querySelector(selector);
@@ -99,7 +99,7 @@ export class InitiativeScreen {
       const review = await prepareProgressReview({adapter: native, record, repository, actions, owns});
       if (!owns() || document.querySelector('dialog[open]')) return;
       button.disabled = false;
-      this.showProgress(review, saved => {
+      this.openProgressReview(review, button, saved => {
         if (!owns()) return;
         this.form(saved, saved);
         this.renderContext();
@@ -109,6 +109,40 @@ export class InitiativeScreen {
     } catch (error) {
       if (owns()) this.notice('暂时无法核对拟稿资料，请重新打开事项后重试。', true);
     } finally { button.disabled = false; }
+  }
+  openProgressReview(review, button, accepted) {
+    let edited = false, saving = null;
+    const finish = () => {
+      this.progressTask = null;
+      edited = false;
+      panel.close();
+      clear();
+      if (button.isConnected) button.focus({preventScroll:true});
+    };
+    // Leaving a draft must never translate into a Progress approval.
+    const task = {label:'进展草稿', discardOnly:true, dirty:() => edited, pending:() => saving,
+      discard:() => { edited = false; },
+      close:() => {
+        if (this.progressTask !== task) return;
+        finish();
+        return review.cancel().catch(() => {});
+      }};
+    const dismiss = () => requestTaskLeave(task);
+    const accept = text => {
+      const submission = review.accept(text).then(saved => {
+        finish();
+        accepted(saved);
+      });
+      // The dialog reports the error. A concurrent leave must still protect
+      // the proposal if the submitted write fails.
+      saving = submission.catch(() => { edited = true; }).finally(() => { saving = null; });
+      return submission;
+    };
+    const {panel, clear} = this.showProgress({review, dismiss, accept, edit:dirty => { edited = dirty; }});
+    bindModal(panel, dismiss);
+    panel.showModal();
+    this.progressTask = task;
+    panel.querySelector('input')?.focus();
   }
   release() { this.listGeneration++; this.rowsView?.release(); this.rowsView = null; }
   contextSnapshot() { return Object.fromEntries(Object.entries(this.contextViews).map(([selector, view]) => [selector, view.snapshot()])); }
