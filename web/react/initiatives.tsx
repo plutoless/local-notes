@@ -1,6 +1,8 @@
+import {useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {Button} from './components';
+import {Feedback} from './presentation';
 import {OfficialButton} from './ui/button';
 import {Input} from './ui/input';
 import {Textarea} from './ui/textarea';
@@ -54,10 +56,25 @@ export function InitiativeSummary({record}: {record?:InitiativeRecord}) {
     <p id="workspace-state">{record && statusLabel(record.status)}</p>
     <dl>
       <dt>目标</dt><dd id="workspace-goal">{record?.goal}</dd>
-      <dt>当前进展</dt><dd id="workspace-progress">{record?.progress}</dd>
+      <dt>当前进展</dt><dd id="workspace-progress" tabIndex={-1}>{record?.progress}</dd>
     </dl>
     <p id="workspace-activity" role="status" />
+    <div id="workspace-note-check" />
   </header>;
+}
+function InitiativeNoteCheck({message, diagnostic, retry}: {message?:string; diagnostic?:string; retry?:()=>Promise<void>}) {
+  const [checking, setChecking] = useState(false);
+  if (!message || !retry) return null;
+  return <>
+    <div className="ui-feedback" role="status">
+      <Feedback key={diagnostic} message={message} diagnostic={diagnostic}/>
+    </div>
+    <Button className="quiet ui-compact" aria-disabled={checking} onClick={async () => {
+      if (checking) return;
+      setChecking(true);
+      try { await retry(); } finally { setChecking(false); }
+    }}>{checking ? '正在核对笔记…' : '重新核对笔记'}</Button>
+  </>;
 }
 export function InitiativeContext(){return <>
           <div className="workspace-context-heading">
@@ -143,6 +160,7 @@ export function initiativeLinks(container:HTMLElement){
   const port=view(container,InitiativeLinks);
   return {...port,status(path:string,warning:string,resolvedPath?:string){const model=port.snapshot();if(model)port.render({...model,sources:model.sources.map(source=>source.path===path?{...source,warning,resolvedPath}:source)});}};
 }
+export const initiativeNoteCheck=(container:HTMLElement)=>view(container,InitiativeNoteCheck);
 export const initiativeActions=(container:HTMLElement)=>view(container,InitiativeActions);
 export const initiativeDecisions=(container:HTMLElement)=>view(container,InitiativeDecisions);
 export function mountInitiativeSource(row:HTMLElement,source:InitiativeSource){

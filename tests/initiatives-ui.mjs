@@ -9,7 +9,7 @@ import {chromium} from 'playwright';
 import {InitiativeRepository} from '../web/initiatives.js';
 import {storageFixture} from './action-adapter.js';
 const fixture = await storageFixture();
-let activeFixture = fixture;
+let activeFixture = fixture, partialScan;
 const browser = await chromium.launch({headless: true, ...(process.env.CHROME_PATH ? {executablePath: process.env.CHROME_PATH} : {})});
 await mkdir('build', {recursive: true});
 try {
@@ -26,6 +26,7 @@ try {
       if (request.cmd === 'actionQuery' && request.entityType === 'initiative' && queryGate) { const gate = queryGate; queryGate = null; await gate; }
       if (request.cmd === 'workspace' || request.cmd === 'metadata' || (request.cmd.startsWith('action') || request.cmd.startsWith('reference'))) {
         const result = await activeFixture.adapter(request.cmd, request);
+        if (request.cmd === 'metadata' && partialScan) return partialScan(result);
         return result;
       }
       const workspace = await activeFixture.adapter('workspace');
@@ -50,8 +51,8 @@ try {
   await page.addInitScript(() => { window.NotesNative = {request: async message => { const request = JSON.parse(message); window.nativeReply(request.id, await window.bridge(request)); if (request.cmd === 'actionQuery' && request.search === 'Only in workspace B') window.__heldQueryDelivered = true; }}; });
   await routePackagedPage(page);
   activeFixture = await storageFixture();
-  try { await activityJourney(page, activeFixture, bridgeCalls); }
-  finally { await activeFixture.close(); activeFixture = fixture; }
+  try { await activityJourney(page, activeFixture, bridgeCalls, scan => { partialScan = scan; }); }
+  finally { partialScan = null; await activeFixture.close(); activeFixture = fixture; }
   await page.goto('https://notes.test/');
   await page.getByRole('heading', {name: '当前重点', exact: true, level: 2}).waitFor();
   await page.locator('nav [data-view=focus]').click(); await page.getByRole('button', {name: '全部行动', exact: true}).click();

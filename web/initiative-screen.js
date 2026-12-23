@@ -1,4 +1,4 @@
-import {initiativeSources, initiativeEnding, mountInitiativeControls, initiativeRows, initiativeLinks, initiativeActions, initiativeDecisions, mountInitiativeSource, openInitiativeAction, receiptView} from './assets/react-host.js';
+import {initiativeSources, initiativeEnding, mountInitiativeControls, initiativeRows, initiativeLinks, initiativeNoteCheck, initiativeActions, initiativeDecisions, mountInitiativeSource, openInitiativeAction, receiptView} from './assets/react-host.js';
 import {recoverTaskDraft} from './task-drafts.js';
 import {destinationProblem, pageAvailability, requestTaskLeave, statusLabel, errorFeedback, progressLabel, drawer} from './presentation.js';
 import {InitiativeRepository, initiativeChanges, allRecords, endInitiative, EndingReviewError, EndingConflictError, InitiativeDestinationError, unfinished, fingerprint, sourceState} from './initiatives.js';
@@ -79,6 +79,7 @@ export class InitiativeScreen {
     $('#progress-start').onclick = () => this.draftProgress();
     this.contextViews = Object.fromEntries([
       ['#initiative-actions', initiativeActions], ['#initiative-retired', initiativeActions],
+      ['#workspace-note-check', initiativeNoteCheck],
       ['#workspace-notes', initiativeLinks], ['#workspace-references', initiativeLinks]
     ].map(([selector, mount]) => [selector, mount($(selector))]));
     this.decisionsView = initiativeDecisions($('#initiative-decisions'));
@@ -235,6 +236,8 @@ export class InitiativeScreen {
     if (origin?.action || origin?.path) this.selectContext(origin.action || node?.dataset.initiativeSource || origin.path);
     (node || $('#workspace-title')).focus({preventScroll: true});
     $('main').scrollTop = origin?.mainScroll || 0;
+    // An edit can move a working note from the end of its scrollport to the top.
+    if (node?.dataset.sourceRole === 'working-note') node.scrollIntoView({block: 'nearest', inline: 'nearest'});
   }
   async returnContext() {
     if (await this.beforeEdit() && await this.flush() && await this.actions.flush()) this.restoreContext();
@@ -440,6 +443,7 @@ export class InitiativeScreen {
   renderContext() {
     const record = this.previous;
     $('#workspace-activity').textContent = '';
+    this.contextViews['#workspace-note-check'].render({});
     $('#workspace-title').textContent = record?.title || '新建事项';
     $('#progress-start').hidden = !record || !!record.syncState;
     $('#workspace-progress').textContent = record?.progress || '尚未记录进展';
@@ -452,6 +456,40 @@ export class InitiativeScreen {
         empty: role === 'reference' ? '尚未关联参考资料。' : '尚未关联工作笔记。',
         open: async (path, opener) => { this.rememberContext(opener); await this.openNote(path); }});
     }
+  }
+
+  async noteInventory(record) {
+    try { return await native('metadata', {workspaceId: record.workspaceId}); }
+    catch (error) { return {notes: [], failure: error.message || String(error)}; }
+  }
+
+  showActivity(record, linked, {notes, warnings, failure}) {
+    const view = this.contextViews['#workspace-notes'];
+    const check = this.contextViews['#workspace-note-check'];
+    // Reorder the current rows so retry preserves move evidence and source warnings.
+    const model = view.snapshot();
+    view.render({...model, sources: initiativeSources(model.sources, 'working-note', notes)});
+    const changes = initiativeChanges(record, this.repository, linked, notes, {includeDualRole: true});
+    const items = [];
+    if (changes.notes.length) items.push(`${changes.notes.length} 篇工作笔记`);
+    if (changes.actions.length) items.push(`${changes.actions.length} 项行动`);
+    $('#workspace-activity').textContent = items.length ? `${items.join('、')}有变化，看看是否需要更新进展。` : '';
+    if (!failure && !warnings?.length) { check.render({}); return; }
+
+    const retry = async () => {
+      const owner = this.actions.owner?.(), generation = this.editGeneration;
+      const inventory = await this.noteInventory(record);
+      if (this.previous !== record || this.editGeneration !== generation || this.actions.owner?.() !== owner ||
+          check.snapshot().retry !== retry) return;
+      const focused = document.activeElement === $('#workspace-note-check button');
+      this.showActivity(record, linked, inventory);
+      if (focused && !check.snapshot().retry) $('#workspace-progress').focus();
+    };
+    check.render({
+      message: failure ? '暂时无法核对工作笔记的更新时间。请检查目录后重试。'
+        : '工作笔记核对不完整，部分变化可能未显示。请检查目录权限后重试。',
+      diagnostic: failure || warnings.join('\n'), retry
+    });
   }
 
   async details() {
@@ -472,7 +510,7 @@ export class InitiativeScreen {
           : allRecords(this.actions.repository, {initiativeId: record.entityId}),
         repository.refreshCachedWorkspace().then(() => allRecords(repository)),
         record.sources.some(source => source.role === 'working-note')
-          ? native('metadata', {workspaceId: repository.workspaceId}).catch(() => null)
+          ? this.noteInventory(record)
           : {notes: []}
       ]);
     } catch (error) {
@@ -482,17 +520,7 @@ export class InitiativeScreen {
     if (!ownsDetails()) return;
     this.actionContextId = record.entityId;
     status.textContent = '';
-    const notes = inventory?.notes || [];
-    if (notes.length) {
-      const view = this.contextViews['#workspace-notes'];
-      view.render({...view.snapshot(), sources: initiativeSources(record.sources, 'working-note', notes)});
-    }
-    const changes = initiativeChanges(record, repository, linked, notes, {includeDualRole: true});
-    const items = [];
-    if (changes.notes.length) items.push(`${changes.notes.length} 篇工作笔记`);
-    if (changes.actions.length) items.push(`${changes.actions.length} 项行动`);
-    $('#workspace-activity').textContent = items.length ? `${items.join('、')}有变化，看看是否需要更新进展。` : '';
-    if (!inventory) status.textContent = '暂时无法核对笔记更新时间，请重新打开事项。';
+    this.showActivity(record, linked, inventory);
     const open = async (action, opener) => {
       this.rememberContext(opener);
       if (await this.beforeEdit() && await this.flush() && await this.actions.flush()) {
