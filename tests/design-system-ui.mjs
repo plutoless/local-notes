@@ -1,3 +1,4 @@
+import {serveNoteAssets, openToday} from './note-preview.js';
 import {enterNoteEditing} from './form-journeys.js';
 import {closeSavedAction, closeNoteInfo, captureNote, moveNote} from './form-journeys.js';
 import {readFile, writeFile, readdir, stat, mkdir, rename, rm} from 'node:fs/promises';
@@ -52,14 +53,10 @@ try {
     } catch (error) { return {error: error.message}; }
   });
   await page.addInitScript(() => { window.NotesNative = {request: async message => { const request = JSON.parse(message); window.nativeReply(request.id, await window.bridge(request)); if (request.cmd === 'actionQuery' && request.search === 'Only in workspace B') window.__heldQueryDelivered = true; }}; });
-  await page.route('https://notes.test/**', async route => {
-    const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';
-    if (!['assets/react-host.js', 'assets/react-host.css', 'index.html', 'style.css', 'app.js', 'global-search.js', 'search-screen.js', 'presentation-labels.js', 'directory-label.js', 'presentation.js', 'task-drafts.js', 'core.js', 'bridge.js', 'actions.js', 'action-screen.js', 'initiatives.js', 'initiative-screen.js', 'library.js', 'library-screen.js', 'focus-screen.js', 'reading-history.js', 'revision-graph.js', 'sync-screen.js', 'organization.js', 'organize-screen.js'].includes(name)) return route.abort();
-    await route.fulfill({body: await readFile(new URL('../build/web/' + name, import.meta.url)), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
-  });
+  await serveNoteAssets(page);
   await mkdir('docs/validation/issue31', {recursive: true});
   await page.goto('https://notes.test/');
-  await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor();
+  await openToday(page);
   assert.equal(await page.getByRole('heading', {name: '今天', exact: true}).count(), 1);
   assert.equal(await page.getByRole('button', {name: '打开行动：确定本周最重要的两件事', exact: true}).count(), 1);
   assert.equal(await page.getByRole('button', {name: '打开行动：确定本周最重要的两件事', exact: true}).count(), 1);
@@ -67,7 +64,7 @@ try {
   await page.screenshot({path: 'docs/validation/issue31/home-after.png'});
 
   await page.locator('nav [data-view=focus]').click(); await page.getByRole('button', {name: '全部行动', exact: true}).click();
-  await page.locator('#items .card').first().click();
+  await page.locator('#items [data-entity-id]').first().click();
   const pagingFailure = await page.evaluate(async () => {
     const {FocusScreen} = await import('/focus-screen.js');
     const screen = Object.create(FocusScreen.prototype);

@@ -1,3 +1,4 @@
+import {serveNoteAssets, openToday} from './note-preview.js';
 import {showReaderDetails} from './form-journeys.js';
 import {readFile, writeFile, mkdir, rename} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -57,11 +58,7 @@ try {
     } catch (error) { return {error: error.message}; }
   });
   await page.addInitScript(() => { window.NotesNative = {request: async message => { const request = JSON.parse(message); window.nativeReply(request.id, await window.bridge(request)); }}; });
-  await page.route('https://notes.test/**', async route => {
-    const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';
-    if (!['assets/react-host.js', 'assets/react-host.css', 'index.html', 'style.css', 'app.js', 'global-search.js', 'meaning-search.js', 'search-screen.js', 'presentation-labels.js', 'directory-label.js', 'presentation.js', 'task-drafts.js', 'core.js', 'bridge.js', 'actions.js', 'action-screen.js', 'initiatives.js', 'initiative-screen.js', 'library.js', 'library-screen.js', 'focus-screen.js', 'reading-history.js', 'revision-graph.js', 'sync-screen.js', 'organization.js', 'organize-screen.js'].includes(name)) return route.abort();
-    await route.fulfill({body: await readFile(process.env.LIBRARY_ASSETS_DIR ? join(process.env.LIBRARY_ASSETS_DIR, name) : new URL('../build/web/' + name, import.meta.url)), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
-  });
+  await serveNoteAssets(page, process.env.LIBRARY_ASSETS_DIR);
 
   const text = '# Long synthetic note\n\n' + 'Readable paragraph for continuation.\n\n'.repeat(200);
   await writeFile(sourcePath,text);
@@ -69,6 +66,7 @@ try {
   for(let i=0;i<7;i++) await actions.save({description:'保留重点行动与滚动上下文 '+i,status:'todo',plannedDate: localDay(), focusPosition:i+1});
   await mkdir(evidence,{recursive:true});
   await page.goto('https://notes.test/');
+  await openToday(page);
   assert.equal(await page.locator('.recent-reading').count(),0);
   await page.locator('[data-view=notes]').click();
   await page.locator('#items [data-path="reference.md"]').click();
@@ -80,6 +78,7 @@ try {
   await page.locator('[data-view=focus]').click();
   await page.getByRole('button',{name:'继续阅读：Long synthetic note',exact:true}).waitFor();
   await page.reload();
+  await openToday(page);
   await page.getByRole('button',{name:'继续阅读：Long synthetic note',exact:true}).waitFor();
   await page.locator('#items').evaluate(n=>n.scrollTop=n.scrollHeight);
   const homeListScroll=await page.locator('#items').evaluate(n=>n.scrollTop);

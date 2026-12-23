@@ -1,4 +1,4 @@
-import {readerView, noteReply, shellView, shellUpdate, fileConflictView, noteFieldsView, classificationView, noteInformationView, actionControl, mountDocument, taskFormView} from './assets/react-host.js';
+import {todaySidebar, readerView, noteReply, shellView, shellUpdate, fileConflictView, noteFieldsView, classificationView, noteInformationView, actionControl, mountDocument, taskFormView} from './assets/react-host.js';
 import {ReadingHistory} from './reading-history.js';
 import {SearchScreen} from './search-screen.js';
 import {bindDirectoryLabel, requestTaskLeave, taskLeavePending, feedback, errorFeedback, bindModal, escapeInComposition, icon, drawer} from './presentation.js';
@@ -6,7 +6,8 @@ import {workspacePageLabels} from './presentation-labels.js';
 import {OrganizeScreen} from './organize-screen.js';
 import {SyncScreen} from './sync-screen.js';
 import {WorkspaceFavorites} from './library.js';
-import {LibraryScreen} from './library-screen.js';
+import {homePlan} from './today-sidebar.js';
+import {LibraryScreen, isMacDesktop} from './library-screen.js';
 import {titleOf,withTitle,safePath,resolveWikiTarget,escapeHTML as esc,renderMarkdown} from './core.js';
 import {native} from './bridge.js';
 import {captureControls, captureValues, createCapture, recoverCaptureDraft, sameCaptureDraft} from './task-drafts.js';
@@ -18,7 +19,8 @@ import {newUUID} from './actions.js';
 mountDocument(document.querySelector('#application-root'));
 const $=s=>document.querySelector(s);
 const noteConflict = $('#conflict');
-let rootKey='',legacyRoot='',currentWorkspace='',workspaceGeneration=0,pageGeneration=0,notes=[],current=null,base='',dirty=false,view='focus',timer,saving=null,noteConflictPending=null,blocked=false,readMode=false,noteGeneration=0,noteLoadRequest=0,noteBaseline='',savedText='';
+const desktop = isMacDesktop();
+let rootKey='',legacyRoot='',currentWorkspace='',workspaceGeneration=0,pageGeneration=0,notes=[],current=null,base='',dirty=false,view=desktop?'recent':'focus',timer,saving=null,noteConflictPending=null,blocked=false,readMode=false,noteGeneration=0,noteLoadRequest=0,noteBaseline='',savedText='';
 const favoritesFor = workspaceId => new WorkspaceFavorites(localStorage, workspaceId);
 const sessionLinkRepairs = new Map();
 const linkRepairKey = workspaceId => 'pending-note-move:' + workspaceId;
@@ -84,7 +86,7 @@ function notice(message, userFacing = false, diagnostic = '') {
   target.append(close.host);
 }
 shellView($('#shell'), {navigate: next => navigate(next).catch(error => notice(error.message)), capture: () => openCapture(),
-  search: () => globalSearch.open(), choose: () => chooseWorkspace(), icon});
+  search: () => globalSearch.open(), choose: () => chooseWorkspace(), icon}, desktop);
 const releaseDirectoryLabel = bindDirectoryLabel(root => shellUpdate({root}));
 const globalSearch = new SearchScreen({
   capture: captureSearchInvocation,
@@ -96,7 +98,8 @@ const globalSearch = new SearchScreen({
 });
 const search = $('#search');
 
-const libraryScreen = new LibraryScreen(openNote, notice, () => ['notes', 'favorites'].includes(view), workspaceId => view === 'favorites' ? [...favoritesFor(workspaceId).paths()] : undefined);
+const isLibraryView = page => ['recent', 'notes', 'favorites'].includes(page);
+const libraryScreen = new LibraryScreen(openNote, notice, () => isLibraryView(view), workspaceId => view === 'favorites' ? [...favoritesFor(workspaceId).paths()] : undefined);
 libraryScreen.topicOwner = () => choosingWorkspace ? null : `${workspaceGeneration}:${pageGeneration}:${noteLoadRequest}:${visibleNote() ? current : ''}`;
 const actions = new ActionScreen(notice);
 actions.owner = () => `${workspaceGeneration}:${pageGeneration}:${view}`;
@@ -132,9 +135,22 @@ const syncScreen = new SyncScreen(() => [actions.repository, initiatives.reposit
   if (view === 'organize') { if (organize.repository.ready) await organize.candidates(); }
   else await refresh();
 });
+const sidebar = homePlan(async () => {
+  if (!actions.repository.ready) await actions.openWorkspace(true);
+  const repository = actions.repository;
+  if (repository.needsRefresh) {
+    const {warnings} = await repository.refreshCachedWorkspace();
+    if (repository === actions.repository && view === 'recent' && warnings.length) notice(warnings.join('\n'));
+  }
+  return repository;
+}, todaySidebar($('#today-sidebar'),
+  () => focus.showActions().catch(error => notice(error.message)),
+  () => sidebar.refresh()));
 function selectNavigation(next) {
+  sidebar.release();
+  $('.app').classList.toggle('desktop-home', next === 'recent');
   libraryScreen.switchCollection(next);
-  if (!['notes','favorites'].includes(next)) libraryScreen.release();
+  if (!isLibraryView(next)) libraryScreen.release();
   pageGeneration++;
   initiatives.setFocusReturn(null);
   if (next !== 'focus') focus.release();
@@ -147,7 +163,7 @@ let wikiHistory = [], wikiIntent = 0, readerSelection = null;
 function readerBackLabel() {
   if (wikiHistory.length) return '上一篇笔记';
   if (view === 'initiatives') return workspacePageLabels.initiatives;
-  if (!sourceOrigin && view === 'notes' && libraryScreen.order === 'recent') return '最近笔记';
+  if (!sourceOrigin && (view === 'recent' || view === 'notes') && libraryScreen.order === 'recent') return '最近笔记';
   return workspacePageLabels[sourceOrigin?.view || view];
 }
 async function navigate(next) {
@@ -163,9 +179,11 @@ async function navigate(next) {
   $('#organize-tools').hidden = next !== 'organize';
   if (next === 'initiatives') initiatives.detailKind = 'overview';
   $('.app').classList.toggle('workspace', next === 'initiatives'); $('#workspace-context').hidden = next !== 'initiatives';
-  view = next; $('.app').classList.toggle('home', next === 'focus'); $('#index-state').textContent = '正在载入…'; $('#library-tools').hidden = !['notes', 'favorites'].includes(next); focus.active = next === 'focus'; actions.active = next === 'actions'; initiatives.active = next === 'initiatives';
-  hideInitiatives(); $('#action-editor').hidden = true; $('#action-tools').hidden = !actions.active; $('#search').hidden = focus.active; $('#search').setAttribute('aria-label', {notes:'搜索笔记', favorites:'搜索收藏', actions:'搜索行动', initiatives:'搜索事项', organize:'搜索笔记'}[next] || '搜索内容');
-  $('.app').classList.remove('editing'); await refresh();
+  view = next; $('.app').classList.toggle('home', next === 'focus'); $('#index-state').textContent = '正在载入…'; $('#library-tools').hidden = !isLibraryView(next); focus.active = next === 'focus'; actions.active = next === 'actions'; initiatives.active = next === 'initiatives';
+  hideInitiatives(); $('#action-editor').hidden = true; $('#action-tools').hidden = !actions.active; $('#search').hidden = focus.active; $('#search').setAttribute('aria-label', {recent:'搜索笔记', notes:'搜索笔记', favorites:'搜索收藏', actions:'搜索行动', initiatives:'搜索事项', organize:'搜索笔记'}[next] || '搜索内容');
+  $('.app').classList.remove('editing');
+  if (next === 'recent') $('#editor').hidden = true;
+  await refresh();
   if (request !== noteLoadRequest) return false;
   if (next === 'actions') { $('#view-title').tabIndex = -1; $('#view-title').focus(); }
   return true;
@@ -270,7 +288,7 @@ async function restoreSearchInvocation(origin, valid) {
     if (!await load(origin.note, null, request = ++noteLoadRequest) || !owns()) return false;
     if (readMode !== origin.reading) $('#mode').click();
   }
-  if (['notes', 'favorites'].includes(origin.view)) { await libraryScreen.restoreContext(origin.browse); if (!owns()) return false; }
+  if (isLibraryView(origin.view)) { await libraryScreen.restoreContext(origin.browse); if (!owns()) return false; }
   if (origin.view === 'actions') { Object.assign(actions, origin.actionList); await actions.list(); if (!owns()) return false; }
   if (origin.view === 'initiatives') { Object.assign(initiatives, origin.initiativeList); await initiatives.list(); if (!owns()) return false; }
   $('.app').className = origin.classes; initiatives.contextReturn = origin.contextReturn; initiatives.detailKind = origin.detailKind;
@@ -350,7 +368,7 @@ reader.on('capture', async () => {
   if (origin.opener?.isConnected && origin.opener.getClientRects().length) origin.opener.focus();
   else document.querySelector('nav .active')?.focus();
 });
-async function refresh(){if(view!=='initiatives') initiatives.release();if (!['notes','favorites'].includes(view)) libraryScreen.release(); const requestedView=view;const generation=workspaceGeneration;$('.app').classList.toggle('library-view',['notes','favorites'].includes(view));$('.app').classList.toggle('home', view === 'focus'); $('.app').classList.toggle('organization-view', view === 'organize'); $('.app').classList.toggle('workspace', view === 'initiatives'); $('#workspace-context').hidden = view !== 'initiatives' || (!initiatives.previous && !initiatives.dirty);
+async function refresh(){if(view!=='initiatives') initiatives.release();if (!isLibraryView(view)) libraryScreen.release(); const requestedView=view;const generation=workspaceGeneration;$('.app').classList.toggle('library-view',isLibraryView(view));$('.app').classList.toggle('home', view === 'focus'); $('.app').classList.toggle('organization-view', view === 'organize'); $('.app').classList.toggle('workspace', view === 'initiatives'); $('#workspace-context').hidden = view !== 'initiatives' || (!initiatives.previous && !initiatives.dirty);
 if(view==='initiatives' && ((initiatives.detailKind === 'note' && !$('#editor').hidden) || (initiatives.detailKind === 'action' && !$('#action-editor').hidden))){await initiatives.list(); await initiatives.details(); return;}
 if(view==='organize'){await organize.show(libraryScreen.library);return;}
 if(view==='focus'){
@@ -364,8 +382,15 @@ if(view==='focus'){
   await focus.show();
   clearTimeout(focus.backgroundTimer); focus.backgroundTimer=setTimeout(()=>refreshBackground().catch(e=>notice(e.message)),1000);
   return;
-}if(view==='initiatives'){initiatives.release();await actions.show({recover:false});actions.active=false;actions.release();await prepareInitiatives();await initiatives.show();return;}if(view==='actions'){await actions.show();await prepareInitiatives();await actions.assignments();if(generation===workspaceGeneration)rootKey=actions.repository.workspaceId;return;}const workspace=await native('workspace');if(generation!==workspaceGeneration)return;rootKey=workspace.workspaceId;legacyRoot=workspace.root==='Sample'?'Sample · 样本笔记':workspace.root||'';await libraryScreen.show();}
-function render(){if(['notes','favorites'].includes(view))libraryScreen.render().catch(e=>notice(e.message));}
+}if(view==='initiatives'){initiatives.release();await actions.show({recover:false});actions.active=false;actions.release();await prepareInitiatives();await initiatives.show();return;}if(view==='actions'){await actions.show();await prepareInitiatives();await actions.assignments();if(generation===workspaceGeneration)rootKey=actions.repository.workspaceId;return;}
+  const workspace = await native('workspace');
+  if (generation !== workspaceGeneration || requestedView !== view) return;
+  rootKey = workspace.workspaceId;
+  legacyRoot = workspace.root === 'Sample' ? 'Sample · 样本笔记' : workspace.root || '';
+  if (view === 'recent' && $('#editor').hidden) void sidebar.refresh();
+  await libraryScreen.show();
+}
+function render(){if(isLibraryView(view))libraryScreen.render().catch(e=>notice(e.message));}
 async function load(path, loaded = null, request = ++noteLoadRequest, recover = true, committed = resetWikiNavigation) {
   reader.set({capture:false});
   const workspaceId = rootKey;
@@ -391,6 +416,7 @@ async function load(path, loaded = null, request = ++noteLoadRequest, recover = 
   libraryScreen.selectedPath = path;
   $('#empty').hidden = true;
   $('#editor').hidden = false;
+  sidebar.release();
   $('.app').classList.add('editing');
   state('已保存到本地');
   noteBaseline = content();
@@ -474,7 +500,7 @@ async function save() {
   })();
   return saving;
 }
-function visibleNote() { return Boolean(current && !$('#editor').hidden && ['notes', 'favorites', 'initiatives'].includes(view)); }
+function visibleNote() { return Boolean(current && !$('#editor').hidden && (isLibraryView(view) || view === 'initiatives')); }
 function noteTask() {
   return {label: '笔记', dirty: () => dirty, pending: () => saving || noteConflictPending,
     suspend: () => clearTimeout(timer), save,
@@ -709,7 +735,7 @@ async function revealCapturedNote(path) {
   try {
     const workspace = workspaceGeneration, originPage = pageGeneration;
     if (!await flush() || workspace !== workspaceGeneration || originPage !== pageGeneration) return;
-    const origin = {browse: ['notes','favorites'].includes(view) ? libraryScreen.captureContext() : null, view, actionReturn: actions.returnToFocus, opener: document.activeElement, initiative: view === 'initiatives' ? initiatives.previous : null, action: view === 'actions' ? actions.previous : null, note: !$('#editor').hidden ? current : null, reading: readMode};
+    const origin = {browse: isLibraryView(view) ? libraryScreen.captureContext() : null, view, actionReturn: actions.returnToFocus, opener: document.activeElement, initiative: view === 'initiatives' ? initiatives.previous : null, action: view === 'actions' ? actions.previous : null, note: !$('#editor').hidden ? current : null, reading: readMode};
     focus.active = false; $('#search').hidden = false; view = 'notes'; selectNavigation('notes'); $('#search').setAttribute('aria-label', '搜索笔记'); actions.active = false; initiatives.active = false; hideInitiatives();
     $('#action-tools').hidden = true; $('#action-editor').hidden = true;
     const page = pageGeneration, request = ++noteLoadRequest, opening = shortTaskOpening;
@@ -1029,7 +1055,8 @@ async function chooseWorkspace() {
     captureOrigin = null;
     reader.set({capture: false});
     workspaceGeneration++;
-    libraryScreen.resetCollections();
+    sidebar.release();
+    libraryScreen.resetCollections(view === 'recent' ? 'recent' : 'notes');
     wikiHistory = [];
     wikiIntent++;
     globalSearch.reset();
@@ -1115,6 +1142,7 @@ reader.on('back', async () => {
     return;
   }
   $('.app').classList.remove('editing'); $('#editor').hidden = true; $('#empty').hidden = false;
+  if (view === 'recent') void sidebar.refresh();
   await libraryScreen.restore();
 });
 reader.on('mode', ()=>{setNoteMode(!readMode); if (!readMode) $('#body').focus();});
@@ -1220,14 +1248,18 @@ window.requestNativeLeave = token => {
 window.addEventListener('pagehide', rememberReading);
 window.addEventListener('beforeunload', event => { rememberReading(); if (window.hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; } });
 window.addEventListener('blur', () => { if (visibleNote() && dirty && !taskLeavePending() && !document.querySelector('dialog[open]')) save(); });
-async function validateReferences(){if(!['notes','favorites'].includes(view))return;try{await libraryScreen.library.open();await libraryScreen.library.sync();}catch(e){reader.set({status:'参考资料暂不可用，请检查目录后重试。',statusDetail:e.message,statusHidden:false});}}
+async function validateReferences(){if(!isLibraryView(view))return;try{await libraryScreen.library.open();await libraryScreen.library.sync();}catch(e){reader.set({status:'参考资料暂不可用，请检查目录后重试。',statusDetail:e.message,statusHidden:false});}}
 window.addEventListener('reference-change',validateReferences);
-window.addEventListener('focus',validateReferences);
+window.addEventListener('focus', () => {
+  validateReferences();
+  if (view === 'recent' && $('#editor').hidden) void sidebar.refresh();
+});
 // Mac metadata fallback also catches nested changes missed by the root notification.
 if(window.webkit?.messageHandlers?.notes)setInterval(() => {
   validateReferences();
   globalSearch.service.refreshMeaning();
 }, 30000);
+if (view === 'recent') selectNavigation(view);
 refresh().then(() => globalSearch.prepareMeaning()).catch(e=>notice(e.message));
 
 let noteInitiativePending = null, initiativeClassification = null;

@@ -6,6 +6,7 @@ export {readerView} from './reader';
 export {mountLibraryCatalogue} from './catalogue';
 export {noteReply} from './library-model';
 
+export {todaySidebar} from './today-sidebar';
 export {focusView} from './focus';
 export {focusPosition, focusReturnIndex} from './focus-model';
 export {shellView, shellUpdate} from './shell';

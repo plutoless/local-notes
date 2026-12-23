@@ -6,12 +6,16 @@ import {recoverTopicCreationDraft} from './task-drafts.js';
 const $ = selector => document.querySelector(selector);
 class TopicDraftStorageError extends Error {}
 
+export function isMacDesktop() {
+  return Boolean(window.webkit?.messageHandlers?.notes) || navigator.platform.startsWith('Mac');
+}
+
 export class LibraryScreen {
   constructor(openNote, notice, isActive, favoritePaths = () => undefined) {
     this.favoritePaths = favoritePaths; this.openNote = openNote; this.notice = notice; this.isActive = isActive;
     this.library = new Library(native, () => { if (isActive()) this.render().catch(error => notice(error.message)); });
     this.order = 'current'; this.archives = 'include'; this.offset = 0; this.directory = '*'; this.topic = ''; this.search = ''; this.sequence = 0;
-    this.desktop = Boolean(window.webkit?.messageHandlers?.notes) || navigator.platform.startsWith('Mac');
+    this.desktop = isMacDesktop();
     this.setupTopicDrawer();
     this.ui = libraryView($('#items'), $('#library-tools'), {
       filter: (key, value) => { this[key] = value; this.offset = 0; this.indexChanged = false; this.render(); },
@@ -136,14 +140,17 @@ export class LibraryScreen {
   }
   leaveTopic() { return this.topicDrawer.panel.open ? requestTaskLeave(this.topicTask()) : Promise.resolve(true); }
   async show() {
+    const collection = this.collection;
     this.failed = false;
     $('.app').classList.add('library-view');
     $('#search').value = this.search;
     this.progress = '正在打开笔记库…'; this.controls();
     await this.library.open();
+    if (!this.isActive() || this.collection !== collection) return;
     if (this.topic && this.topic !== 'uncategorized' && !this.library.records.some(topic => topic.entityId === this.topic)) { this.topic = ''; this.offset = 0; }
     $('#library-tools').hidden = false;
     await this.render();
+    if (!this.isActive() || this.collection !== collection) return;
     $('.collection').scrollTop = this.browseScroll || 0; $('#items').scrollTop = this.browseListScroll || 0;
     const generation = this.library.generation;
     this.library.sync().then(() => {
@@ -220,7 +227,7 @@ export class LibraryScreen {
     const context = this.collectionContexts.switch(next, this.captureContext());
     if (context) Object.assign(this, context);
   }
-  resetCollections() { this.collectionContexts = new CollectionContexts(); this.switchCollection('notes'); }
+  resetCollections(next = 'notes') { this.collectionContexts = new CollectionContexts(); this.switchCollection(next); }
   release() { $('.app').classList.remove('recent-notes'); this.topicOpening = null; this.sequence++; this.ui.release(); }
   captureContext() {
     return {order: this.order, archives: this.archives, offset: this.offset, directory: this.directory, topic: this.topic, search: this.search, selectedPath: this.selectedPath, browseListScroll: $('#items').getClientRects().length ? $('#items').scrollTop : this.browseListScroll || 0, browseScroll: $('.collection').getClientRects().length ? $('.collection').scrollTop : this.browseScroll || 0};

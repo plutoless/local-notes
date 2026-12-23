@@ -1,3 +1,4 @@
+import {openToday} from './note-preview.js';
 import {readFile, writeFile, readdir, stat, mkdir, rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
@@ -186,7 +187,7 @@ try {
 
 async function reopenLibrary(page) {
   await page.reload();
-  await page.locator('.home-tools').waitFor();
+  await openToday(page);
   await page.locator('[data-view=notes]').click();
   await page.locator('#items [data-path]').first().waitFor();
   await page.waitForFunction(() => !document.querySelector('#library-progress').textContent);

@@ -1,3 +1,4 @@
+import {openToday} from './note-preview.js';
 import {readFile, writeFile, mkdir, rename, unlink} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -40,7 +41,7 @@ try {
   });
   await page.addInitScript(() => { window.NotesNative = {request: async text => { const r = JSON.parse(text); window.nativeReply(r.id, await window.bridge(r)); }}; });
   await page.route('https://notes.test/**', async route => { const name = new URL(route.request().url()).pathname.slice(1) || 'index.html'; await route.fulfill({body: await readFile(process.env.LIBRARY_ASSETS_DIR ? join(process.env.LIBRARY_ASSETS_DIR,name) : new URL('../build/web/'+name, import.meta.url)), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'}); });
-  await page.goto('https://notes.test/'); await page.locator('.home-tools').waitFor();
+  await page.goto('https://notes.test/'); await openToday(page);
   const input = page.locator('#global-search-input');
   const ready = async () => page.waitForFunction(() => document.querySelector('#global-search [role=status]').textContent.startsWith('本页'));
   const lookup = async scope => {
@@ -55,7 +56,7 @@ try {
   };
   for (const width of [1180,393]) {
     await page.setViewportSize({width,height:800});
-    for (const origin of ['focus','notes','initiatives','actions']) {
+    for (const origin of ['recent','focus','notes','initiatives','actions']) {
       if (origin === 'actions') { await page.locator('nav [data-view=focus]').click(); await page.getByRole('button',{name:'全部行动',exact:true}).click(); }
       else await page.locator(`nav [data-view=${origin}]`).click();
       for (const [scope,label] of [['note','打开原文'],['initiative','打开事项'],['action','打开行动']]) {
@@ -227,7 +228,7 @@ try {
   await page.getByRole('button',{name:'放弃更改并离开',exact:true}).click();
   await page.locator('.home-tools').waitFor();
   // Reload and re-enter the real source: saved text must survive the UI session.
-  await page.reload(); await page.locator('.home-tools').waitFor();
+  await page.reload(); await openToday(page);
   await page.locator('nav [data-view=notes]').click();
   await page.locator('#items [data-path="a.md"]').click();
   await page.waitForFunction(()=>document.querySelector('#file-path').textContent==='a.md');

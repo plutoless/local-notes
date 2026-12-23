@@ -1,3 +1,4 @@
+import {openToday} from './note-preview.js';
 import {enterNoteEditing} from './form-journeys.js';
 import {closeSavedAction, closeNoteInfo, captureNote, moveNote} from './form-journeys.js';
 import {execFileSync} from 'node:child_process';
@@ -67,7 +68,7 @@ try {
   await mkdir(evidenceDir, {recursive:true});
   const startTime=performance.now();
   await page.goto('https://notes.test/');
-  await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor();
+  await openToday(page);
   const {ActionRepository} = await import('../web/actions.js');
   const {randomUUID} = await import('node:crypto');
   const repo = new ActionRepository(fixture.adapter); await repo.open();
@@ -230,7 +231,7 @@ try {
   assert.equal(JSON.parse(await readFile(revisionFile(result.revision), 'utf8')).entityId, base.entityId);
   if(process.env.ISSUE101) {
     await panel.getByRole('button',{name:'关闭检查',exact:true}).click();
-    await page.reload();await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
+    await page.reload();await openToday(page);
     await page.getByRole('button',{name:'同步检查',exact:true}).click();
     await panel.getByText('现有版本中未发现待处理冲突。').waitFor();
     const {ActionRepository:Restarted}=await import('../web/actions.js');const restarted=new Restarted(fixture.adapter);await restarted.open();
@@ -340,7 +341,7 @@ try {
   if(process.env.ISSUE101) {
     await first.getByText('高级：完整 JSON 与版本诊断',{exact:true}).click();
     await first.getByLabel('合并版本 JSON').fill('{重启保留的无效草稿');
-    await page.reload();await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
+    await page.reload();await openToday(page);
     await page.getByRole('button',{name:'同步检查',exact:true}).click();
     await first.getByRole('button',{name:'恢复未保存解决内容',exact:true}).click();
     await first.getByText(/^高级：完整 JSON 与版本诊断/).click();

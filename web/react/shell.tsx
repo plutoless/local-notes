@@ -3,8 +3,8 @@ import {flushSync} from 'react-dom';
 import {Button} from './components';
 import {workspacePageLabels} from '../presentation-labels.js';
 
-export type ShellPage = keyof typeof workspacePageLabels;
-interface ShellModel {page:ShellPage; root:string; count:number|string}
+export type ShellPage = keyof typeof workspacePageLabels | 'recent';
+interface ShellModel {desktop?:boolean; page:ShellPage; root:string; count:number|string}
 interface ShellCallbacks {navigate:(page:ShellPage)=>unknown; capture:()=>unknown; search:()=>unknown; choose:()=>unknown; icon:(name:string)=>string}
 const readingPages = ['focus','notes','favorites'] as const;
 const managementPages = ['actions','initiatives','organize'] as const;
@@ -12,7 +12,7 @@ export function ShellContent({model:m, callbacks:c}:{model:ShellModel; callbacks
   const pageButton = (page:ShellPage) => (
     <Button key={page} data-view={page} className={`quiet ui-compact ${m.page===page?'active':''}`}
       aria-current={m.page===page?'page':'false'} onClick={()=>c.navigate(page)}>
-      <span className="contents" dangerouslySetInnerHTML={{__html:c.icon(page)}}/>{workspacePageLabels[page]}
+      <span className="contents" dangerouslySetInnerHTML={{__html:c.icon(page)}}/>{page === 'recent' ? '首页' : workspacePageLabels[page]}
       {page==='notes' && <span id="note-count" hidden>{m.count}</span>}
     </Button>
   );
@@ -30,7 +30,7 @@ export function ShellContent({model:m, callbacks:c}:{model:ShellModel; callbacks
       <span id="shell-search-return" className="contents"/>
     </div>
     <nav aria-label="主导航">
-      <div className="shell-nav-group">{readingPages.map(pageButton)}</div>
+      <div className="shell-nav-group">{m.desktop && pageButton('recent')}{readingPages.map(pageButton)}</div>
       <div className="shell-nav-group">{managementPages.map(pageButton)}<span id="shell-utilities" className="contents"/></div>
     </nav>
     <DirectoryOptions root={m.root} choose={c.choose} folderIcon={c.icon('folder')}/>
@@ -68,9 +68,9 @@ function DirectoryOptions({root, choose, folderIcon}: {root:string; choose:Shell
 // occupy an explicit empty slot without mutating React-owned navigation.
 let update:((patch:Partial<ShellModel>)=>void)|null=null;
 export function shellUpdate(patch:Partial<ShellModel>) {update?.(patch);}
-export function shellView(container:HTMLElement, callbacks:ShellCallbacks) {
+export function shellView(container:HTMLElement, callbacks:ShellCallbacks, desktop=false) {
   const root=createRoot(container);
-  let model:ShellModel={page:'focus',root:'样本笔记',count:''};
+  let model:ShellModel={desktop,page:desktop?'recent':'focus',root:'样本笔记',count:''};
   update=patch=>{model={...model,...patch}; flushSync(()=>root.render(<ShellContent model={model} callbacks={callbacks}/>));};
   update({});
   return {dispose(){update=null;flushSync(()=>root.unmount());}};

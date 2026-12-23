@@ -1,3 +1,4 @@
+import {openToday} from './note-preview.js';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -95,14 +96,14 @@ try {
     ['initiative', 'title', 'data-initiative-id', InitiativeRepository]
   ]) {
     async function openList({loseFocusRefresh = false} = {}) {
+      // The desktop home starts the cached Action refresh as soon as it opens.
+      withholdCachedIndex = loseFocusRefresh;
       await page.reload();
-      await page.locator('.home-tools').waitFor();
       if (loseFocusRefresh) {
-        withholdCachedIndex = true;
-        await page.clock.fastForward(1_100);
         await page.waitForFunction(() => window.withheldReplies.length > 0);
         await page.clock.fastForward(16_000);
       }
+      await openToday(page);
       await page.locator('[data-view=' + kind + 's]').click();
     }
     const control = name => page.locator('#' + kind + '-' + name);

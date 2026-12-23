@@ -3,14 +3,12 @@ import {mkdir, readFile, stat, utimes, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
-import {safePath} from '../web/core.js';
+import {installNotePreview} from './note-preview.js';
 import {storageFixture} from './action-adapter.js';
 
 const evidence = process.env.RECENT_EVIDENCE_DIR || 'build/validation/recent-notes';
-const assets = 'build/web';
 const browser = await chromium.launch({headless: true, executablePath: process.env.CHROME_PATH});
 const fixture = await storageFixture();
-const {workspaceId} = await fixture.adapter('workspace');
 const page = await browser.newPage({viewport: {width: 1180, height: 800}, deviceScaleFactor: 2, locale: 'zh-CN'});
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
@@ -20,38 +18,16 @@ try {
   await mkdir(evidence, {recursive: true});
   let failSave = false, holdScan = false;
   const scanned = Promise.withResolvers(), resume = Promise.withResolvers();
-  await page.exposeFunction('bridge', async request => {
-    try {
-      if (request.cmd === 'metadata' && holdScan) {
-        holdScan = false;
-        const result = await fixture.adapter('metadata', request);
-        scanned.resolve();
-        await resume.promise;
-        return result;
-      }
-      if (request.cmd !== 'read' && request.cmd !== 'save') return await fixture.adapter(request.cmd, request);
-      if (request.workspaceId !== workspaceId) throw Error('Workspace changed');
-      if (!safePath(request.path)) throw Error('Unsafe Note path');
-      const path = join(fixture.root, request.path);
-      const text = await readFile(path, 'utf8');
-      if (request.cmd === 'read') return {text};
-      if (failSave) throw Error('Injected save failure');
-      if (text !== request.expected) throw Error('CONFLICT');
-      await writeFile(path, request.text);
-      return {};
-    } catch (error) { return {error: error.message}; }
-  });
-  await page.addInitScript(() => {
-    window.NotesNative = {request: async message => {
-      const request = JSON.parse(message);
-      window.nativeReply(request.id, await window.bridge(request));
-    }};
-  });
-  const manifest = JSON.parse(await readFile(join(assets, 'asset-manifest.json'), 'utf8'));
-  await page.route('https://notes.test/**', async route => {
-    const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';
-    if (!Object.hasOwn(manifest, name)) return route.abort();
-    await route.fulfill({body: await readFile(join(assets, name)), contentType: manifest[name]});
+  const workspaceId = await installNotePreview(page, fixture, async (request, run) => {
+    if (request.cmd === 'metadata' && holdScan) {
+      holdScan = false;
+      const result = await run();
+      scanned.resolve();
+      await resume.promise;
+      return result;
+    }
+    if (request.cmd === 'save' && failSave) throw Error('Injected save failure');
+    return run();
   });
 
   const now = Math.floor(Date.now() / 1000);

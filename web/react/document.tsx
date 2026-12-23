@@ -35,6 +35,7 @@ export function mountDocument(container:HTMLElement) {
         <p id="index-state" role="status">正在打开目录…</p>
         <div id="items"></div>
       </section>
+      <section id="today-sidebar" aria-labelledby="today-heading"/>
       <main>
         <section id="workspace-context" aria-label="事项上下文" hidden={true}></section>
         <div id="workspace-detail">
