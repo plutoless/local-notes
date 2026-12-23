@@ -1,12 +1,24 @@
-import {planNeighbors, planPage as readPlanPage, withRecordChange} from './actions.js';
 import {statusLabel} from './presentation.js';
 import {focusView, focusMoves, focusReturnIndex} from './assets/react-host.js';
-import {dailyPlan, isOverdue, leaveUnplanned, localDay, planToday} from './actions.js';
+import {planNeighbors, withRecordChange, planPage, isOverdue, leaveUnplanned, localDay, planToday} from './actions.js';
 const $ = selector => document.querySelector(selector);
+const planGroups = ['today', 'toPlan', 'yesterday', 'earlier'];
+const sectionFor = group => group === 'today' ? 'priorities' : group;
+
+// A removal on the last page can empty it. A later sync can remove several
+// pages at once, so fall back to the first page after a single step back.
+async function readPage(repository, day, group, {offset = 0, limit = 7} = {}) {
+  const offsets = new Set([offset, Math.max(0, offset - limit), 0]);
+  for (const start of offsets) {
+    const page = await planPage(repository, group, {day, offset: start, limit});
+    if (!start || page.actions.length) return {...page, offset: start, limit};
+  }
+}
+
 export class FocusScreen {
   constructor(actions, initiatives, navigate, notice) {
     Object.assign(this, {actions, initiatives, navigate, notice});
-    this.limit = 7; this.waitingLimit = 50; this.initiativeLimit = 50;
+    this.waitingLimit = 50; this.initiativeLimit = 50;
   }
   run = async (operation, followsNavigation = false) => {
     const repository = this.actions.repository, owner = this.ownerGeneration || 0;
@@ -47,8 +59,7 @@ export class FocusScreen {
       remove: (action, control) => this.run(() => this.managePriority(control, repository => leaveUnplanned(repository, action))),
       move: (action, direction, control) => this.run(() => this.managePriority(control,
         repository => moveSelection(repository, action, direction))),
-      more: () => this.run(async () => { this.limit = Math.min(99, this.limit + 50); await this.show(); }),
-      page: offset => this.pageFocus(offset),
+      page: (group, offset, limit) => this.run(() => this.pageFocus(group, offset, limit)),
       waiting: () => this.run(() => this.showActions('waiting'), true),
       resume: (entry, opener) => this.run(() => this.resumeReading(entry, this.captureRow(opener))),
       removeReading: (path, control) => this.run(() => this.manageRow(control, () => this.removeReading(path)))
@@ -68,12 +79,12 @@ export class FocusScreen {
     $('#action-tools').hidden = true; $('#initiative-tools').hidden = true;
     $('#editor').hidden = true; $('#action-editor').hidden = true; $('#initiative-editor').hidden = true; $('#empty').hidden = true;
     const owns = () => this.active && repository === this.actions.repository && request === this.request;
-    let offset = this.focusOffset || 0;
-    const limit = this.limit;
-    let plan, waiting, initiatives;
+    const day = localDay();
+    const previous = this.pageRepository === repository && this.model?.day === day ? this.model.pages : {};
+    let pages, waiting, initiatives;
     try {
-      [plan, waiting, initiatives] = await Promise.all([
-        dailyPlan(repository),
+      [pages, waiting, initiatives] = await Promise.all([
+        Promise.all(planGroups.map(async group => [group, await readPage(repository, day, group, previous[group])])),
         repository.query({status: 'waiting', limit: this.waitingLimit}),
         this.initiatives.repository.query({status: 'active', limit: this.initiativeLimit})
       ]);
@@ -87,17 +98,12 @@ export class FocusScreen {
     const opener = active.closest('.card')?.querySelector('[data-focus-row]');
     const origin = opener && list.contains(opener) ? this.captureRow(opener) : null;
     const listScroll = list.scrollTop, collectionScroll = $('.collection').scrollTop;
-    if (this.model?.day !== plan.day) offset = 0;
-    while (offset && offset >= plan.today.length) offset = Math.max(0, offset - limit);
-    this.focusOffset = offset;
-    this.priorityOrder = plan.today;
-    const focused = {actions: plan.today.slice(offset, offset + limit), hasMore: offset + limit < plan.today.length};
-    this.model = {day: plan.day, focused, toPlan: plan.toPlan, prior: plan.prior, waiting, initiatives,
-      recent: this.recentReading?.() || [], limit, offset};
+    this.pageRepository = repository;
+    this.model = {day, pages: Object.fromEntries(pages), waiting, initiatives, recent: this.recentReading?.() || []};
     clearTimeout(this.dayTimer);
     const midnight = new Date();
     midnight.setHours(24, 0, 0, 0);
-    this.dayTimer = setTimeout(() => this.run(() => this.show()), plan.day === localDay() ? midnight.getTime() - Date.now() : 0);
+    this.dayTimer = setTimeout(() => this.run(() => this.show()), day === localDay() ? midnight.getTime() - Date.now() : 0);
     this.mount(list);
     this.render();
     if (origin && document.activeElement === document.body) this.focusRow(origin, true);
@@ -107,13 +113,16 @@ export class FocusScreen {
   render() {
     this.view?.render({...this.model, priorityBusy: this.priorityMutation === this.actions.repository});
   }
+  sectionOffset(section) {
+    return this.model.pages[section === 'priorities' ? 'today' : section]?.offset || 0;
+  }
   captureRow(opener) {
     const section = opener?.closest('[data-focus-section]');
     return {
       section: section?.dataset.focusSection,
       key: opener?.dataset.focusRow,
       index: section ? [...section.querySelectorAll('[data-focus-row]')].indexOf(opener) : 0,
-      offset: this.focusOffset || 0,
+      offset: this.sectionOffset(section?.dataset.focusSection),
       scroll: $('.collection').scrollTop,
       listScroll: $('#items').scrollTop
     };
@@ -121,7 +130,7 @@ export class FocusScreen {
   focusRow(origin, preventScroll = false) {
     const section = origin.section && $(`#items [data-focus-section="${origin.section}"]`);
     const rows = section ? [...section.querySelectorAll('[data-focus-row]')] : [];
-    const previousIndex = origin.section === 'priorities' && origin.offset > this.focusOffset ? rows.length - 1 : origin.index;
+    const previousIndex = origin.offset > this.sectionOffset(origin.section) ? rows.length - 1 : origin.index;
     const index = focusReturnIndex(rows.map(row => row.dataset.focusRow), origin.key, previousIndex);
     const target = rows[index] || section?.querySelector('button:not(:disabled)') ||
       (origin.section === 'reading' && [...document.querySelectorAll('#items [data-focus-row]')].at(-1)) ||
@@ -161,15 +170,27 @@ export class FocusScreen {
     if (!await this.refreshOwned(repository)) return;
     if (document.activeElement === receiver || (!receiver.isConnected && document.activeElement === document.body)) this.focusRow(origin);
   }
-  async pageFocus(offset) {
-    const previous = this.focusOffset;
-    this.focusOffset = offset;
-    const repository = this.actions.repository, request = (this.request || 0) + 1, owner = this.ownerGeneration || 0;
-    try { if (await this.show() && this.active && repository === this.actions.repository && request === this.request) $('#items .focus-row-open')?.focus({preventScroll: true}); }
-    catch (error) {
-      if (!this.active || repository !== this.actions.repository || request !== this.request || owner !== (this.ownerGeneration || 0)) return;
-      this.focusOffset = previous; $('#index-state').textContent = ''; this.notice(error.message);
+  async pageFocus(group, offset, limit) {
+    const repository = this.actions.repository, model = this.model;
+    if (this.pageRepository !== repository || model.day !== localDay()) return this.show();
+    const request = ++this.request;
+    const owns = () => this.active && repository === this.actions.repository && request === this.request;
+    const receiver = document.activeElement;
+    const previous = model.pages[group];
+    let page;
+    try {
+      page = await readPage(repository, model.day, group, {offset, limit});
+    } catch (error) {
+      if (owns()) this.notice(error.message);
+      return;
     }
+    if (!owns()) return;
+    if (model.day !== localDay()) return this.show();
+    this.model = {...model, pages: {...model.pages, [group]: page}};
+    this.render();
+    if (document.activeElement !== receiver && document.activeElement !== document.body) return;
+    const expanded = limit > previous.limit && page.offset === previous.offset;
+    this.focusRow({section: sectionFor(group), offset, index: expanded ? previous.actions.length : 0});
   }
   async openAction(action, opener) {
     const origin = this.captureRow(opener);
@@ -216,8 +237,8 @@ async function moveSelection(repository, action, direction) {
     let moves;
     while (!(moves = focusMoves(actions, range.index, direction, range.hasBefore, range.hasAfter))) {
       const [left, right] = await Promise.all([
-        readPlanPage(repository, 'today', {day, before:actions[0], limit:50}),
-        readPlanPage(repository, 'today', {day, after:actions.at(-1), limit:50}),
+        planPage(repository, 'today', {day, before:actions[0], limit:50}),
+        planPage(repository, 'today', {day, after:actions.at(-1), limit:50}),
       ]);
       actions.unshift(...left.actions);
       actions.push(...right.actions);

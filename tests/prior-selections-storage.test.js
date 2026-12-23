@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ActionRepository, dailyPlan, leaveUnplanned, planToday} from '../web/actions.js';
-import {groupPriorSelections} from '../web/react/focus-model.ts';
+import {ActionRepository, leaveUnplanned, planPage, planToday} from '../web/actions.js';
 import {storageFixture} from './action-adapter.js';
 
 const friday = '2026-03-06', sunday = '2026-03-08', monday = '2026-03-09';
@@ -23,16 +22,24 @@ async function select(repository, day, description, fields = {}) {
 }
 
 async function checkMonday(repository, {today = [], yesterday = [], earlier = []}) {
-  const plan = await dailyPlan(repository, monday);
-  assert.equal(plan.day, monday);
-  assert.deepEqual(plan.toPlan, []);
-  const groups = groupPriorSelections(plan.prior, plan.day);
-  // Sorted arrays retain duplicates and compare the complete current records.
-  const ordered = actions => [...actions].sort((a,b) => a.entityId.localeCompare(b.entityId));
-  assert.deepEqual(ordered(plan.today), ordered(today));
-  assert.deepEqual(ordered(groups.yesterday), ordered(yesterday));
-  assert.deepEqual(ordered(groups.earlier), ordered(earlier));
+  for (const [group, actions] of Object.entries({today, toPlan:[], yesterday, earlier})) {
+    assert.deepEqual(await planPage(repository, group, {day:monday}), {actions, hasMore:false}, group);
+  }
 }
+
+test('Monday orders older selections by planned day before rank, regardless of edits or deadlines', async t => {
+  const fixture = await storageFixture();
+  t.after(() => fixture.close());
+  await visit(fixture, monday, async repository => {
+    const add = async (description, plannedDate, focusPosition, dueDate) =>
+      (await repository.save({description, plannedDate, focusPosition, dueDate})).record;
+    const thursday = await add('Archive', '2026-03-05', 1, monday);
+    const first = await add('Check', friday, 2, sunday);
+    const second = await add('Send', friday, 3, null);
+    const recent = await add('Sign', sunday, 1, friday);
+    await checkMonday(repository, {yesterday:[recent], earlier:[first, second, thursday]});
+  });
+});
 
 test('Sunday re-selection replaces Friday in Monday review; both decisions survive two reopens', async t => {
   const fixture = await storageFixture();

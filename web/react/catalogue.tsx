@@ -19,7 +19,7 @@ import {FocusContent, type FocusCallbacks} from './focus';
 export function mountLibraryCatalogue(container:HTMLElement, icon:(name:string)=>string = ()=>'') {
   const root=createRoot(container);
   const noop=()=>{};
-  const callbacks:FocusCallbacks={openAction:noop,navigate:noop,createInitiative:noop,openInitiative:noop,recover:noop,plan:noop,remove:noop,move:noop,more:noop,page:noop,waiting:noop,resume:noop,removeReading:noop,status:()=> '待办',overdue:()=>false};
+  const callbacks:FocusCallbacks={openAction:noop,navigate:noop,createInitiative:noop,openInitiative:noop,recover:noop,plan:noop,remove:noop,move:noop,page:noop,waiting:noop,resume:noop,removeReading:noop,status:state=>state === 'waiting' ? '等待中' : state === 'in-progress' ? '进行中' : '待办',overdue:()=>false};
   const organizationPath = '研究/中文长路径.md';
   const organizationText = '历史计划需要逐条核对，当前适用性待确认。';
   const organizationBatch = {path:organizationPath,start:0,end:organizationText.length,total:organizationText.length,text:organizationText,fragmentId:'synthetic-preview'};
@@ -72,8 +72,16 @@ export function mountLibraryCatalogue(container:HTMLElement, icon:(name:string)=
     <section aria-label="行动历史示例">
       <ActionHistory records={[{...revision,entityId:'catalogue-action',workspaceId:'synthetic',focusPosition:null,sources:[],parents:[]}]}/>
     </section>
-    <h2>Navigation and Current Focus</h2>
-    <div className="app home"><aside className="shell"><ShellContent model={{page:'focus',root:'样本笔记/用于检查很长中文目录名称与路径的目录',count:''}} callbacks={{navigate:noop,capture:noop,search:noop,choose:noop,icon}}/></aside><section className="collection"><div id="items"><FocusContent model={{day:'2026-12-18',toPlan:[],prior:[],focused:{actions:[{entityId:'catalogue-focus',description:'这是用于检查中文长描述换行、键盘焦点与管理操作的今天行动',status:'todo',focusPosition:1}],hasMore:false},waiting:{actions:[{entityId:'catalogue-waiting',description:'等待确认资料范围',status:'waiting',waitingOn:'等待对方回复',focusPosition:null}],hasMore:false},initiatives:{actions:[{entityId:'catalogue-current',title:'核对研究资料',progress:'已整理目录，下一步核对来源。'}],hasMore:false},recent:[{path:'研究/长中文路径.md',title:'保留原文身份并继续阅读',fingerprint:'demo',scroll:{}},{path:'归档/'+ '长文件名'.repeat(16)+'.md',title:'保留原文身份并继续阅读',fingerprint:'demo',scroll:{}}],limit:7,offset:0}} callbacks={callbacks}/></div></section></div>
+    <h2>Navigation and Today</h2>
+    <div className="app home"><aside className="shell"><ShellContent model={{page:'focus',root:'样本笔记/用于检查很长中文目录名称与路径的目录',count:''}} callbacks={{navigate:noop,capture:noop,search:noop,choose:noop,icon}}/></aside><section className="collection"><div id="items"><FocusContent model={{
+      day:'2026-12-21',
+      pages:{
+        today:{actions:[{entityId:'catalogue-focus',description:'这是用于检查中文长描述换行、键盘焦点与管理操作的今天行动',status:'todo',plannedDate:'2026-12-21',focusPosition:1}],hasMore:false,offset:0,limit:7},
+        toPlan:{actions:[{entityId:'catalogue-legacy',description:'核对旧资料的来源',status:'todo',focusPosition:2}],hasMore:false,offset:0,limit:7},
+        yesterday:{actions:[{entityId:'catalogue-sunday',description:'确认校对意见',status:'todo',plannedDate:'2026-12-20',focusPosition:1}],hasMore:false,offset:0,limit:7},
+        earlier:{actions:[{entityId:'catalogue-friday',description:'整理评审记录',status:'in-progress',plannedDate:'2026-12-18',dueDate:'2026-12-23',focusPosition:1}],hasMore:false,offset:0,limit:7}
+      },
+      waiting:{actions:[{entityId:'catalogue-waiting',description:'等待确认资料范围',status:'waiting',waitingOn:'等待对方回复',focusPosition:null}],hasMore:false},initiatives:{actions:[{entityId:'catalogue-current',title:'核对研究资料',progress:'已整理目录，下一步核对来源。'}],hasMore:false},recent:[{path:'研究/长中文路径.md',title:'保留原文身份并继续阅读',fingerprint:'demo',scroll:{}},{path:'归档/'+ '长文件名'.repeat(16)+'.md',title:'保留原文身份并继续阅读',fingerprint:'demo',scroll:{}}]}} callbacks={callbacks}/></div></section></div>
     <h2>Organization and outbound preview</h2><OrganizationContent model={organization} callbacks={organizationCallbacks}/>
     <h3>Device service settings</h3><OrganizationSettings model={organization} callbacks={organizationCallbacks}/>
     <h3>Candidate evidence review</h3><CandidateReviewContent model={{busy:false,destinations:[{entityId:'example',title:'已有的长期研究事项',status:'active'}],cards:[{record:{entityId:'catalogue-candidate',workspaceId:'synthetic',revision:'example',description:'逐条核对历史计划与长中文证据后再明确确认下一步'.repeat(3),candidateType:'action',placement:'独立行动',reasoning:'原文提到核对资料，未确认当前承诺。',relevance:'当前适用性无法确认',sources:[{path:'研究/长中文来源.md',quote:'- [ ] 历史计划仅供核对，不会自动转成行动',start:0,end:30,fingerprint:'synthetic-fingerprint',fragmentId:'synthetic'}]},description:'',dueDate:'',target:'example',dirty:true,disclosures:{'确认前编辑建议':true}}]}} callbacks={{activate:noop,edit:noop,dueDate:noop,target:noop,disclosure:noop,source:noop,decide:noop,recover:noop}}/>

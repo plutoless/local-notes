@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 // Exercise the shipped controller, including its generated presentation import.
 import {FocusScreen} from '../build/web/focus-screen.js';
+import {localDay} from '../web/actions.js';
 
 test('a released or replaced home cannot reclaim the visible legacy list after a delayed query', async()=>{
   const previous=globalThis.document;
@@ -66,11 +67,14 @@ test('late pagination failure preserves replacement loading status and navigatio
     for(const replaced of [false,true]) {
       let reject;const pending=new Promise((_,fail)=>reject=fail);
       const repository={query:()=>pending}, actions={repository}, notices=[];
-      const screen=new FocusScreen(actions,{repository},()=>{},message=>notices.push(message));screen.active=true;screen.focusOffset=0;
-      const result=screen.pageFocus(99);
-      if(replaced){screen.release();actions.repository={};screen.focusOffset=0;globalThis.document.querySelector('#index-state').textContent='新工作区正在载入…';}
+      const screen=new FocusScreen(actions,{repository},()=>{},message=>notices.push(message));screen.active=true;
+      screen.pageRepository=repository;
+      screen.request=1;
+      screen.model={day:localDay(), pages:{earlier:{actions:[], offset:0, limit:99, hasMore:true}}};
+      const result=screen.pageFocus('earlier',99,99);
+      if(replaced){screen.release();actions.repository={};globalThis.document.querySelector('#index-state').textContent='新工作区正在载入…';}
       reject(Error('Controlled pagination failure'));await result;
-      assert.equal(screen.focusOffset,0);
+      assert.equal(screen.model.pages.earlier.offset,0);
       assert.equal(globalThis.document.querySelector('#index-state').textContent,replaced?'新工作区正在载入…':'');
       assert.deepEqual(notices,replaced?[]:['Controlled pagination failure']);
     }

@@ -87,5 +87,45 @@ export async function dailyPlanJourney(page, fixture) {
     assert.equal(history.length, i === 0 ? 3 : 2);
     assert.deepEqual(history.find(a => a.revision === original.revision), original);
   }
+  // Expand three independent groups, then get back to the same row through
+  // the drawer and to the preceding page when the final row is dismissed.
+  await page.setViewportSize({width:1180, height:840});
+  for (const [prefix, plannedDate, count] of [
+    ['待定', null, 8], ['昨天', '2026-12-17', 8], ['早先', '2026-12-16', 100]
+  ]) {
+    for (let i = 1; i <= count; i++) await seed({description:prefix + i, plannedDate, focusPosition:i});
+  }
+  await page.reload();
+  await openToday();
+  const yesterday = page.getByRole('region', {name:'昨天未完成'});
+  const earlier = page.getByRole('region', {name:'更早未完成'});
+  const focused = description => page.waitForFunction(name =>
+    document.activeElement?.getAttribute('aria-label') === '打开行动：' + name, description);
+  const press = async (section, name, description) => {
+    await section.getByRole('button', {name, exact:true}).press('Enter');
+    await focused(description);
+  };
+  await earlier.getByText('早先1', {exact:true}).waitFor();
+  for (const section of [toPlan, yesterday, earlier]) assert.equal((await titles(section)).length, 7);
+  await press(toPlan, '展开更多（待安排）', '待定8');
+  await press(yesterday, '展开更多（昨天未完成）', '昨天8');
+  await press(earlier, '展开更多（更早未完成）', '早先8');
+  await press(earlier, '展开更多（更早未完成）', '早先58');
+  await press(earlier, '下一页', '早先100');
+  assert.deepEqual(await titles(earlier), ['早先100']);
+  assert.equal(await earlier.locator('time').innerText(), '计划于 2026-12-16');
+  await page.keyboard.press('Enter');
+  await page.locator('#action-drawer[open]').waitFor();
+  await closeSavedAction(page);
+  await focused('早先100');
+  await press(earlier, '上一页', '早先1');
+  await press(earlier, '下一页', '早先100');
+  await manage(earlier, {description:'早先100'}, '暂不安排');
+  await focused('早先99');
+  assert.equal((await titles(earlier)).length, 99);
+  assert.equal((await titles(toPlan)).length, 8);
+  assert.equal((await titles(yesterday)).length, 8);
+  assert.deepEqual(await titles(today), expected.map(a => a.description));
+  console.log('PASS: bounded planning groups, independent expansion, keyboard paging, drawer return and empty last page.');
   console.log('PASS: ordered To Plan upgrade, All Actions selection, reorder, two reloads and confirmed revision readback.');
 }
