@@ -26,23 +26,18 @@ export function attachmentMarkdown(notePath, {name, file}) {
 
 // Start reading in the paste/drop turn. A copy failure keeps the captured
 // bytes available for retry, even if the external file has since gone away.
-export function bindNoteAttachments(body, {context, request, status, notice}) {
+export function bindNoteAttachments(body, {context, request, status, notice, receivers = [body], busy}) {
   let composing = false, revision = 0, pending, retry;
   body.addEventListener('compositionstart', () => { composing = true; revision++; });
   body.addEventListener('compositionend', () => { composing = false; });
   body.addEventListener('input', () => revision++);
-  body.addEventListener('dragover', event => {
-    if (event.dataTransfer?.types.includes('Files')) {
-      event.preventDefault();
-      event.dataTransfer.dropEffect = 'copy';
-    }
-  });
   function insert(payload, owner) {
     const {selectionStart:start, selectionEnd:end, value} = body;
     const version = revision;
     const owns = () => context()?.key === owner.key;
     const unchanged = () => owns() && !composing && !body.hidden && revision === version &&
       body.value === value && body.selectionStart === start && body.selectionEnd === end;
+    busy?.(true);
     status('正在复制附件…');
     retry = null;
     pending = (async () => {
@@ -69,6 +64,7 @@ export function bindNoteAttachments(body, {context, request, status, notice}) {
         status('附件未插入。' + error.message, Boolean(retry));
       } finally {
         pending = null;
+        busy?.(false);
       }
     })();
   }
@@ -83,8 +79,16 @@ export function bindNoteAttachments(body, {context, request, status, notice}) {
     }
     insert(Promise.all(files.map(readAttachment)), owner);
   }
-  body.addEventListener('paste', receive);
-  body.addEventListener('drop', receive);
+  for (const receiver of receivers) {
+    receiver.addEventListener('dragover', event => {
+      if (event.dataTransfer?.types.includes('Files')) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'copy';
+      }
+    });
+    receiver.addEventListener('paste', receive);
+    receiver.addEventListener('drop', receive);
+  }
   return {
     pending: () => pending,
     retry: () => retry?.(),
@@ -109,4 +113,34 @@ export function loadAttachmentImages(container, request) {
     }).catch(unavailable);
   }
   return () => { active = false; };
+}
+
+// Capture reuses the editor’s file handling, but the bytes belong to one
+// private draft until its exclusive Note creation succeeds.
+export function bindCaptureAttachments(form, fields, {workspaceId, request, busy, status, saving}) {
+  const body = form.elements['capture-body'];
+  const path = () => form.elements['capture-path'].value;
+  const active = () => form.elements['capture-body'] === body;
+  const binding = bindNoteAttachments(body, {
+    receivers:[body, form.elements['capture-title']],
+    busy:value => { if (active()) busy(value); },
+    context:() => active() && !saving() ? {key:path(), path:path(), workspaceId} : null,
+    request:async (_, payload) => {
+      const result = await request('captureStage', {...payload, path:path()});
+      if (active()) {
+        const files = new Set(form.elements['capture-files'].value.split(',').filter(Boolean));
+        files.add(result.file);
+        fields.set('capture-files', {value:[...files].join(',')});
+      }
+      return result;
+    },
+    notice:message => status(message, true),
+    status:(message, retry) => {
+      if (!active()) return;
+      fields.set('capture-body', {retry:retry ? binding.retry : undefined});
+      if (message) status(message, Boolean(retry));
+    }
+  });
+  fields.set('capture-body', {preview:file => request('capturePreview', {workspaceId, path:path(), file})});
+  return binding;
 }

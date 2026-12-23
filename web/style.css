@@ -1093,3 +1093,7 @@ body:has(#action-drawer[open]) .search-return-shell { display: none; }
 #attachment-preview img { max-height: 96px; max-width: 180px; }
 .attachment-status { margin: 4px 18px; color: var(--workspace-muted); }
 .attachment-status:has(button) { color: var(--danger); }
+.capture-previews { display: flex; align-items: center; gap: 8px; flex: none; overflow-x: auto; }
+.capture-previews:empty { display: none; }
+.capture-previews img { max-height: min(18vh, 84px); max-width: 160px; object-fit: contain; border-radius: 4px; }
+.capture-previews span { white-space: nowrap; color: var(--muted); line-height: 24px; }

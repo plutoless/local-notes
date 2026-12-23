@@ -379,10 +379,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         UserDefaults.standard.set(selected.path, forKey: "root")
         return [:]
     }
+    private let captureStorage: Set<String> = ["captureStage", "capturePreview", "captureDiscard", "captureCreate", "captureVerify"]
     func run(_ req:[String:Any])throws->[String:Any] {
         let cmd=req["cmd"] as? String ?? "";let path=req["path"] as? String ?? ""
         if cmd == "aiSettings" || cmd == "aiConfigure" { return try ai.configure(req) }
-        if cmd == "workspace" || cmd.hasPrefix("action") || cmd == "attachmentImport" || cmd == "attachmentRead" { return try ActionStorage(root: root, privateRoot: support).run(req) }
+        if captureStorage.contains(cmd) || cmd == "workspace" || cmd.hasPrefix("action") || cmd == "attachmentImport" || cmd == "attachmentRead" { return try ActionStorage(root: root, privateRoot: support).run(req) }
         guard req["workspaceId"] as? String == (try ActionStorage(root: root, privateRoot: support).workspace()) else { throw failure("Workspace changed; reopen the note") }
         if cmd == "aiCancel" { ai.cancel(); return [:] }
         if cmd.hasPrefix("reference") { return try ReferenceIndex(privateRoot: support, workspaceId: req["workspaceId"] as! String).run(req) }
@@ -434,7 +435,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         guard message.frameInfo.isMainFrame,let str=message.body as? String,let data=str.data(using:.utf8),let req=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],let id=req["id"] as? Int else{return}
         guard let sender = message.webView, let command = req["cmd"] as? String else { return }
         let fromCapture = sender === capture.web
-        guard sender === web || (fromCapture && ["workspace","read","create","hideCapture","captureSaved"].contains(command)) else { return }
+        guard sender === web || (fromCapture && (captureStorage.contains(command) || ["workspace","read","create","hideCapture","captureSaved"].contains(command))) else { return }
         if req["cmd"] as? String == "leaveResult", let token = req["token"] as? String {
             finishLeave(token, req["allowed"] as? Bool ?? false)
             web.evaluateJavaScript("window.nativeReply(\(id),{})", completionHandler: nil); return

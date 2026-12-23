@@ -1,8 +1,8 @@
-import {bindMarkdownPaste, captureBarView, noteFieldsView, taskFormView} from './assets/react-host.js';
+import {bindMarkdownPaste, bindCaptureAttachments, captureBarView, noteFieldsView, taskFormView} from './assets/react-host.js';
 import {storageReceiptTimeout} from './actions.js';
 import {native} from './bridge.js';
 import {escapeInComposition, feedback} from './presentation.js';
-import {captureControls, captureValues, createCapture, newCapturePath, resumeCapture, sameCaptureDraft, startTemporaryCapture} from './task-drafts.js';
+import {captureReader, discardCaptureFiles, captureControls, captureValues, createCapture, newCapturePath, resumeCapture, sameCaptureDraft, startTemporaryCapture} from './task-drafts.js';
 
 const saveLabel = '保存  ⌘↩';
 const {form, status, submit, setSubmitLabel} = taskFormView(document.querySelector('main'), document.querySelector('footer'), {
@@ -12,7 +12,7 @@ const {form, status, submit, setSubmitLabel} = taskFormView(document.querySelect
 const fields = noteFieldsView(form);
 const composing = escapeInComposition(document);
 bindMarkdownPaste(form, composing);
-let session, saving, retryToken, opening = 0;
+let session, staging, saving, retryToken, opening = 0;
 
 const bar = captureBarView(document.querySelector('#capture-bar'), startTemporary, discardTemporary, () => {
   updateBar();
@@ -21,7 +21,7 @@ const bar = captureBarView(document.querySelector('#capture-bar'), startTemporar
 
 function updateBar() {
   const empty = !form.elements['capture-title']?.value && !form.elements['capture-body']?.value;
-  bar(Boolean(session?.temporary), Boolean(saving || !session || (!session.temporary && empty)));
+  bar(Boolean(session?.temporary), Boolean(staging || saving || !session || (!session.temporary && empty)));
 }
 
 function report(message, failed = false, diagnostic = '') {
@@ -58,13 +58,17 @@ function showCapture({key, temporary, draft}, workspaceId, token) {
   const controls = captureControls(draft || {});
   const placeholders = {'capture-title':'标题（可选）', 'capture-body':'记下想法…'};
   fields.show(controls.map(field => ({...field, help:undefined, optional:false, placeholder:placeholders[field.id]})));
+  bindCaptureAttachments(form, fields, {
+    workspaceId, request:(cmd, args) => native(cmd, args, storageReceiptTimeout), status:report,
+    saving:() => saving, busy:value => { staging = value; submit.disabled = value; updateBar(); }
+  });
   updateBar();
   report(draft && (draft['capture-body'] || draft['capture-title']) ? '已恢复本机草稿。' : '');
   return focusBody();
 }
 
 function startTemporary() {
-  if (!session || session.temporary || saving || !persist()) return;
+  if (!session || session.temporary || staging || saving || !persist()) return;
   try {
     const next = startTemporaryCapture(session.workspaceId, captureValues(form));
     showCapture(next, session.workspaceId, session.token);
@@ -74,12 +78,14 @@ function startTemporary() {
 }
 
 function discardTemporary() {
-  if (!session?.temporary || saving) return;
+  if (!session?.temporary || staging || saving) return;
   const {key, token} = session;
   try {
     const stored = JSON.parse(localStorage.getItem(key));
     if (stored?.['capture-path'] !== form.elements['capture-path'].value) throw Error('草稿已变更。');
     localStorage.removeItem(key);
+    discardCaptureFiles(captureValues(form), session.workspaceId, native)?.catch(() =>
+      report('已放弃临时记录，但本机附件未能清理。', true));
   } catch (error) {
     report('未能放弃临时记录，请重试。', true, error.message);
     return;
@@ -92,7 +98,13 @@ function discardTemporary() {
 
 window.focusCapture = focusBody;
 window.releaseCapture = () => {
-  if (saving || !persist()) return false;
+  if (staging || saving || !persist()) return false;
+  if (session && !session.temporary) {
+    const draft = captureValues(form);
+    if (!draft['capture-title'] && !draft['capture-body']) {
+      discardCaptureFiles(draft, session.workspaceId, native)?.catch(() => report('本机附件未能清理。', true));
+    }
+  }
   opening++;
   session = null;
   retryToken = null;
@@ -109,8 +121,7 @@ window.presentCapture = async token => {
   }
   try {
     const {workspaceId} = await native('workspace', {}, storageReceiptTimeout);
-    const current = await resumeCapture(workspaceId, path =>
-      native('read', {workspaceId, path}, storageReceiptTimeout), () => request === opening);
+    const current = await resumeCapture(workspaceId, captureReader(workspaceId, native), () => request === opening);
     if (request !== opening) return;
     return showCapture(current, workspaceId, token);
   } catch (error) {
@@ -136,7 +147,7 @@ function hide() {
 }
 
 async function save() {
-  if (saving) return;
+  if (saving || staging) return;
   if (!session) {
     if (retryToken) await window.presentCapture(retryToken);
     return;
@@ -157,6 +168,7 @@ async function save() {
       if (snapshot !== submitted) {
         owner.edited = true;
         fields.set('capture-path', {value:snapshot['capture-path']});
+        fields.set('capture-files', {value:snapshot['capture-files'] || ''});
       }
       submitted = snapshot;
       owner.attempt = snapshot;
@@ -168,6 +180,7 @@ async function save() {
     const newer = !sameCaptureDraft(captureValues(form), submitted);
     if (newer) {
       fields.set('capture-path', {value:newCapturePath()});
+      fields.set('capture-files', {value:''});
       if (persist()) report('已保存提交的版本。后续输入已保留为新草稿。');
     } else {
       try {

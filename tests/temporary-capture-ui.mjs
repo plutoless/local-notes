@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import {mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {dirname, join, relative} from 'node:path';
 import {chromium} from 'playwright';
 import {safePath} from '../web/core.js';
+import {documentFixture, screenshot} from './capture-fixtures.js';
 import {storageFixture} from './action-adapter.js';
 
 const assets = 'build/web';
@@ -58,7 +59,8 @@ async function restart() {
     window.webkit = {messageHandlers:{notes:{postMessage:async message => {
       const request = JSON.parse(message);
       const reply = await window.bridge(request);
-      if (request.cmd === 'create' && window.holdCreate) {
+      if ((['create', 'captureCreate'].includes(request.cmd) && window.holdCreate) ||
+          (request.cmd === 'captureStage' && window.holdStage)) {
         window.delayed = [request.id, reply];
         return;
       }
@@ -90,6 +92,119 @@ async function save() {
   assert.equal(events.at(-1).token, String(token));
   assert.equal(events.at(-1).dismiss, true);
 }
+async function snapshot(root) {
+  const entries = await readdir(root, {recursive:true, withFileTypes:true});
+  return Promise.all(entries.map(async entry => {
+    const path = join(entry.parentPath, entry.name);
+    return [relative(root, path), entry.isFile() ? await readFile(path) : null];
+  }));
+}
+
+async function insert(field, file, kind) {
+  await field.evaluate((element, {kind, name, type, base64}) => {
+    const data = new DataTransfer();
+    data.items.add(new File([Uint8Array.from(atob(base64), char => char.charCodeAt(0))], name, {type}));
+    const options = {bubbles:true, cancelable:true};
+    element.dispatchEvent(kind === 'paste'
+      ? new ClipboardEvent('paste', {...options, clipboardData:data})
+      : new DragEvent('drop', {...options, dataTransfer:data}));
+  }, {kind, name:file.name, type:file.type, base64:file.bytes.toString('base64')});
+}
+
+// Use the same persistent Chromium profile and Swift storage as the text
+// journey. Clipboard and drag events here do not access the system clipboard.
+async function exerciseAttachments(firstDraft) {
+  const before = await snapshot(other.root);
+  const pdf = documentFixture();
+  const external = join(dirname(other.root), pdf.name);
+  await writeFile(external, pdf.bytes);
+  await body().fill('');
+  other.fail(cmd => cmd === 'captureStage');
+  await insert(body(), screenshot, 'paste');
+  await button('重试插入').waitFor();
+  assert.equal(await body().inputValue(), '');
+  assert.deepEqual(await snapshot(other.root), before);
+  await button('重试插入').click();
+  await panel.locator('.capture-previews img').waitFor();
+  const original = await body().inputValue(), a = await path();
+  assert.match(original, /^!\[.*\]\(\.\.\/Attachments\/[0-9a-f]{64}\.png\)$/);
+  await button('另记一条').click();
+  const b = await path();
+  await panel.evaluate(() => { window.holdStage = true; });
+  await insert(body(), {...pdf, bytes:await readFile(external)}, 'drop');
+  await panel.waitForFunction(() => window.delayed);
+  assert.equal(await release(), false);
+  assert.equal(await button('放弃这条').isDisabled(), true);
+  await body().press('Meta+Enter');
+  await body().press('Escape');
+  await writeFile(external, 'changed');
+  await present('');
+  assert.equal(await path(), b);
+  await panel.evaluate(() => window.nativeReply(...window.delayed));
+  await panel.waitForFunction(() => document.querySelector('#capture-body').value.includes('.pdf)'));
+  const temporary = await body().inputValue();
+  assert.match(temporary, /^\[.*\]\(\.\.\/Attachments\/[0-9a-f]{64}\.pdf\)$/);
+  await restart();
+  await present(temporary);
+  assert.equal(await path(), b);
+  await shot('attachment-restored');
+  assert.equal(await release(), true);
+  workspace = first;
+  await present(firstDraft);
+  assert.equal(await release(), true);
+  workspace = other;
+  await present(temporary);
+  assert.deepEqual(await snapshot(other.root), before);
+  const notes = join(other.root, 'Notes');
+  await writeFile(notes, 'occupied');
+  await body().press('Meta+Enter');
+  await panel.locator('[data-state=failed]').waitFor();
+  assert.equal(await body().inputValue(), temporary);
+  await assert.rejects(readdir(join(other.root, 'Attachments')), {code:'ENOENT'});
+  await unlink(notes);
+  await save();
+  assert.deepEqual(await readdir(notes), [b.split('/').at(-1)]);
+  assert.equal(await readFile(join(other.root,b),'utf8'), '# 无标题\n\n' + temporary);
+  const pdfFile = temporary.split('/').at(-1).slice(0,-1);
+  assert.deepEqual(await readdir(join(other.root,'Attachments')), [pdfFile]);
+  assert.deepEqual(await readFile(join(other.root,'Attachments',pdfFile)), pdf.bytes);
+  console.log('PASS pending B blocks handoff, resumes first, survives write failure and creates only one PDF Note');
+
+  await present(original);
+  const main = await context.newPage();
+  await main.setViewportSize({width:1180,height:800});
+  await main.goto('https://notes.test/');
+  await main.locator('#new').click();
+  const drawer = main.locator('#note-task-drawer');
+  await drawer.locator('.capture-previews img').waitFor();
+  assert.equal(await drawer.locator('#capture-body').inputValue(), original);
+  await drawer.getByRole('button', {name:'另记一条'}).click();
+  await insert(drawer.locator('#capture-title'), screenshot, 'paste');
+  await drawer.locator('.capture-previews img').waitFor();
+  assert.equal(await main.evaluate(() => window.releaseQuickCapture()), true);
+  await present(original);
+  assert.notEqual(await path(), a);
+  await button('放弃这条').click();
+  await button('确认放弃').click();
+  await panel.waitForFunction(a => document.querySelector('#capture-path')?.value === a, a);
+  await panel.locator('.capture-previews img').waitFor();
+  assert.equal(await body().inputValue(), original);
+  await panel.evaluate(() => { window.holdCreate = true; });
+  await body().press('Meta+Enter');
+  await panel.waitForFunction(() => window.delayed);
+  const delayed = await panel.evaluate(() => window.delayed);
+  await body().press('Meta+Enter');
+  assert.equal(await release(), false);
+  await panel.reload();
+  await present('');
+  await panel.evaluate(reply => window.nativeReply(...reply), delayed);
+  assert.equal(await body().inputValue(), '');
+  assert.deepEqual(await readFile(join(other.root,'Attachments',original.split('/').at(-1).slice(0,-1))), screenshot.bytes);
+  assert.equal((await readdir(notes)).length, 2);
+  assert.deepEqual(await readdir(join(other.privateRoot,'PendingCaptures')), []);
+  console.log('PASS drawer handoff, identical B discard preserves A, lost image-only receipt clears private files');
+}
+
 try {
   await restart();
   const a = '周四带上两版纸样，比较装订方式。', b = '取样书时顺路买一卷描图纸。';
@@ -244,6 +359,7 @@ try {
   assert.equal(await release(), true);
   workspace = other;
   await present('另一个工作区');
+  await exerciseAttachments(a);
   assert.deepEqual(errors, []);
   console.log('PASS lost B reply, double submit and late delivery after reload preserve A and the other workspace');
 } finally {
