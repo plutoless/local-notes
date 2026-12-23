@@ -175,3 +175,57 @@ test('Today swaps adjacent rows after offline appends tie on two Macs', async t 
     });
   }
 });
+
+test('a tied run crossing the visible Today page swaps only rows seven and eight', async t => {
+  const [a,b] = await profiles(t);
+  const day = '2026-12-28';
+  const ordered = await reopen(a, async repo => {
+    for (let i = 1; i <= 11; i++) {
+      await repo.save({description:'核对展品 ' + i, plannedDate:day, focusPosition:1});
+    }
+    return (await dailyPlan(repo, day)).today;
+  });
+  const expected = ordered.map(row => row.entityId);
+  [expected[6], expected[7]] = [expected[7], expected[6]];
+  await withBrowser(a, async page => {
+    await page.goto('https://notes.test/');
+    await page.locator('nav [data-view=focus]').click();
+    const rows = page.locator('[data-focus-section=priorities]');
+    const card = rows.locator('.card').nth(6);
+    await card.locator('summary').click();
+    assert.equal(await rows.locator('.card').count(), 7);
+    await card.getByRole('button', {name:'下移'}).click();
+    await card.getByText(ordered[7].description, {exact:true}).waitFor();
+    await page.screenshot({path:join(evidence,'cross-page.png'), animations:'disabled'});
+  });
+  await deliver(await snapshot(a), b);
+  await reopen(b, async repo => {
+    const {today} = await dailyPlan(repo, day);
+    assert.deepEqual(today.map(row => row.entityId), expected);
+    assert.deepEqual(today.slice(0, 6), ordered.slice(0, 6));
+  });
+});
+
+test('a change to the clicked Action prevents moving a tied neighbor on its behalf', async t => {
+  const [a,b] = await profiles(t);
+  const day = '2026-12-28';
+  const first = await reopen(a, async repo => {
+    const first = (await repo.save({description:'确定日期', plannedDate:day, focusPosition:1})).record;
+    for (const description of ['发送邀请', '整理名单']) await repo.save({description, plannedDate:day, focusPosition:2});
+    return first;
+  });
+  await deliver(await snapshot(a), b);
+  await reopen(b, repo => repo.save({...first, description:'已改期'}, first));
+  const incoming = await snapshot(b);
+  await withBrowser(a, async page => {
+    await page.goto('https://notes.test/');
+    await page.locator('nav [data-view=focus]').click();
+    const card = page.locator('[data-focus-section=priorities] .card').first();
+    await card.locator('summary').click();
+    // Deliver to disk while the displayed plan and its SQLite index are stale.
+    await deliver(incoming, a);
+    await card.getByRole('button', {name:'下移'}).click();
+    await page.locator('#notice').waitFor({state:'visible'});
+  });
+  assert.deepEqual(await snapshot(a), incoming);
+});
