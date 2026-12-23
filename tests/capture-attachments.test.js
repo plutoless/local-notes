@@ -207,7 +207,10 @@ test('literal links never publish private bytes, including direct bridge request
   const file = await stage(b, screenshot);
   const value = draft(b, file, screenshot.name), link = value['capture-body'];
   value['capture-body'] = ['~~~md', link, '~~~', '`' + link + '`', link.replace('[', '\\[')].join('\n');
-  await assert.rejects(request('captureCreate', {workspaceId, path:b, files:[file], text:value['capture-body']}));
+  for (const separator of ['\n', '\r', '\r\n']) {
+    const text = value['capture-body'].replaceAll('\n', separator);
+    await assert.rejects(request('captureCreate', {workspaceId, path:b, files:[file], text}));
+  }
   await createCapture(value, workspaceId, request);
   assert.equal(await readFile(join(root,b),'utf8'), '# 无标题\n\n' + value['capture-body']);
   assert.ok(!(await readdir(root, {recursive:true})).some(path => path.includes(file)));

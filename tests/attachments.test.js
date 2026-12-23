@@ -142,3 +142,22 @@ test('a move rebases exactly the links the reader recognizes around Markdown esc
   await store.adapter('move', {workspaceId, path:nested, target:root, expected:after});
   assert.equal(await verify(root, original), before);
 });
+
+test('moving a Note preserves every fence and line ending and rebases the live link', mac, async t => {
+  const store = await storageFixture();
+  t.after(() => store.close());
+  const {workspaceId} = await store.adapter('workspace');
+  const {file} = await store.adapter('attachmentImport', {workspaceId, name:'screen.png', base64:png.toString('base64')});
+  const root = 'reference.md', nested = 'Archive/reference.md';
+  for (const [open, close] of [['\r', '\r'], ['\n', '\r'], ['\r\n', '\r\n'], ['\n', '\n']]) {
+    const example = '# T' + open + open + '~~~' + open + '[example](Attachments/' + file + ')' + open + '~~~' + close;
+    const body = prefix => example + '[live](' + prefix + 'Attachments/' + file + ')\r\n';
+    await writeFile(join(store.root, root), body(''));
+    await store.adapter('move', {workspaceId, path:root, target:nested, expected:body('')});
+    const moved = await readFile(join(store.root, nested), 'utf8');
+    assert.equal(moved, body('../'));
+    assert.equal(renderMarkdown(moved, {notePath:nested}).match(/data-attachment=/g)?.length, 1);
+    await store.adapter('move', {workspaceId, path:nested, target:root, expected:moved});
+    assert.equal(await readFile(join(store.root, root), 'utf8'), body(''));
+  }
+});

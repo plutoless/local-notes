@@ -193,7 +193,7 @@ def launch(path):
     global process
     env={**os.environ,'LOCAL_NOTES_TEST_ROOT':str(root),'LOCAL_NOTES_TEST_PRIVATE':str(private),'REVIEW_PROBE':str(out)}
     process=subprocess.Popen([str(m.APP/'Contents/MacOS/LocalNotes')],env=env,stdout=open(out/'app.log','a'),stderr=subprocess.STDOUT)
-    wait("!!document.querySelector('#items .home-tools')",24)
+    wait("!!document.querySelector('nav [data-view=recent].active')",24)
     c("""window.q=s=>document.querySelector(s);q('[data-view=notes]').click()""")
     wait("""!!q('#items .card')""")
     c("q('#items [data-path=\""+path+"\"]').click()")

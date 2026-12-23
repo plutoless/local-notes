@@ -383,7 +383,8 @@ private struct CaptureAttachments {
         let tokens = try NSRegularExpression(pattern: #"(`+).*?\1|\\[\\\[\]*`]|\[\[[^\]\n]+\]\]|!?\[(?:\\.|[^\]\\\n])+\]\(([^\s)]+)\)"#)
         var marker: String?
         let prefix = "../Attachments/"
-        for line in text.components(separatedBy: "\n") {
+        for part in markdownLines(text) {
+            let line = String(part)
             let source = line as NSString
             let range = NSRange(location: 0, length: source.length)
             if let match = fence.firstMatch(in: line, range: range) {
@@ -513,6 +514,12 @@ private struct CaptureAttachments {
     }
 }
 
+// Match the reader's line boundaries. Swift treats CRLF as one Character.
+// Keep the original indices so moves can copy each separator verbatim.
+private func markdownLines(_ text: String) -> [Substring] {
+    text.split(omittingEmptySubsequences: false) { $0 == "\r" || $0 == "\n" || $0 == "\r\n" }
+}
+
 // Rebase only the relative links emitted by the importer. Examples inside
 // code and links that do not resolve to the workspace attachment directory
 // must survive a move byte for byte, including their original line endings.
@@ -543,7 +550,7 @@ func rebasedAttachments(_ text: String, fromDepth depth: Int, toDepth target: In
         }
     }
     var marker: String?
-    return text.components(separatedBy: "\n").map { line in
+    func rebaseLine(_ line: String) -> String {
         let source = line as NSString
         let range = NSRange(location: 0, length: source.length)
         if let match = fence.firstMatch(in: line, range: range) {
@@ -557,7 +564,13 @@ func rebasedAttachments(_ text: String, fromDepth depth: Int, toDepth target: In
         let edited = NSMutableString(string: line)
         rebaseInline(line, in: range, level: 0, into: edited)
         return edited as String
-    }.joined(separator: "\n")
+    }
+    var result = ""
+    for part in markdownLines(text) {
+        result += rebaseLine(String(part))
+        if part.endIndex != text.endIndex { result.append(text[part.endIndex]) }
+    }
+    return result
 }
 
 func moveNote(from source: URL, to target: URL, expected: String, fromDepth: Int, toDepth: Int) throws {
