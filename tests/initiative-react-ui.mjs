@@ -1,3 +1,4 @@
+import {routePackagedPage} from './packaged-page.js';
 import {closeSavedAction} from './form-journeys.js';
 import {readFile, writeFile, readdir, stat, mkdir, rename, rm} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -61,11 +62,7 @@ try {
       (window.receivedBridgeReplies ||= new Set()).add(request.id);
     }};
   });
-  await page.route('https://notes.test/**', async route => {
-    const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';
-    if (!['assets/react-host.js', 'assets/react-host.css', 'index.html', 'style.css', 'app.js', 'global-search.js', 'meaning-search.js', 'search-screen.js', 'presentation-labels.js', 'directory-label.js', 'presentation.js', 'task-drafts.js', 'core.js', 'bridge.js', 'actions.js', 'action-screen.js', 'initiatives.js', 'initiative-screen.js', 'library.js', 'library-screen.js', 'focus-screen.js', 'reading-history.js', 'revision-graph.js', 'sync-screen.js', 'organization.js', 'organize-screen.js'].includes(name)) return route.abort();
-    await route.fulfill({body: await readFile(join(assetRoot,name)), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
-  });
+  await routePackagedPage(page, assetRoot);
 
   const repository=new InitiativeRepository(fixture.adapter); await repository.open();
   const record=(await repository.save({title:'长期中文事项与资料核对'.repeat(6),goal:'逐字保留原文与任务标记'.repeat(12),progress:'核对中'.repeat(18),status:'active',sources:[
