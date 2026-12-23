@@ -198,7 +198,9 @@ test('Progress removes complete embedded destinations from preview and the contr
 test('unbounded embedded data blocks disclosure until the affected source is excluded', async t => {
   const s = await progressFixture(); t.after(() => s.close());
   for (const source of ['![附件](<data:text/plain,alpha(test)UNSAFE)', '![附件](data:text/plain,abc(def)UNSAFE',
-      '<img src="data:image/png;base64,abc\nUNSAFE', 'data:text/plain,abc\nUNSAFE']) {
+      '<img src="data:image/png;base64,abc\nUNSAFE', 'data:text/plain,abc\nUNSAFE',
+      '<img src="d&#97;t&Tab;a&colon;image/png;base64,UNSAFE', '![附件](<data&#x3a;text/plain,UNSAFE)',
+      'd\na\tt a&#58;text/plain,UNSAFE']) {
     await writeFile(join(s.f.root, '测量.md'), source);
     const review = await open(s);
     const omitted = omitBudget(review);
@@ -213,4 +215,37 @@ test('unbounded embedded data blocks disclosure until the affected source is exc
     assert.equal(s.service.requests.length, count + 1);
     assert.ok(!JSON.stringify(s.service.requests.at(-1)).includes('UNSAFE'));
   }
+});
+
+test('encoded data schemes never disclose attachment bytes or rewrite surrounding prose', async t => {
+  const s = await progressFixture(); t.after(() => s.close());
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const prose = '普通正文。A &amp; B，标签&#58; 甲，&#x64;ay，metadata: 记录。';
+  const sources = [
+    prose,
+    '<img src="data&#58;image/png;base64,' + png + '">',
+    '![附件](<data&#x3a;text/plain,PRIVATE-EMBEDDED>)',
+    "<img src='DaTa&colon;image/png;base64," + png + "'>",
+    '![附件](&#x44;&#97;&#x54;&#65;&#00058;text/plain,a(b)NESTED-TAIL)',
+    '<img src="&#9;d&Tab;a&#10;t&NewLine;a&#x20;&colon;image/png;base64,' + png + '">',
+    '![图](d \ta\nt\ra :image/png;base64,' + png + ')',
+    '<img src="d&#97ta&#58image/png;base64,' + png + '">',
+    '原样保留 https://example.test/?a=1&amp;b=2 及后文。'
+  ];
+  await writeFile(join(s.f.root, '测量.md'), sources.join('\n'));
+  const review = await open(s);
+  const omitted = omitBudget(review);
+  const {body, problem} = review.preview(omitted);
+  assert.equal(problem, '');
+  assert.equal(s.service.requests.length, 0);
+  await review.send(omitted);
+  assert.deepEqual(s.service.requests, [body]);
+  const received = JSON.parse(s.service.requests[0].messages[1].content).find(item => item.label === '测量.md');
+  assert.equal(received.text, review.sources.find(item => item.label === '测量.md').text);
+  assert.deepEqual(received.text.split('\n'), [
+    prose, '<img src="[已省略内嵌资料]">', '![附件](<[已省略内嵌资料]>)', "<img src='[已省略内嵌资料]'>",
+    '![附件]([已省略内嵌资料])', '<img src="[已省略内嵌资料]">', '![图]([已省略内嵌资料])',
+    '<img src="[已省略内嵌资料]">', sources.at(-1)
+  ]);
+  assert.doesNotMatch(JSON.stringify(s.service.requests), /iVBOR|SUVORK5CYII|PRIVATE-EMBEDDED|NESTED-TAIL/);
 });
