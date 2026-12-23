@@ -88,6 +88,9 @@ test('two private capture profiles survive exchange and a reviewed plan merge', 
   await deliver(await snapshot(b, drafts), a);
   await withBrowser(a, async page => {
     await page.goto('https://notes.test/');
+    const sidebar = page.getByRole('region', {name:'今天', exact:true});
+    await sidebar.getByText('今天还没有安排行动。', {exact:true}).waitFor();
+    assert.equal(await sidebar.getByRole('listitem').count(), 0);
     await page.getByRole('button', {name:'同步检查',exact:true}).click();
     const dialog = page.getByRole('dialog', {name:'同步检查'});
     const branches = dialog.locator('.sync-branches');
@@ -115,6 +118,9 @@ test('two private capture profiles survive exchange and a reviewed plan merge', 
     await dialog.getByRole('button', {name:'保存解决结果到本地',exact:true}).click();
     await dialog.getByText('无待处理冲突', {exact:true}).waitFor();
     await page.reload();
+    await sidebar.getByText(local.description, {exact:true}).waitFor();
+    assert.equal(await sidebar.getByRole('listitem').count(), 1);
+    await page.locator('nav [data-view=focus]').click();
     await page.getByRole('button', {name:'打开行动：' + local.description, exact:true}).waitFor();
   });
   await deliver(await snapshot(a, drafts), b);
