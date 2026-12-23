@@ -27,14 +27,14 @@ test('focus membership remains pending for leave and a superseded result cannot 
     for(const stale of [false,true]) {
       let resolveQuery, resolveSave;
       const screen=Object.create(ActionScreen.prototype);
-      const current={entityId:'original',focusPosition:null};
+      const current={entityId:'original',revision:'before',status:'todo',focusPosition:null};
       screen.previous=current;screen.editRequest=1;screen.save=async()=>true;
       screen.repository={query:()=>new Promise(resolve=>resolveQuery=resolve),save:()=>new Promise(resolve=>resolveSave=resolve)};
       const shown=[];screen.showForm=record=>shown.push(record);screen.state=()=>{};
       const pending=screen.changeFocus();
-      await Promise.resolve();await Promise.resolve();
+      await new Promise(resolve=>setImmediate(resolve));
       assert.ok(screen.task().pending(),'leave observes the operation');
-      resolveQuery({actions:[]});await Promise.resolve();await Promise.resolve();
+      resolveQuery({actions:[]});await new Promise(resolve=>setImmediate(resolve));
       if(stale){screen.previous={entityId:'replacement'};screen.editRequest++;}
       resolveSave({record:{...current,focusPosition:1}});await pending;
       assert.equal(shown.length,stale?0:1);assert.equal(screen.saving,null);

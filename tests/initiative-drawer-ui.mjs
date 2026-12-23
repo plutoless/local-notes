@@ -49,7 +49,7 @@ try {
     await route.fulfill({body: await readFile(process.env.INITIATIVE_ASSETS_DIR ? join(process.env.INITIATIVE_ASSETS_DIR, name) : new URL('../build/web/' + name, import.meta.url)), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
   });
   await page.goto('https://notes.test/');
-  await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
   await page.locator('[data-view=initiatives]').click();
   await page.locator('#initiative-new').click();
   await page.locator('#initiative-title').waitFor();
@@ -110,7 +110,7 @@ try {
     await page.locator('#initiative-progress').fill('基于已提交版本继续保存');await submit.click();await closed();
     await edit();assert.equal(await page.locator('#initiative-progress').inputValue(),'基于已提交版本继续保存');await page.locator('#initiative-discard').click();await closed();
     await edit();await page.locator('#initiative-progress').fill('恢复的真实草稿');await page.reload();
-    await page.getByRole('heading',{name:'当前重点',level:2,exact:true}).waitFor();await page.locator('[data-view=initiatives]').click();
+    await page.getByRole('heading',{name:'今天',level:2,exact:true}).waitFor();await page.locator('[data-view=initiatives]').click();
     await page.getByRole('button',{name:'恢复事项草稿',exact:true}).click();await panel.waitFor({state:'visible'});assert.equal(await page.locator('#initiative-progress').inputValue(),'恢复的真实草稿');await submit.click();await closed();
     await page.locator('#items [data-initiative-id]').click();await edit();
     await page.locator('#initiative-status').selectOption('ended');await submit.click();await closed();

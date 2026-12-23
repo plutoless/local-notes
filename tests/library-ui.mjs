@@ -55,7 +55,7 @@ try {
     await utimes(join(fixture.root, note.path), 1000, 1000);
   }
   await page.goto('https://notes.test/');
-  await page.getByRole('heading', {name: '当前重点', exact: true, level: 2}).waitFor();
+  await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor();
   await mkdir(evidence, {recursive:true});
   await page.locator('[data-view=notes]').click();
   await page.waitForFunction(()=>document.querySelectorAll('#items .card').length===7 && !document.querySelector('#library-progress').textContent);

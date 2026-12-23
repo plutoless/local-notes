@@ -10,11 +10,11 @@ import './action-workspace.css';
 
 export interface ActionSource {path:string; quote:string; fingerprint:string}
 export interface ActionFields {description:string; status:string; initiativeId?:string|null; dueDate?:string|null; waitingOn?:string|null; sources:ActionSource[]}
-export interface ActionRecord extends ActionFields {entityId:string; workspaceId:string; revision:string; parents?:string[]; modifiedAt:string; focusPosition:number|null}
+export interface ActionRecord extends ActionFields {entityId:string; workspaceId:string; revision:string; parents?:string[]; modifiedAt:string; plannedDate?:string|null; focusPosition:number|null}
 /** Stable entry contract shared by legacy callers and migrated Initiative consumers. */
 export interface ActionEntry {record:ActionRecord|null; initiativeId?:string; opener?:HTMLElement; returnToOrigin?:()=>unknown}
 export interface ActionEntryPort {open:(entry:ActionEntry)=>Promise<void>}
-export interface ActionRow extends ActionFields {entityId:string; overdue:boolean; initiativeName:string}
+export interface ActionRow extends ActionFields {entityId:string; today?:boolean; overdue:boolean; initiativeName:string}
 const labels:Record<string,string>=actionLabels;
 export function ActionStatus({status, label = labels[status]}:{status:string; label?:string}) {
   return <span className="action-status" data-status={status}>{label}</span>;
@@ -31,7 +31,7 @@ export function ActionEditor() {
       </details>
       <details id="action-source-options" className="ui-disclosure"><summary>来源引用（可选）</summary><div id="action-sources"/><Button id="action-add-source">添加来源引用</Button></details>
       <div id="action-save-state" role="status" aria-live="polite"/>
-      <section className="action-utilities" aria-label="行动管理"><details className="ui-disclosure"><summary>记录详情</summary><span id="action-id"/></details><details className="ui-disclosure"><summary>当前重点与历史</summary><p id="focus-help">保存后，待办或进行中的行动可加入当前重点。</p><Button id="action-focus" aria-describedby="focus-help">加入当前重点</Button><p id="history-help">保存行动后可查看版本历史。</p><Button id="action-history" aria-describedby="history-help">查看历史</Button><div id="action-revisions" aria-live="polite"/></details><details className="ui-disclosure"><summary>放弃编辑</summary><Button id="action-discard" className="danger ui-compact">放弃未保存的草稿</Button></details></section>
+      <section className="action-utilities" aria-label="行动管理"><details className="ui-disclosure"><summary>记录详情</summary><span id="action-id"/></details><details className="ui-disclosure"><summary>今天与历史</summary><p id="focus-help">保存后，待办或进行中的行动可加入今天。</p><Button id="action-focus" aria-describedby="focus-help">加入今天</Button><p id="history-help">保存行动后可查看版本历史。</p><Button id="action-history" aria-describedby="history-help">查看历史</Button><div id="action-revisions" aria-live="polite"/></details><details className="ui-disclosure"><summary>放弃编辑</summary><Button id="action-discard" className="danger ui-compact">放弃未保存的草稿</Button></details></section>
     </form>;
 }
 export function ActionTools() {
@@ -54,7 +54,7 @@ export function ActionRows({rows,selected,empty,open}:{rows:ActionRow[];selected
   return <>{rows.map(row=><Button key={row.entityId} className="quiet ui-row action-list-row" data-entity-id={row.entityId}
     aria-current={selected===row.entityId?'true':undefined} onClick={event=>open(row,event.currentTarget)}>
     <span className="action-list-title">{row.description}</span>
-    <span className="action-list-meta"><ActionStatus status={row.status}/><span>{row.initiativeName}</span></span>
+    <span className="action-list-meta"><ActionStatus status={row.status}/><span>{row.initiativeName}</span>{row.today && <span className="action-status">今天</span>}</span>
     {(row.dueDate || row.waitingOn) && <span className="action-list-meta">
       {row.dueDate && <span className={row.overdue?'action-overdue':undefined}>{row.overdue?'已逾期':'截止'}：{row.dueDate}</span>}
       {row.waitingOn && <span>等待：{row.waitingOn}</span>}
@@ -102,12 +102,12 @@ export function actionSources(container:HTMLElement, changed:()=>void, open:(pat
     get:()=>sources.map(({key,state,resolvedPath,...source})=>({...source,path:source.path.trim()})),
     status(index:number,state:string,path?:string){if(!sources[index])return;sources[index]={...sources[index],state,resolvedPath:path};render();}};
 }
-const historyFields={description:'描述',status:'状态',initiativeId:'所属事项',dueDate:'截止日期',waitingOn:'等待条件',sources:'来源引用',focusPosition:'当前重点'};
+const historyFields={description:'描述',status:'状态',initiativeId:'所属事项',dueDate:'截止日期',waitingOn:'等待条件',sources:'来源引用',plannedDate:'计划日期',focusPosition:'计划顺序'};
 function revisionChanges(record:ActionRecord,older?:ActionRecord) {
   if(!record.parents?.length)return '创建行动';
   if(record.parents.length > 1)return '合并版本';
   if(!older)return '上一版本不可用';
-  return (Object.keys(historyFields) as (keyof typeof historyFields)[]).filter(key=>JSON.stringify(record[key])!==JSON.stringify(older[key])).map(key=>historyFields[key]).join('、')||'保存记录';
+  return (Object.keys(historyFields) as (keyof typeof historyFields)[]).filter(key=>JSON.stringify(record[key] ?? null)!==JSON.stringify(older[key] ?? null)).map(key=>historyFields[key]).join('、')||'保存记录';
 }
 export function ActionHistory({records}:{records:ActionRecord[]|string|null}) {
   if (records === null) return '正在载入历史…';

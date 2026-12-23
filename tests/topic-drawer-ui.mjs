@@ -55,7 +55,7 @@ try {
     await route.fulfill({body: await readFile(join(assets, name)), contentType: manifest[name]});
   });
   await page.goto('https://notes.test/');
-  await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
   await page.locator('[data-view=notes]').click();
   await page.locator('#items .card').first().waitFor();
   for (const width of [1180,393]) {
@@ -154,7 +154,7 @@ try {
     assert.equal(await page.locator('#topic-name').isDisabled(),true);
     assert.equal(await submit.textContent(),'重试恢复');
     await page.screenshot({path:join(evidence,'after-recovery-pending.png')});
-    await page.reload(); await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor(); await page.locator('[data-view=notes]').click(); await open();
+    await page.reload(); await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor(); await page.locator('[data-view=notes]').click(); await open();
     assert.equal(await page.locator('#topic-name').inputValue(),'已提交待恢复'); assert.equal(await submit.textContent(),'重试恢复');
     await submit.click(); await page.waitForFunction(()=>!document.querySelector('#topic-drawer').open);
     assert.equal(await page.locator('#library-topic option').count(),countBeforeRecovery+1);

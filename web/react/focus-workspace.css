@@ -23,10 +23,17 @@
 
 .home .home-tools > h2 {
   display: flex;
-  flex: 1 0 auto;
+  flex: 0 0 auto;
   align-items: center;
   min-height: var(--target-height);
   margin: 0;
+}
+
+.home .plan-day {
+  margin-inline-end: auto;
+  line-height: var(--target-height);
+  color: var(--workspace-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .home .home-tools > :is(button, details) {

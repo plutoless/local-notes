@@ -73,7 +73,7 @@ try {
   });
   await page.goto('https://notes.test/');
   await page.evaluate(async () => { const {taskLeavePending} = await import('/presentation.js'); window.captureLeavePending = taskLeavePending; });
-  await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
   await page.locator('[data-view=notes]').click();
   await page.locator('#items .card').first().waitFor();
   if (process.env.FORM_BASELINE) {
@@ -207,7 +207,7 @@ try {
   await page.locator('#note-task-drawer').waitFor({state:'hidden'});
   assert.equal((await readdir(join(fixture.root,'Notes'))).length,1,'Recovered already-committed capture must not duplicate');
   await page.locator('#new').click(); await page.locator('#capture-title').fill('恢复的输入');
-  await page.reload(); await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  await page.reload(); await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
   await page.evaluate(async () => { const {taskLeavePending} = await import('/presentation.js'); window.captureLeavePending = taskLeavePending; });
   await page.locator('#new').click(); assert.equal(await page.locator('#capture-title').inputValue(),'恢复的输入');
   await page.keyboard.press('Escape'); await page.getByRole('button',{name:'放弃更改并离开',exact:true}).click();

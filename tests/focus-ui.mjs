@@ -51,14 +51,14 @@ try {
   });
   await page.goto('https://notes.test/');
   await page.getByText('正在打开目录…', {exact:true}).waitFor(); releaseLoading();
-  await page.getByRole('heading', {name: '当前重点', exact: true, level: 2}).waitFor();
+  await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor();
   assert.equal(await page.locator('main').isVisible(), false);
   assert.equal(await page.locator('.collection').evaluate(node => node.getBoundingClientRect().width > 800), true);
   assert.equal(await page.locator('.home-tools').getByRole('button', {name:'新建行动', exact:true}).count(), 1);
-  await page.getByRole('button', {name:'选择重点行动', exact:true}).click();
+  await page.getByRole('button', {name:'选择行动', exact:true}).click();
   await page.locator('#action-tools').waitFor();
   await page.locator('[data-view=focus]').click();
-  await page.getByText('暂无重点行动。', {exact:true}).waitFor();
+  await page.getByText('今天还没有安排行动。', {exact:true}).waitFor();
   await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => document.activeElement.matches('button')), true);
   assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), 'solid');
@@ -67,7 +67,7 @@ try {
   await page.getByRole('button', {name: '整理所选笔记', exact: true}).waitFor();
   await page.getByRole('button', {name: '新建行动', exact: true}).click();
   await page.locator('#action-description').fill('Chosen next step');
-  await page.getByText('当前重点与历史', {exact: true}).click();
+  await page.getByText('今天与历史', {exact: true}).click();
   assert.equal(await page.locator('#focus-help').isVisible(), true);
   assert.equal(await page.locator('#action-focus').isDisabled(), true);
   assert.equal(await page.locator('#action-focus').getAttribute('aria-describedby'), 'focus-help');
@@ -75,8 +75,8 @@ try {
   await page.getByText('正在保存…', {exact:true}).waitFor();
   assert.equal(await page.locator('#action-save').isDisabled(), true); holdSaving = false; releaseSaving();
   await page.locator('#action-save-state').filter({hasText: /^已保存到本地$/}).waitFor();
-  await page.getByText('当前重点与历史', {exact: true}).evaluate(node => node.parentElement.open = true); await page.locator('#action-focus').click();
-  await page.getByRole('button', {name: '移出当前重点'}).waitFor();
+  await page.getByText('今天与历史', {exact: true}).evaluate(node => node.parentElement.open = true); await page.locator('#action-focus').click();
+  await page.getByRole('button', {name: '移出今天'}).waitFor();
   await closeSavedAction(page);
   await page.waitForFunction(() => document.activeElement.matches('.home-tools .focus-new-action'));
   await page.getByRole('heading', {name: 'Chosen next step'}).waitFor();
@@ -99,11 +99,11 @@ try {
   await page.locator('#action-status').selectOption('todo'); await page.locator('#action-save').click();
   await page.locator('#action-save-state').filter({hasText: /^已保存到本地$/}).waitFor();
   await closeSavedAction(page); await page.locator('[data-view=focus]').click();
-  await page.getByText('暂无重点行动。', {exact: false}).waitFor();
+  await page.getByText('今天还没有安排行动。', {exact: false}).waitFor();
   // Seed two priorities beyond the first full page through the production adapter.
-  const {ActionRepository} = await import('../web/actions.js');
+  const {ActionRepository, localDay} = await import('../web/actions.js');
   const repository = new ActionRepository(fixture.adapter); await repository.open();
-  for (let i = 100; i >= 0; i--) await repository.save({description: `Focus item ${i}`, focusPosition: i});
+  for (let i = 100; i >= 0; i--) await repository.save({description: `Focus item ${i}`, plannedDate: localDay(), focusPosition: i});
   await page.reload();
   await page.getByRole('heading', {name: 'Focus item 0', exact: true}).waitFor();
   const priorities = page.locator('#items section').first();
@@ -114,7 +114,7 @@ try {
   };
   assert.equal(await priorities.locator('h3').count(), 7);
   await assertNext('Focus item 0');
-  const more = page.getByRole('button', {name: '展开更多重点行动'});
+  const more = page.getByRole('button', {name: '展开更多行动'});
   await more.click();
   await page.getByRole('heading', {name: 'Focus item 56', exact: true}).waitFor();
   assert.equal(await priorities.locator('h3').count(), 57);
@@ -147,10 +147,10 @@ try {
   await page.locator('[data-view=focus]').click();
   await page.waitForFunction(() => document.querySelector('.focus-priorities').querySelectorAll('[data-focus-row]').length === 1);
   await priorities.locator('.card').first().locator('summary').click();
-  await priorities.getByRole('button', {name:'移出重点', exact:true}).click();
+  await priorities.getByRole('button', {name:'移出今天', exact:true}).click();
   await page.waitForFunction(() => document.activeElement.textContent.startsWith('Focus item 98'));
   assert.equal(await priorities.locator('h3').count(), 99);
-  assert.equal(await priorities.getByText('暂无重点行动。', {exact:true}).count(), 0);
+  assert.equal(await priorities.getByText('今天还没有安排行动。', {exact:true}).count(), 0);
   await page.getByRole('heading', {name:'Focus item 0', exact:true}).waitFor();
   await assertNext('Focus item 0');
   await page.locator('#items section').first().locator('.card').nth(1).locator('summary').click();
@@ -161,7 +161,7 @@ try {
   const movedRow = priorities.locator('.card').first();
   assert.equal(await movedRow.locator('details').evaluate(n=>n.open),false,'Move closes the management disclosure');
   await movedRow.locator('summary').click();
-  await page.locator('#items section').first().locator('.card').first().getByRole('button', {name: '移出重点', exact: true}).click();
+  await page.locator('#items section').first().locator('.card').first().getByRole('button', {name: '移出今天', exact: true}).click();
   await page.getByRole('heading', {name: 'Focus item 1', exact: true}).waitFor({state: 'detached'});
   await page.reload();
   await page.getByRole('heading', {name: 'Focus item 0', exact: true}).waitFor();

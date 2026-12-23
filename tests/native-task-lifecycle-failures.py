@@ -39,7 +39,7 @@ def quit_menu():ax(chr(10).join(['set frontmost to true','click menu bar item "L
 def capture_token():m.command('const original=window.requestNativeLeave;window.requestNativeLeave=token=>{window.probeToken=token;original(token)}')
 def choose(label):m.command('document.querySelectorAll("#task-leave-decision button").forEach(b=>{if(b.textContent==='+json.dumps(label)+')b.click()})')
 try:
- m.wait('document.querySelector("#view-title")?.textContent==="当前重点"');capture_token()
+ m.wait('document.querySelector("#view-title")?.textContent==="今天"');capture_token()
  m.command('document.querySelector("#new").click()');m.wait('document.querySelector("#note-task-drawer").open')
  m.command('const input=document.querySelector("#capture-title");input.value="恢复与过期回复";input.dispatchEvent(new Event("input",{bubbles:true}))')
  quit_menu();m.wait('!!document.querySelector("#task-leave-decision")');token=m.command('return window.probeToken')
@@ -50,7 +50,7 @@ try:
   time.sleep(.1)
  assert '编辑页面已停止响应' in text,text
  (out/'content-loss-alert.txt').write_text(text)
- ax('click button "重新载入" of window 1');m.wait('document.querySelector("#view-title")?.textContent==="当前重点"')
+ ax('click button "重新载入" of window 1');m.wait('document.querySelector("#view-title")?.textContent==="今天"')
  m.command('return (await import("/bridge.js")).native("leaveResult",'+json.dumps({'token':token,'allowed':True})+')');assert process.poll() is None
  capture_token();m.command('document.querySelector("#new").click()');m.wait('document.querySelector("#note-task-drawer").open')
  assert m.command('return document.querySelector("#capture-title").value')=='恢复与过期回复'

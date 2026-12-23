@@ -16,6 +16,6 @@ export function focusPosition(actions:readonly {focusPosition:number}[], index:n
   if(!neighbor || ![-1,1].includes(direction)) throw Error('无法移动此行动。');
   const beyond=actions[index+direction*2];
   const position=beyond?(neighbor.focusPosition+beyond.focusPosition)/2:neighbor.focusPosition+direction;
-  if(!Number.isFinite(position)||position===neighbor.focusPosition||position===beyond?.focusPosition) throw Error('重点顺序过于接近，请先移出再加入此行动。');
+  if(!Number.isFinite(position)||position===neighbor.focusPosition||position===beyond?.focusPosition) throw Error('计划顺序过于接近，请先移出再加入此行动。');
   return position;
 }

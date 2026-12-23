@@ -1,7 +1,7 @@
 import {mountActionControls, actionRows, actionSources, actionHistory, actionOptions, receiptView} from './assets/react-host.js';
 import {recoverTaskDraft} from './task-drafts.js';
 import {destinationProblem, pageAvailability, requestTaskLeave, statusLabel, errorFeedback, progressLabel, directoryLabel, feedback, drawer} from './presentation.js';
-import {ActionRepository, isOverdue} from './actions.js';
+import {ActionRepository, canPlan, isOverdue, leaveUnplanned, localDay, planToday} from './actions.js';
 import {allRecords, sourceState, fingerprint, saveActionAssignment, InitiativeDestinationError} from './initiatives.js';
 import {native} from './bridge.js';
 const $ = selector => document.querySelector(selector);
@@ -61,12 +61,20 @@ export class ActionScreen {
       await Promise.resolve();
       $('#action-form').inert = true; $('#action-focus').disabled = true;
       try {
-        const tail = await repository.query({focus: true, lastFocus: true, limit: 1});
-        if (!owns()) return false;
-        const position = current.focusPosition == null ? (tail.actions[0]?.focusPosition ?? 0) + 1 : null;
-        const result = await repository.save({...current, focusPosition: position}, current);
+        const day = localDay();
+        if (this.planDay && this.planDay !== day) {
+          this.showForm(current, current);
+          this.state('日期已更新，请重新选择。');
+          return false;
+        }
+        const result = current.plannedDate === day
+          ? await leaveUnplanned(repository, current)
+          : await planToday(repository, current, day, owns);
+        if (!result) return false;
         if (!owns()) return true;
+        if (this.drawerContext) this.drawerContext.committed = true;
         this.showForm(result.record, result.record); this.state('已保存到本地');
+        await this.list();
         return true;
       } catch (error) {
         if (owns()) {
@@ -84,7 +92,7 @@ export class ActionScreen {
         this.saving = null;
         if (repository === this.repository && owner === this.owner?.() && current.entityId === this.previous?.entityId) {
           $('#action-form').inert = false;
-          $('#action-focus').disabled = this.dirty || !['todo', 'in-progress'].includes(this.previous.status);
+          $('#action-focus').disabled = this.dirty || !canPlan(this.previous);
         }
       }
     })();
@@ -193,7 +201,8 @@ export class ActionScreen {
     const focusedRow = document.activeElement.closest('#items [data-entity-id]')?.dataset.entityId;
     $('#index-state').textContent = '';
     this.rowsView ||= actionRows($('#items'));
-    this.rowsView.render({rows: page.actions.map(action => ({...action, overdue: isOverdue(action), initiativeName: this.initiativeNames?.get(action.initiativeId) || (action.initiativeId ? '关联事项不可用' : '独立行动')})), selected: this.previous?.entityId,
+    const day = localDay();
+    this.rowsView.render({rows: page.actions.map(action => ({...action, today: action.plannedDate === day && canPlan(action), overdue: isOverdue(action, day), initiativeName: this.initiativeNames?.get(action.initiativeId) || (action.initiativeId ? '关联事项不可用' : '独立行动')})), selected: this.previous?.entityId,
       empty: this.search || this.status || this.initiativeFilter ? '没有符合条件的行动。请调整搜索词或筛选条件。' : this.offset ? '本页没有行动，请返回上一页。' : '还没有行动。决定要做什么后，点击「新建行动」。',
       open: (action, opener) => this.edit(action, null, null, opener)});
     if (focusedRow) [...$('#items').querySelectorAll('[data-entity-id]')].find(node => node.dataset.entityId === focusedRow)?.focus({preventScroll: true});
@@ -244,8 +253,9 @@ export class ActionScreen {
     $('#action-open-initiative').disabled = !fields.initiativeId;
     $('#action-options').open = !!(fields.initiativeId || fields.dueDate || fields.waitingOn);
     $('#action-source-options').open = !!fields.sources?.length;
-    $('#action-focus').disabled = !previous || !['todo', 'in-progress'].includes(fields.status);
-    $('#action-focus').textContent = previous?.focusPosition == null ? '加入当前重点' : '移出当前重点';
+    $('#action-focus').disabled = !previous || !canPlan(previous);
+    this.planDay = localDay();
+    $('#action-focus').textContent = previous?.plannedDate === this.planDay ? '移出今天' : '加入今天';
     $('#action-description').value = fields.description || ''; $('#action-status').value = fields.status || 'todo';
     this.assignmentView.ensure(fields.initiativeId);
     $('#action-initiative').value = fields.initiativeId || ''; $('#action-due').value = fields.dueDate || ''; $('#action-waiting').value = fields.waitingOn || '';

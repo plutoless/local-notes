@@ -3,7 +3,7 @@ import {readFile, writeFile, mkdir, rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {ActionRepository} from '../web/actions.js';
+import {ActionRepository, localDay} from '../web/actions.js';
 import {storageFixture} from './action-adapter.js';
 const evidence = process.env.READING_EVIDENCE || 'build/validation/124/reading';
 let fixture, secondFixture, activeFixture;
@@ -66,7 +66,7 @@ try {
   const text = '# Long synthetic note\n\n' + 'Readable paragraph for continuation.\n\n'.repeat(200);
   await writeFile(sourcePath,text);
   const actions = new ActionRepository(fixture.adapter); await actions.open();
-  for(let i=0;i<7;i++) await actions.save({description:'保留重点行动与滚动上下文 '+i,status:'todo',focusPosition:i+1});
+  for(let i=0;i<7;i++) await actions.save({description:'保留重点行动与滚动上下文 '+i,status:'todo',plannedDate: localDay(), focusPosition:i+1});
   await mkdir(evidence,{recursive:true});
   await page.goto('https://notes.test/');
   assert.equal(await page.locator('.recent-reading').count(),0);

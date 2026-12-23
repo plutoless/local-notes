@@ -86,7 +86,7 @@ async function start(seedLegacy = false) {
     await route.fulfill({body: await readFile(join('build/web', name)), contentType: manifest[name]});
   });
   await page.goto('https://notes.test/');
-  await page.getByRole('heading', {name: '当前重点', exact: true, level: 2}).waitFor();
+  await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor();
 }
 
 async function library(title) {

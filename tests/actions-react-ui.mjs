@@ -92,7 +92,7 @@ try {
   await page.waitForFunction(()=>document.querySelector('#action-save-state').textContent.includes('版本已保存'));
   await page.locator('#action-save').click();
   await page.waitForFunction(()=>document.querySelector('#action-save-state').dataset.state==='saved');
-  await page.waitForFunction(()=>document.querySelector('#action-focus').textContent==='移出当前重点');
+  await page.waitForFunction(()=>document.querySelector('#action-focus').textContent==='移出今天');
   await page.locator('#action-history').click();
   await page.waitForFunction(()=>document.querySelectorAll('.action-revision').length===4);
   assert.ok((await fixture.adapter('actionQuery',{workspaceId:workspace,limit:30})).actions[0].focusPosition!==null);

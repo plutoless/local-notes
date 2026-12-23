@@ -74,7 +74,7 @@ try {
   ]})).record;
   const started=performance.now();
   await page.goto('https://notes.test/');
-  await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+  await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
   await page.locator('[data-view=initiatives]').click();
   await page.locator('#items [data-initiative-id]').click();
   const ready=performance.now()-started;
@@ -107,7 +107,7 @@ try {
     await page.locator('#initiative-save').click();
     await page.locator('#initiative-drawer').waitFor({state:'hidden'});
     await page.reload();
-    await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+    await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
     await page.locator('[data-view=initiatives]').click();
     await page.getByRole('heading',{name:'保存后重启核对',exact:true}).click();
     await page.locator('#workspace-progress').filter({hasText:'已保存的进展'}).waitFor({state:'attached'});
@@ -116,7 +116,7 @@ try {
     const {workspaceId}=await fixture.adapter('workspace');
     await rm(join(fixture.privateRoot,'Workspaces',workspaceId,'references.sqlite'),{force:true});
     await page.reload();
-    await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+    await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
     await page.locator('[data-view=initiatives]').click();
     await page.getByRole('heading',{name:'保存后重启核对',exact:true}).click();
     const moved=page.locator('#workspace-references [data-path="moved-reference.md"]');
@@ -214,7 +214,7 @@ try {
     await page.locator('#initiative-save-state details').waitFor();
     assert.match(await page.locator('#initiative-save-state').textContent(), /已保存的行动处理仍然有效/);
     await page.reload();
-    await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+    await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
     await page.locator('[data-view=initiatives]').click();
     await page.locator('#initiative-recover').click();
     await page.locator('#initiative-drawer').waitFor({state:'visible'});
@@ -236,7 +236,7 @@ try {
     await page.locator('#action-drawer').waitFor({state:'hidden'});
     assert.equal((await actions.query({entityId: created.entityId})).actions[0].status, 'completed');
     await page.reload();
-    await page.getByRole('heading',{name:'当前重点',exact:true,level:2}).waitFor();
+    await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
     await page.locator('[data-view=initiatives]').click();
     await page.getByRole('heading',{name:'保存后重启核对',exact:true}).click();
     await page.locator('#workspace-state').filter({hasText:'已结束'}).waitFor({state:'attached'});

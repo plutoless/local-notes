@@ -51,7 +51,7 @@ try {
   const privateDraft = {fields: {description: '', status: 'todo', sources: []}, previous: null, retry: null};
   await page.addInitScript(({key, privateDraft}) => localStorage.setItem(key, JSON.stringify(privateDraft)), {key, privateDraft});
   await page.goto('https://notes.test/');
-  await page.getByRole('heading', {name:'当前重点', exact:true, level:2}).waitFor();
+  await page.getByRole('heading', {name:'今天', exact:true, level:2}).waitFor();
   await page.locator('[data-view=notes]').click();
   await page.waitForFunction(()=>document.querySelector('#view-title').textContent==='笔记库');
   const before = await readFile(sourcePath, 'utf8');
