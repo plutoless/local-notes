@@ -103,6 +103,11 @@
   border-color: var(--line);
   box-shadow: none;
 }
+/* Native selects do not get the focus outline supplied by the field components. */
+.mac-desktop #action-drawer #action-form select:focus-visible {
+  border-color: var(--focus);
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
 #action-form .ui-disclosure > summary { color: var(--workspace-muted); }
 #action-form .ui-disclosure[open] > summary { color: var(--workspace-ink); }
 #action-form .action-utilities .ui-disclosure { margin: 0; }
