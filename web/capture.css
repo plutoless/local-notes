@@ -1,0 +1,40 @@
+body {
+  display: grid;
+  height: 100dvh;
+  grid-template-rows: minmax(0, 1fr) auto;
+  background: var(--surface);
+}
+main { display: block; padding: 12px 20px 8px; }
+#note-task-form {
+  height: 100%;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 8px;
+}
+#note-task-form [data-slot="field"] { min-height: 0; }
+#note-task-form label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#note-task-form #capture-title,
+#note-task-form #capture-body {
+  border-color: transparent;
+  padding-inline: 6px;
+  box-shadow: none;
+  font-size: 16px;
+}
+#note-task-form #capture-title { border-radius: 0; border-bottom-color: var(--divider); font-weight: 600; }
+#note-task-form #capture-body { flex: 1; min-height: 0; field-sizing: fixed; resize: none; }
+#note-task-form :is(input, textarea):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+#note-task-status:empty { display: none; }
+body.quick-capture-sheet #note-task-status:not(:empty) {
+  position: absolute;
+  inset: auto 212px 8px 20px;
+  max-height: 44px;
+  display: flex;
+  min-height: 44px;
+  align-items: safe center;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  line-height: 22px;
+}
+body.quick-capture-sheet #note-task-status[data-state="failed"]:not(:empty) { color: var(--danger); }

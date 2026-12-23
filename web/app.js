@@ -9,7 +9,7 @@ import {WorkspaceFavorites} from './library.js';
 import {LibraryScreen} from './library-screen.js';
 import {titleOf,withTitle,safePath,resolveWikiTarget,escapeHTML as esc,renderMarkdown} from './core.js';
 import {native} from './bridge.js';
-import {captureMarkdown, isSavedCapture} from './task-drafts.js';
+import {captureControls, captureValues, createCapture, recoverCaptureDraft, sameCaptureDraft} from './task-drafts.js';
 import {InitiativeScreen} from './initiative-screen.js';
 import {allRecords, captureNoteMove, moveReferences, fingerprint} from './initiatives.js';
 import {FocusScreen} from './focus-screen.js';
@@ -740,10 +740,6 @@ function shortDirty() { return Boolean(shortTask && shortInput() !== shortTask.i
 function readShortDraft(key) {
   try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
 }
-function sameCaptureDraft(draft, saved) {
-  return draft && draft['capture-path'] === saved['capture-path']
-    && draft['capture-title'] === saved['capture-title'] && draft['capture-body'] === saved['capture-body'];
-}
 function discardShortDraft(task) {
   try { localStorage.removeItem(task.key); }
   catch (error) {
@@ -863,35 +859,63 @@ function saveShortTask(openSaved) {
   }) : write;
   return shortSaving;
 }
+// A Mac panel and the in-app drawer share a private draft. Never leave a
+// second editable copy behind, even if an old verification is still pending.
+let captureOpening = 0;
+window.releaseQuickCapture = () => {
+  captureOpening++;
+  if (!shortTask?.quickCapture) return true;
+  if (shortSaving || taskLeavePending()) return false;
+  if (shortDirty()) {
+    try { localStorage.setItem(shortTask.key, JSON.stringify(shortTask.values())); }
+    catch { shortStatus.textContent = '本机草稿未能保存，请先保存笔记。'; return false; }
+  }
+  shortTask = null;
+  shortDrawer.hide();
+  return true;
+};
 async function openCapture(initiative = null, opener = $('#new')) {
-  if (!await flush()) return;
+  const openingId = ++captureOpening;
+  if (!await flush() || openingId !== captureOpening) return;
   const workspaceId = rootKey;
+  if (!initiative && window.webkit?.messageHandlers?.notes) {
+    try { await native('takeCapture', {workspaceId}); }
+    catch (error) { notice(error.message); return; }
+    if (openingId !== captureOpening || workspaceId !== rootKey || choosingWorkspace) return;
+  }
   const key = initiative ? `capture-draft:${workspaceId}:${initiative.entityId}` : `capture-draft:${workspaceId}`;
   const readNote = path => note('read', {path, workspaceId});
   const draft = !initiative && readShortDraft(key);
-  let savedCapture = null;
+  let savedCapture = null, attempt;
   if (draft) {
     const workspace = workspaceGeneration, page = pageGeneration, opening = shortTaskOpening, request = noteLoadRequest;
-    if (await isSavedCapture(draft, readNote)) savedCapture = draft;
-    if (workspace !== workspaceGeneration || page !== pageGeneration || opening !== shortTaskOpening || request !== noteLoadRequest || workspaceId !== rootKey) return;
+    const recovered = await recoverCaptureDraft(draft, readNote);
+    if (!recovered) savedCapture = draft;
+    if (openingId !== captureOpening || workspace !== workspaceGeneration || page !== pageGeneration || opening !== shortTaskOpening || request !== noteLoadRequest || workspaceId !== rootKey) return;
+    attempt = recovered?.attempt;
+    if (recovered && recovered !== draft) {
+      try { localStorage.setItem(key, JSON.stringify(recovered)); }
+      catch { notice('本机草稿未能保存，请重试。'); return; }
+    }
   }
-  const title = () => $('#capture-title'), body = () => $('#capture-body'), path = () => $('#capture-path');
-  const values = () => ({'capture-title': title().value, 'capture-body': body().value, 'capture-path': path().value});
+  const title = () => $('#capture-title'), body = () => $('#capture-body');
+  const values = () => captureValues(shortForm, attempt);
   const repository = initiatives.repository;
   let linkedRevision = null;
-  openShortTask({title: initiative ? '新建工作笔记' : '随手记', opener, quickCapture: !initiative, key, savedCapture, controls: [{id:'capture-path',hidden:true,value:`Notes/note-${Date.now()}.md`},{id:'capture-title',label:'标题',optional:true,help:'标题或正文至少填一项。',describedBy:'note-task-status'},{id:'capture-body',label:'正文',optional:true,multiline:true,describedBy:'note-task-status'}],
+  openShortTask({title: initiative ? '新建工作笔记' : '随手记', opener, quickCapture: !initiative, key, savedCapture, controls: captureControls(),
     values, submit: '创建笔记', save: async () => {
       if (!title().value.trim() && !body().value.trim()) { shortFields.set('capture-title',{invalid:true,error:'请填写标题或正文。'}); return false; }
       if (workspaceId !== rootKey) throw Error('工作区已切换，请重新打开。');
       // Create only after explicit submission; failed writes retain all input.
-      const submitted = values();
-      const target = submitted['capture-path'];
-      if (!safePath(target)) throw Error('请使用有效的相对 Markdown 路径');
-      const {heading, text} = captureMarkdown(submitted['capture-title'], submitted['capture-body']);
-      try { await note('create', {path: target, text, workspaceId}); }
-      catch (error) {
-        if (!await isSavedCapture(submitted, readNote)) throw error;
-      }
+      const {heading, text} = await createCapture(values(), workspaceId, native, snapshot => {
+        if (initiative) return;
+        if (attempt) {
+          localStorage.setItem(key, JSON.stringify(snapshot));
+          shortFields.set('capture-path', {value:snapshot['capture-path']});
+          attempt = undefined;
+        }
+      });
+      const target = values()['capture-path'];
       if (!initiative) return () => revealCapturedNote(target);
       lockCapturedNote(shortTask);
       localStorage.setItem(shortTask.key, JSON.stringify({...shortTask.values(), committed: true}));
