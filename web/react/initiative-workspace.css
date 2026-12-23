@@ -124,3 +124,22 @@
     grid-template-columns: minmax(196px, 20%) minmax(0, 1fr);
   }
 }
+
+#workspace-activity:empty { display: none; }
+#workspace-activity {
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--workspace-current);
+  color: var(--workspace-current-text);
+}
+.initiative-materials {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 228px), 1fr));
+  column-gap: 24px;
+}
+.initiative-materials .section-heading { min-height: var(--target-height); }
+.initiative-materials .workspace-section { min-width: 0; }
+@media (min-width: 701px) {
+  .initiative-materials #workspace-notes { max-height: 18rem; overflow-y: auto; }
+}

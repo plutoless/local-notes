@@ -1,7 +1,7 @@
 import {initiativeSources, initiativeEnding, mountInitiativeControls, initiativeRows, initiativeLinks, initiativeActions, initiativeDecisions, mountInitiativeSource, openInitiativeAction, receiptView} from './assets/react-host.js';
 import {recoverTaskDraft} from './task-drafts.js';
 import {destinationProblem, pageAvailability, requestTaskLeave, statusLabel, errorFeedback, progressLabel, drawer} from './presentation.js';
-import {InitiativeRepository, allRecords, endInitiative, EndingReviewError, EndingConflictError, InitiativeDestinationError, unfinished, fingerprint, sourceState} from './initiatives.js';
+import {InitiativeRepository, initiativeChanges, allRecords, endInitiative, EndingReviewError, EndingConflictError, InitiativeDestinationError, unfinished, fingerprint, sourceState} from './initiatives.js';
 import {native} from './bridge.js';
 const $ = selector => document.querySelector(selector);
 // Older drafts recorded only the IDs of committed Actions.
@@ -133,7 +133,7 @@ export class InitiativeScreen {
         this.previous = context.previous;
         if (context.views) this.restoreSnapshot(context.views);
         for (const [selector, text] of Object.entries(context.text)) $(selector).textContent = text;
-        if (context.committed) this.renderContext();
+        if (context.committed && context.views) this.renderContext();
         this.selectContext(context.selectedContext); this.detailKind = context.detailKind;
         for (const [selector, hidden] of Object.entries(context.hidden)) $(selector).hidden = hidden;
         $('.app').className = context.classes;
@@ -361,7 +361,7 @@ export class InitiativeScreen {
       actionId: record && this.actions.previous?.initiativeId === record.entityId ? this.actions.previous.entityId : null,
       ...layout, previous: this.previous,
       views: this.contextSnapshot(),
-      text: Object.fromEntries(['#workspace-title', '#workspace-progress', '#workspace-goal', '#workspace-state', '#initiative-help', '#initiative-actions-state'].map(selector => [selector, $(selector).textContent]))
+      text: Object.fromEntries(['#workspace-title', '#workspace-progress', '#workspace-activity', '#workspace-goal', '#workspace-state', '#initiative-help', '#initiative-actions-state'].map(selector => [selector, $(selector).textContent]))
     };
     this.draftKey = recovered?.key || `initiative-draft:${this.repository.workspaceId}:${record?.entityId || 'new'}`;
     const draft = JSON.parse(localStorage.getItem(this.key()) || 'null');
@@ -413,6 +413,7 @@ export class InitiativeScreen {
   }
   renderContext() {
     const record = this.previous;
+    $('#workspace-activity').textContent = '';
     $('#workspace-title').textContent = record?.title || '新建事项';
     $('#workspace-progress').textContent = record?.progress || '尚未记录进展';
     $('#workspace-goal').textContent = record?.goal || '尚未填写目标';
@@ -436,13 +437,16 @@ export class InitiativeScreen {
     if (!record) { clear(); status.textContent = ''; this.ending(); return; }
     if (this.actionContextId !== record.entityId) clear();
     status.textContent = '正在载入行动…';
-    let linked, initiatives;
+    let linked, initiatives, inventory;
     try {
-      [linked, initiatives] = await Promise.all([
+      [linked, initiatives, inventory] = await Promise.all([
         $('#initiative-status').value === 'ended' && record.status !== 'ended'
           ? this.actions.repository.recoverMembers(record.entityId)
           : allRecords(this.actions.repository, {initiativeId: record.entityId}),
-        allRecords(this.repository)
+        repository.refreshCachedWorkspace().then(() => allRecords(repository)),
+        record.sources.some(source => source.role === 'working-note')
+          ? native('metadata', {workspaceId: repository.workspaceId}).catch(() => null)
+          : {notes: []}
       ]);
     } catch (error) {
       if (ownsDetails()) status.textContent = '行动暂不可用，请重新打开事项。';
@@ -451,6 +455,17 @@ export class InitiativeScreen {
     if (!ownsDetails()) return;
     this.actionContextId = record.entityId;
     status.textContent = '';
+    const notes = inventory?.notes || [];
+    if (notes.length) {
+      const view = this.contextViews['#workspace-notes'];
+      view.render({...view.snapshot(), sources: initiativeSources(record.sources, 'working-note', notes)});
+    }
+    const changes = initiativeChanges(record, repository, linked, notes, {includeDualRole: true});
+    const items = [];
+    if (changes.notes.length) items.push(`${changes.notes.length} 篇工作笔记`);
+    if (changes.actions.length) items.push(`${changes.actions.length} 项行动`);
+    $('#workspace-activity').textContent = items.length ? `${items.join('、')}有变化，看看是否需要更新进展。` : '';
+    if (!inventory) status.textContent = '暂时无法核对笔记更新时间，请重新打开事项。';
     const open = async (action, opener) => {
       this.rememberContext(opener);
       if (await this.beforeEdit() && await this.flush() && await this.actions.flush()) {
@@ -627,7 +642,6 @@ export class InitiativeScreen {
             this.drawerContext.text = {};
           }
           if (!await this.closeDrawer()) return false;
-          if (this.previous?.entityId === saved.entityId) { this.previous = saved; this.renderContext(); }
         }
         return true;
       } catch (error) {

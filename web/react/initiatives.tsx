@@ -55,6 +55,7 @@ export function InitiativeSummary({record}: {record?:InitiativeRecord}) {
       <dt>目标</dt><dd id="workspace-goal">{record?.goal}</dd>
       <dt>当前进展</dt><dd id="workspace-progress">{record?.progress}</dd>
     </dl>
+    <p id="workspace-activity" role="status" />
   </header>;
 }
 export function InitiativeContext(){return <>
@@ -64,15 +65,22 @@ export function InitiativeContext(){return <>
             <Button id="workspace-overview" className="quiet ui-compact">编辑事项</Button>
           </div>
           <InitiativeSummary/>
-          <section className="workspace-section"><div className="section-heading"><h2>行动</h2><Button className="quiet" id="initiative-new-action" aria-describedby="initiative-help">新建行动</Button></div>
+          <section className="workspace-section"><div className="section-heading"><h2>下一步行动</h2><Button className="quiet" id="initiative-new-action" aria-describedby="initiative-help">新建行动</Button></div>
             <p id="initiative-help">先保存事项，再添加行动或笔记；已结束事项不能添加行动。</p>
             <p id="initiative-actions-state" role="status"></p>
             <div id="initiative-actions"></div>
             <details className="ui-disclosure"><summary>已完成和已取消</summary><div id="initiative-retired"></div></details>
           </section>
-          <section className="workspace-section"><div className="section-heading"><h2>笔记与资料</h2><Button className="quiet" id="initiative-new-note" aria-describedby="initiative-help">新建笔记</Button></div>
-            <h3>工作笔记</h3><div id="workspace-notes"></div><h3>参考资料</h3><div id="workspace-references"></div>
-          </section>
+          <div className="initiative-materials">
+            <section className="workspace-section">
+              <div className="section-heading"><h2>最近工作笔记</h2><Button className="quiet" id="initiative-new-note" aria-describedby="initiative-help">新建笔记</Button></div>
+              <div id="workspace-notes"></div>
+            </section>
+            <section className="workspace-section">
+              <div className="section-heading"><h2>参考资料</h2></div>
+              <div id="workspace-references"></div>
+            </section>
+          </div>
 </>;}
 export function InitiativeTools() {
   return <>
@@ -91,9 +99,12 @@ export function mountInitiativeControls(body:HTMLElement,footer:HTMLElement,tool
 export function InitiativeRows({records,selected,empty,open}:{records:InitiativeRecord[];selected?:string;empty:string;open:(record:InitiativeRecord)=>unknown}){return <>{records.map(record=><Button key={record.entityId} className={`quiet ui-row card initiative-list-row${selected===record.entityId?' selected':''}`} data-initiative-id={record.entityId} aria-current={selected===record.entityId?'true':'false'} onClick={()=>open(record)}><h3>{record.title}</h3><p>{statusLabel(record.status)}</p></Button>)}{!records.length && <p className="no-items">{empty}</p>}</>;}
 interface ContextLink extends InitiativeSource {warning?:string;resolvedPath?:string}
 export function InitiativeLinks({sources,open,selected,empty}:{sources:ContextLink[];open:(path:string,opener:HTMLButtonElement)=>unknown;selected?:string;empty?:string}){
-  return <>{sources.map((source,index)=>{
+  const occurrences = new Map<string, number>();
+  return <>{sources.map(source=>{
     const path = source.resolvedPath || source.path;
-    const identity = JSON.stringify([source.role, source.path, index]);
+    const occurrence = occurrences.get(source.path) || 0;
+    occurrences.set(source.path, occurrence + 1);
+    const identity = JSON.stringify([source.role, source.path, occurrence]);
     const current = selected === identity || selected === path;
     return <Button key={identity} className={`quiet ui-row initiative-source-link${current?' selected':''}`} aria-current={current?'true':'false'} data-path={path} data-source-role={source.role} data-initiative-source={identity} aria-label={`打开${source.role==='reference'?'参考资料':'工作笔记'}：${path}`} onClick={event=>open(path,event.currentTarget)}>
       <span>{path}</span>{source.warning&&<small>{source.warning}</small>}

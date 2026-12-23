@@ -26,6 +26,29 @@ export async function allRecords(repository, filter = {}) {
     if (!page.hasMore) return records;
   }
 }
+// A rename or link edit must not acknowledge earlier work. Only follow the
+// uninterrupted history of this progress text, never a different conflict tip.
+export function initiativeChanges(record, repository, actions, notes, {includeDualRole = false} = {}) {
+  let baseline = record;
+  for (const version of repository.lineage(record)) {
+    if (version.progress !== record.progress) break;
+    baseline = version;
+  }
+  const since = Date.parse(baseline.modifiedAt);
+  const paths = version => new Set(version.sources.filter(source => source.role === 'working-note').map(source => source.path));
+  const linked = paths(record), previous = paths(baseline);
+  // A working note may also be a reference. Count it locally, but keep
+  // reference material out of the default source review.
+  if (!includeDualRole) {
+    for (const source of record.sources) if (source.role === 'reference') linked.delete(source.path);
+  }
+  return {
+    notes: notes.filter(note => linked.has(note.path) && (!previous.has(note.path) || note.modified > since / 1000))
+      .sort((a, b) => b.modified - a.modified || a.path.localeCompare(b.path)),
+    actions: actions.filter(action => action.initiativeId === record.entityId && !action.deleted && !action.syncState &&
+      Date.parse(action.modifiedAt) > since)
+  };
+}
 export const unfinished = action => !['completed', 'canceled'].includes(action.status);
 export class InitiativeDestinationError extends Error {
   constructor(initiativeId, {title, state = 'unavailable'} = {}, cause) {
