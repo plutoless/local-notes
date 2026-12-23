@@ -71,11 +71,26 @@ try {
     node.setSelectionRange(8,8);
     return !node.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
   }, screenshot.toString('base64'));
+  const receipt = page.locator('.attachment-status');
+  await body.evaluate(node => {
+    const data = new DataTransfer();
+    data.items.add(new File([], 'empty.png', {type:'image/png'}));
+    node.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
+  });
+  await receipt.locator('details').waitFor({state:'attached'});
+  assert.equal(await receipt.getAttribute('data-state'), 'failed');
+  assert.equal(await receipt.locator('button').count(), 0, 'an unreadable file must be supplied again');
+  assert.equal(await receipt.locator('pre').isVisible(), false);
   await writeFile(directory, 'unwritable');
   assert.ok(await paste());
   const retry = page.getByRole('button', {name:'重试插入'});
   await retry.waitFor();
   assert.equal(await page.locator('#save-state').isVisible(), false);
+  assert.equal(await receipt.getAttribute('data-state'), 'failed');
+  assert.equal(await receipt.locator('pre').isVisible(), false);
+  await receipt.locator('summary').click();
+  assert.match(await receipt.locator('pre').innerText(), /附件目录/);
+  await receipt.locator('summary').click();
   assert.equal(await body.inputValue(), initial);
   assert.equal(await readFile(source,'utf8'),original);
   assert.equal(await page.locator('#attachment-preview').count(),0);
@@ -105,6 +120,16 @@ try {
   await page.waitForFunction(() => document.querySelector('#reading img')?.naturalWidth > 0);
   assert.equal(await page.locator('#reading a').getAttribute('href'),'https://example.org/');
   await page.screenshot({path:join(evidence,'reopened.png')});
+  // Reopening the same Note reuses the previous HTML. The new read must
+  // happen once the editor is visible, even without a full document reload.
+  await page.locator('#back').click();
+  await page.locator('#editor').waitFor({state:'hidden'});
+  await page.locator('#items [data-path="reference.md"]').click();
+  await page.locator('#reading').waitFor();
+  await page.waitForFunction(() => document.querySelector('#reading img')?.naturalWidth > 0 ||
+    document.querySelector('#reading').textContent.includes('图片不可用'));
+  await page.screenshot({path:join(evidence,'same-note.png')});
+  assert.ok(await page.locator('#reading img').count(), 'reopening the same Note displays the stored image');
   // A clean Note is safe to close. A new file import must hold the same
   // leave request until its Markdown insertion has been decided.
   assert.equal(await page.evaluate(() => window.hasUnsavedChanges()), false);
@@ -143,6 +168,25 @@ try {
   await page.locator('#note-save').click();
   await page.waitForFunction(() => !window.hasUnsavedChanges());
   assert.equal(await readFile(source,'utf8'), '# 附件测试\n\n' + draft);
+  // Overflow the preview rail and reach both edges by keyboard.
+  await body.fill(draft + ('\n![截图.png](Attachments/' + file + ')').repeat(5));
+  await page.waitForFunction(() => {
+    const rail = document.querySelector('#attachment-preview');
+    return rail.scrollWidth > rail.clientWidth && [...rail.querySelectorAll('img')].filter(i => i.naturalWidth).length === 7;
+  });
+  for (const [edge, field, key] of [['first','#title','Tab'], ['last','#body','Shift+Tab']]) {
+    await page.locator(field).press(key);
+    const focused = page.locator('#attachment-preview button:' + edge + '-child:focus-visible');
+    await focused.waitFor();
+    assert.ok(await focused.evaluate(node => {
+      const style = getComputedStyle(node), rect = node.getBoundingClientRect(), rail = node.parentElement.getBoundingClientRect();
+      return style.outlineStyle === 'solid' && parseFloat(style.outlineWidth) === 3 && parseFloat(style.outlineOffset) <= -3
+        && rect.left >= rail.left - 1 && rect.right <= rail.right + 1
+        && rect.top >= document.querySelector('.reader-header').getBoundingClientRect().bottom && rect.bottom <= innerHeight;
+    }), edge + ' preview has a visible inset focus ring');
+    await page.screenshot({path:join(evidence,'focus-' + edge + '.png')});
+  }
+  console.log('PASS same-Note reopen, error diagnostics, first and last preview focus');
   console.log('PASS clean leave, pending import held, failed save blocked leave, draft recovered on reload and retry');
   assert.deepEqual(errors, []);
   console.log('PASS failed copy, retry with original bytes, selection change during import, save and image reload');

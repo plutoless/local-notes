@@ -61,7 +61,10 @@ export function bindNoteAttachments(body, {context, request, status, notice, rec
           body.focus();
           insert(files, owner);
         };
-        status('附件未插入。' + error.message, Boolean(retry));
+        const message = !unchanged() ? '插入位置已改变。请确认光标位置后重试。'
+          : retry ? '附件未插入。请检查文件格式和目录权限后重试。'
+            : '附件未插入。请检查文件能否读取、是否为空或超过 32 MB，再重新粘贴或拖入。';
+        status(message, {retry:Boolean(retry), diagnostic:error.message || String(error)});
       } finally {
         pending = null;
         busy?.(false);
@@ -135,10 +138,10 @@ export function bindCaptureAttachments(form, fields, {workspaceId, request, busy
       return result;
     },
     notice:message => status(message, true),
-    status:(message, retry) => {
+    status:(message, {retry, diagnostic} = {}) => {
       if (!active()) return;
       fields.set('capture-body', {retry:retry ? binding.retry : undefined});
-      if (message) status(message, Boolean(retry));
+      if (message) status(message, Boolean(diagnostic), diagnostic);
     }
   });
   fields.set('capture-body', {preview:file => request('capturePreview', {workspaceId, path:path(), file})});

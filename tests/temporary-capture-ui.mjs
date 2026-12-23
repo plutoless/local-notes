@@ -119,9 +119,18 @@ async function exerciseAttachments(firstDraft) {
   const external = join(dirname(other.root), pdf.name);
   await writeFile(external, pdf.bytes);
   await body().fill('');
+  await insert(body(), {...screenshot, bytes:Buffer.alloc(0)}, 'paste');
+  const receipt = panel.locator('#note-task-status');
+  await receipt.locator('details').waitFor({state:'attached'});
+  assert.equal(await receipt.getAttribute('data-state'), 'failed');
+  assert.equal(await receipt.locator('pre').isVisible(), false);
+  assert.equal(await button('重试插入').count(), 0);
   other.fail(cmd => cmd === 'captureStage');
   await insert(body(), screenshot, 'paste');
   await button('重试插入').waitFor();
+  assert.equal(await receipt.getAttribute('data-state'), 'failed');
+  assert.equal(await receipt.locator('pre').isVisible(), false);
+  assert.match(await receipt.locator('pre').textContent(), /Injected storage failure/);
   assert.equal(await body().inputValue(), '');
   assert.deepEqual(await snapshot(other.root), before);
   await button('重试插入').click();

@@ -76,7 +76,9 @@ const attachments = bindNoteAttachments($('#body'), {
     workspaceId:rootKey, path:current, key:JSON.stringify([rootKey, current, noteGeneration, workspaceGeneration, pageGeneration])
   } : null,
   request: (cmd, args) => native(cmd, args, 30000),
-  status: (attachmentStatus, attachmentRetry = false) => reader.set({attachmentStatus, attachmentRetry}),
+  status: (message, {retry, diagnostic} = {}) => reader.set({
+    attachmentStatus: message ? {message, retry, diagnostic} : undefined
+  }),
   notice: message => notice(message, true)
 });
 reader.on('retryAttachment', attachments.retry);
@@ -430,7 +432,7 @@ async function load(path, loaded = null, request = ++noteLoadRequest, recover = 
   const resolvingConflict = noteConflict.open;
   noteConflict.close();
   reader.loadSource(r.text, path);
-  reader.set({path, noteGeneration, initiative: view === 'initiatives' && Boolean(initiatives.previous)});
+  reader.set({path, initiative: view === 'initiatives' && Boolean(initiatives.previous)});
   infoUI.set({path});
   updateStar();
   libraryScreen.selectedPath = path;
@@ -746,7 +748,9 @@ function updateAttachmentPreview() {
 function updateReading() {
   readerSelection = null;
   if (!readMode) updateAttachmentPreview();
-  reader.set({html:renderMarkdown(readMode && !dirty ? savedText : content(), {notePath:current, readOnly:true, sourceLines:true})});
+  // An unchanged Note can reopen with the same HTML. Start its image reads
+  // only after the editor is visible and the final document is installed.
+  reader.set({noteGeneration, html:renderMarkdown(readMode && !dirty ? savedText : content(), {notePath:current, readOnly:true, sourceLines:true})});
 }
 function updateNoteToolbar() {
   reader.set({saveHidden:readMode && !dirty,statusHidden:readMode && !dirty && !blocked});
@@ -988,7 +992,10 @@ async function openCapture(initiative = null, opener = $('#new')) {
     const task = shortTask;
     task.files = bindCaptureAttachments(shortForm, shortFields, {
       workspaceId, request:(cmd, args) => native(cmd, args, storageReceiptTimeout),
-      status:(message, failed) => { shortStatus.textContent = message; shortStatus.dataset.state = failed ? 'failed' : 'ready'; },
+      status:(message, failed, diagnostic) => {
+        feedback(shortStatus, message, diagnostic);
+        shortStatus.dataset.state = failed ? 'failed' : 'ready';
+      },
       saving:() => shortSaving || shortTask !== task,
       busy:value => { task.staging = value; shortSubmit.disabled = value; updateInterrupt(); }
     });

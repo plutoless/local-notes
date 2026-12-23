@@ -6,7 +6,8 @@ import {Input} from './ui/input';
 import {ParagraphEditor, type ParagraphPort} from './paragraph-editor';
 import {noteSource, type BodyInput} from './note-source';
 import {Button} from './components';
-export interface ReaderModel {attachmentStatus?:string; attachmentRetry?:boolean; attachmentPreview?:string; noteGeneration?:number; path:string; title:string; body:string; backLabel:string; reading:boolean; html:string; status:string; statusKind:string; statusDetail:string; saveHidden:boolean; statusHidden:boolean; capture:boolean; searchFallback:boolean; initiative:boolean; initiativeActionDisabled:boolean}
+import {Feedback} from './presentation';
+export interface ReaderModel {attachmentStatus?:{message:string; retry?:boolean; diagnostic?:string}; attachmentPreview?:string; noteGeneration?:number; path:string; title:string; body:string; backLabel:string; reading:boolean; html:string; status:string; statusKind:string; statusDetail:string; saveHidden:boolean; statusHidden:boolean; capture:boolean; searchFallback:boolean; initiative:boolean; initiativeActionDisabled:boolean}
 type ReaderAction = 'retryAttachment'|'back'|'capture'|'save'|'mode'|'noteAction'|'passageAction'|'changed'|'remember';
 export function readerView(container:HTMLElement) {
   const callbacks:Partial<Record<ReaderAction,()=>void>>={};
@@ -79,9 +80,10 @@ export function readerView(container:HTMLElement) {
         <Button id="note-save" className="secondary ui-compact" hidden={model.saveHidden} onClick={invoke('save')}>保存笔记</Button>
         <span id="save-state" role="status" hidden={model.statusHidden || (!!model.attachmentStatus && model.statusKind === 'saved')} data-state={model.statusKind}>{model.status}{model.statusDetail&&<details><summary>查看详情</summary><pre>{model.statusDetail}</pre></details>}</span>
       </div>
-      {model.attachmentStatus && <div className="attachment-status" role="status">
-        {model.attachmentStatus}
-        {model.attachmentRetry && !model.reading && <Button className="quiet ui-compact" onClick={invoke('retryAttachment')}>重试插入</Button>}
+      {model.attachmentStatus && <div className="attachment-status ui-feedback" role="status"
+        data-state={model.attachmentStatus.diagnostic ? 'failed' : 'saving'}>
+        <Feedback message={model.attachmentStatus.message} diagnostic={model.attachmentStatus.diagnostic}/>
+        {model.attachmentStatus.retry && !model.reading && <Button className="quiet ui-compact" onClick={invoke('retryAttachment')}>重试插入</Button>}
       </div>}
       <div onClick={event=>{
         const button = (event.target as Element).closest<HTMLElement>('[data-attachment]');
