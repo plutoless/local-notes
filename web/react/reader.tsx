@@ -54,7 +54,7 @@ export function readerView(container:HTMLElement) {
         {model.initiative && model.initiativeActionDisabled && <span id="reader-initiative-action-help">重新开启事项后可新建行动。</span>}
         <Button id="capture-return" className="quiet ui-compact" hidden={!model.capture} onClick={invoke('capture')}>保存并返回原任务</Button>
         <Button id="note-save" className="secondary ui-compact" hidden={model.saveHidden} onClick={invoke('save')}>保存笔记</Button>
-        <span id="save-state" role="status" hidden={model.statusHidden} data-state={model.statusKind}>{model.status}{model.statusDetail&&<details><summary>查看详情</summary><pre>{model.statusDetail}</pre></details>}</span>
+        <span id="save-state" role="status" hidden={model.statusHidden || (!!model.attachmentStatus && model.statusKind === 'saved')} data-state={model.statusKind}>{model.status}{model.statusDetail&&<details><summary>查看详情</summary><pre>{model.statusDetail}</pre></details>}</span>
       </div>
       {model.attachmentStatus && <div className="attachment-status" role="status">
         {model.attachmentStatus}

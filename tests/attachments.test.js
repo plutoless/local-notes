@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile, writeFile, unlink, symlink, mkdir, readdir, rename} from 'node:fs/promises';
+import {readFile, writeFile, unlink, symlink, readdir, rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import {storageFixture} from './action-adapter.js';
+import {attachmentMarkdown, attachmentFiles} from '../web/attachments.js';
+import {renderMarkdown} from '../web/core.js';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 const mac = {skip: process.platform !== 'darwin'};
@@ -61,4 +63,47 @@ test('attachment writes fail closed on workspace, symlink, path and byte mismatc
   await unlink(dest);
   assert.deepEqual(await save(), {file});
   assert.deepEqual(await readFile(dest), png);
+});
+
+test('only relative, in-workspace attachment references can become local controls', () => {
+  const notePath = '项目/设计.md', file = 'a'.repeat(64) + '.png';
+  const image = attachmentMarkdown(notePath, {file, name:'[x](a)\n<danger> | `text`.png'});
+  assert.equal(image, '![_x_(a)_<danger> _ _text_.png](../Attachments/' + file + ')');
+  assert.match(renderMarkdown(image, {notePath}), /data-image.*&lt;danger&gt;/);
+  assert.doesNotMatch(renderMarkdown(image), /data-attachment/);
+  assert.doesNotMatch(renderMarkdown('`'+image+'`\n~~~\n'+image+'\n~~~',{notePath}), /data-attachment/);
+  assert.throws(() => attachmentMarkdown(notePath, {name:'x', file:'../' + file}));
+  assert.throws(() => attachmentMarkdown('../note.md', {name:'x', file}));
+  for (const path of ['Attachments/', '/Attachments/', '../../Attachments/', '../Attachments/%2e%2e/', '../LocalNotesData/', '../Credentials/', 'file:///']) {
+    assert.doesNotMatch(renderMarkdown('![x]('+path+file+')', {notePath}), /data-attachment|<img/);
+  }
+  const url = 'https://example.org/Attachments/'+file;
+  assert.match(renderMarkdown('[web]('+url+')', {notePath}), /<a href="https:/);
+  assert.deepEqual(attachmentFiles({clipboardData:{files:[],types:['text/uri-list']}}), []);
+});
+
+test('moving across directories preserves exact non-attachment text and resolves the same copies', mac, async t => {
+  const store = await storageFixture();
+  t.after(() => store.close());
+  const {workspaceId} = await store.adapter('workspace');
+  const image = await store.adapter('attachmentImport', {workspaceId, name:'screen.png', base64:png.toString('base64')});
+  const first = 'reference.md', second = '归档/设计/说明.md';
+  const original = attachmentMarkdown(first, {name:'截图.png', ...image});
+  const moved = attachmentMarkdown(second, {name:'截图.png', ...image});
+  const example = ['~~~md', original, '~~~', '`'+original+'`', '[web](https://example.org/Attachments/'+image.file+')'].join('\r\n');
+  const text = link => '# 标题\r\n\r\n图 '+link+' '+link+'\r\n'+example+'\r\n'+link+'\n';
+  const move = (path,target,expected) => store.adapter('move',{workspaceId,path,target,expected});
+  await writeFile(join(store.root, first), text(original));
+  await move(first, second, text(original));
+  assert.equal(await readFile(join(store.root,second),'utf8'),text(moved));
+  await assert.rejects(readFile(join(store.root,first)), {code:'ENOENT'});
+  assert.deepEqual(await readFile(join(store.root,'归档/设计',moved.split('](')[1].slice(0,-1))),png);
+  await writeFile(join(store.root,first),'occupied');
+  await assert.rejects(move(second, first, text(moved)));
+  assert.equal(await readFile(join(store.root,first),'utf8'),'occupied');
+  await unlink(join(store.root,first));
+  await assert.rejects(move(second,first,text(moved)+'edited'), /CONFLICT/);
+  assert.equal(await readFile(join(store.root,second),'utf8'),text(moved));
+  await move(second,first,text(moved));
+  assert.equal(await readFile(join(store.root,first),'utf8'),text(original));
 });
