@@ -1,12 +1,14 @@
 # Local Notes 0.1
 
-A local Markdown notes and confirmed actions app for Mac and Android. The app does not provide a synchronization service; Syncthing synchronizes files between devices. It starts with an isolated Sample directory by default.
+Local Notes is a desktop app for Markdown notes and confirmed actions. It works offline and opens an isolated Sample directory on first launch. Syncthing handles optional file synchronization between devices. Local Notes runs without a sync service.
 
-## Run
+**macOS is the active development target.** Mobile development is paused. The Android source and build script remain in the repository for future work. See the [desktop scope](docs/agents/validation.md#desktop-scope).
 
-- Mac: open `dist/LocalNotes.app`. This is an ad hoc signed Apple Silicon build and has not been notarized by Apple.
-- Android: install `dist/LocalNotes-debug.apk`. Android 8 or later is required. This is a development-signed package and has not yet been verified on a physical device.
-- No directory selection is required on first launch; try the samples first. Later, select the same dedicated notes subdirectory within each device's synchronized folder. Do not select a parent directory containing unrelated private data.
+## Run on macOS
+
+Open `dist/LocalNotes.app`. The Apple Silicon build uses an ad hoc signature and has not been notarized by Apple.
+
+Try the samples first. When ready, select a dedicated notes subdirectory in your synchronized folder. Avoid selecting a parent directory containing unrelated private data.
 
 ## Implemented features
 
@@ -22,15 +24,15 @@ Initiatives organize an undertaking's title, goal, current progress and Active, 
 
 ## File protection and limitations
 
-Before saving, the app compares the current file contents with the loaded version. If an external change is detected, it stops overwriting and allows the edit to be saved as a separate copy. Before each modification, the previous contents are saved in the app-private History directory, retaining the latest 200 snapshots. Android uses the Storage Access Framework (SAF) with persisted directory authorization and does not request full-disk access. Android requests Internet permission for explicit AI analysis.
+Before saving, the app compares the current file contents with the loaded version. If an external change is detected, it stops overwriting and allows the edit to be saved as a separate copy. Before each modification, the previous contents are saved in the app-private History directory, retaining the latest 200 snapshots.
 
-External editors and Syncthing do not follow the app's locking protocol. Comparing contents before saving cannot eliminate a very short concurrent-write race, and Android file providers do not guarantee atomic replacement. Test with sample files first and enable Syncthing version history before connecting real notes. If the system directory picker cannot access Syncthing's directory, a suitable shared directory must be verified on a physical device.
+External editors and Syncthing do not follow the app's locking protocol. Comparing contents before saving cannot eliminate a very short concurrent-write race. Test with sample files first and enable Syncthing version history before connecting real notes.
 
-## Development
+## Development on macOS
 
-The shared interface uses React and TypeScript with compiled Tailwind 4. JavaScript controllers retain the existing domain, navigation and task lifecycle authorities; typed view ports own presentation. The native Swift/WKWebView and Java/WebView shells and local file bridges remain. Dependencies are pinned in the lockfile and bundled locally: installed apps require no Node.js, development server, CDN or network assets. See [frontend ownership and packaging](docs/architecture/renderer-convergence.md).
+The shared interface uses React and TypeScript with compiled Tailwind 4. JavaScript controllers handle domain logic, navigation and task lifecycles. Typed views handle presentation. The Mac app uses Swift and WKWebView with a native file bridge. The lockfile pins dependencies. The app bundles its assets locally and runs without Node.js, a development server or a CDN. See [frontend ownership and packaging](docs/architecture/renderer-convergence.md).
 
-The maintainer-approved compatibility targets are macOS 13.3 with system WebKit 16.4-era capabilities and Android 8/API 26 with Chromium WebView provider 111 or later. The OS and engine requirements both apply; minimum-version runtime tests remain unrun unless explicitly reported in the validation evidence.
+Development requires the Xcode toolchain. The desktop target is macOS 13.3 with WebKit 16.4-era capabilities. A successful build alone does not establish minimum-version compatibility.
 
 ```sh
 npm ci
@@ -39,10 +41,7 @@ npm run build:web
 npm run check
 npm test
 npm run build:mac
-npm run build:android
 ```
-
-Mac requires the Xcode toolchain. The Android script supports ANDROID_HOME/JAVA_HOME and defaults to Homebrew Android SDK 35, Build Tools 35.0.0, and OpenJDK 21. It does not require Gradle or a network connection. The development signing key is stored in build/; retain it to allow future installation updates.
 
 ## Validation
 
@@ -56,7 +55,7 @@ npm run build:web
 CHROME_PATH='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' npm run test:ui
 ```
 
-Keep run-specific evidence in ignored local output or CI artifacts, and publish concise results in PR descriptions or issue comments. Historical validation artifacts are not part of the current source tree. Existing harnesses may write to the ignored `docs/validation/` directory; those files must not be added to Git. Android-specific and standalone Syncthing checks remain deferred until requested, never reported as passed.
+Keep run-specific evidence in ignored local output or CI artifacts, and publish concise results in PR descriptions or issue comments. Historical validation artifacts are not part of the current source tree. Existing harnesses may write to the ignored `docs/validation/` directory; those files must not be added to Git.
 
 ## Optional local meaning search (Mac)
 
@@ -98,4 +97,4 @@ Select 1–20 notes from a directory page, preview the exact system and user mes
 
 Evidence-backed initiative, topic, relationship, progress and action suggestions are saved in `LocalNotesData/candidates/` with immutable revisions and a rebuildable private SQLite index. Quotes must occur in the fragment sent. Suggested placement and relevance are model claims, not confirmed facts. Open evidence to read the original note; confirmation and review decisions belong to a later issue. Existing notes and confirmed records are unchanged by generation.
 
-Credentials and service settings stay in app-private device storage (Mac Application Support with owner-only settings-file permissions; Android private preferences with backup disabled), outside synchronized JSON, notes and model messages. Saved credentials are never returned to the WebView; password entry is cleared after saving. These files are not an encrypted secret vault. Service response bodies and credentials are not logged. Manual features remain available without configuration or connectivity. See [issue #6](https://github.com/plutoless/local-notes/issues/6) for the delivery discussion and [the validation policy](docs/agents/validation.md) for current check and evidence requirements.
+The Mac app stores credentials and service settings in an owner-only settings file in Application Support, outside synchronized JSON, notes and model messages. Saved credentials are never returned to the WebView; password entry is cleared after saving. The settings file is unencrypted. Service response bodies and credentials are not logged. Manual features remain available without configuration or connectivity. See [issue #6](https://github.com/plutoless/local-notes/issues/6) for the delivery discussion and [the validation policy](docs/agents/validation.md) for current check and evidence requirements.
