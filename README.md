@@ -10,6 +10,10 @@ Open `dist/LocalNotes.app`. The Apple Silicon build uses an ad hoc signature and
 
 Try the samples first. When ready, select a dedicated notes subdirectory in your synchronized folder. Avoid selecting a parent directory containing unrelated private data.
 
+Press **Control–Option–Command–N** in any Mac app to start or resume Quick Capture. Write in the body and press **Command–Return** to save a standalone Markdown note and return to the previous app. A title is optional. Switching away or pressing Escape hides the window and keeps the draft on this Mac, separate for each workspace. The in-app capture drawer resumes the same draft. **Command–K** still opens search in the main window.
+
+Closing the main window leaves the shortcut active. Click the Dock icon to reopen the window, or use **Command–Q** to quit and release the shortcut. The app menu indicates if another app has already reserved the shortcut.
+
 ## Implemented features
 
 Confirmed actions start empty and are independent of Markdown checkboxes. Create and edit actions offline with To do, In progress, Waiting, Completed, and Canceled states; filter by state, reopen retired actions, and inspect immutable history. Actions have stable IDs, descriptions, optional initiative IDs, due dates and waiting conditions, and source references. A date is required before an unfinished action can appear overdue.

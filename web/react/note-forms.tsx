@@ -7,12 +7,12 @@ import {OfficialButton} from './ui/button';
 import {Field, FieldLabel, FieldDescription, FieldError} from './ui/field';
 
 export interface NoteField {
-  id:string; label?:string; value?:string; multiline?:boolean; hidden?:boolean;
+  id:string; label?:string; placeholder?:string; value?:string; multiline?:boolean; hidden?:boolean;
   help?:string; error?:string; optional?:boolean; required?:boolean; invalid?:boolean; disabled?:boolean; describedBy?:string;
 }
 export function NoteFields({fields,change}:{fields:NoteField[];change?:(id:string,value:string)=>void}) {
   return <>{fields.map(f=>{
-    const props={id:f.id,value:f.value || '',required:f.required,disabled:f.disabled,onChange:()=>{},'aria-invalid':f.invalid || undefined,'aria-describedby':[f.describedBy,f.help?f.id+'-help':null,f.error?f.id+'-error':null].filter(Boolean).join(' ') || undefined,
+    const props={id:f.id,placeholder:f.placeholder,value:f.value || '',required:f.required,disabled:f.disabled,onChange:()=>{},'aria-invalid':f.invalid || undefined,'aria-describedby':[f.describedBy,f.help?f.id+'-help':null,f.error?f.id+'-error':null].filter(Boolean).join(' ') || undefined,
       onInput:(e:React.FormEvent<HTMLInputElement|HTMLTextAreaElement>)=>change?.(f.id,e.currentTarget.value)};
     const input=f.multiline?<Textarea {...props} rows={7}/>:<Input {...props} type={f.hidden?'hidden':'text'}/>;
     return f.hidden?<span key={f.id} hidden>{input}</span>:<Field key={f.id} data-invalid={f.invalid || undefined}>
@@ -80,16 +80,16 @@ function AssociationStatus({state,retry}:{state:AssociationState;retry:()=>unkno
   return <><p role="alert">关联暂不可用。</p><Button className="secondary ui-compact" onClick={retry}>重试载入</Button></>;
 }
 
-export function TaskFormActions({formId,cancelId,cancel,submitLabel}:{
-  formId:string; cancelId?:string; cancel:()=>unknown; submitLabel?:string;
+export function TaskFormActions({formId,cancelId,cancel,cancelLabel,submitLabel}:{
+  formId:string; cancelId?:string; cancel:()=>unknown; cancelLabel?:string; submitLabel?:string;
 }) {
   return <>
-    <Button id={cancelId} className="quiet ui-compact" busyOnAction onClick={cancel}>取消</Button>
+    <Button id={cancelId} className="quiet ui-compact" busyOnAction onClick={cancel}>{cancelLabel ?? '取消'}</Button>
     <OfficialButton type="submit" form={formId} variant="default" className="ui-action primary ui-compact">{submitLabel}</OfficialButton>
   </>;
 }
 
-export interface TaskFormOptions {id:string;statusId:string;errorId?:string;cancelId?:string;cancel:()=>unknown}
+export interface TaskFormOptions {id:string;statusId:string;errorId?:string;cancelId?:string;cancel:()=>unknown;cancelLabel?:string;submitLabel?:string}
 /** Stable fields and receipt ports; controllers retain draft and write authority. */
 export function taskFormView(body:HTMLElement,footer:HTMLElement,options:TaskFormOptions) {
   const content=createRoot(body),actions=createRoot(footer);
@@ -98,6 +98,8 @@ export function taskFormView(body:HTMLElement,footer:HTMLElement,options:TaskFor
     <form id={options.id} className="note-task-form" noValidate/>
     {options.errorId && <FieldError id={options.errorId} tabIndex={-1}/>}
   </>));
-  flushSync(()=>actions.render(<TaskFormActions formId={options.id} cancelId={options.cancelId} cancel={options.cancel}/>));
-  return {form:body.querySelector<HTMLFormElement>('form')!,status:body.querySelector<HTMLElement>(`#${options.statusId}`)!,error:options.errorId?body.querySelector<HTMLElement>(`#${options.errorId}`)!:null,submit:footer.querySelector<HTMLButtonElement>('button[type=submit]')!};
+  const setSubmitLabel=(submitLabel?:string)=>flushSync(()=>actions.render(<TaskFormActions formId={options.id} cancelId={options.cancelId}
+    cancel={options.cancel} cancelLabel={options.cancelLabel} submitLabel={submitLabel}/>));
+  setSubmitLabel(options.submitLabel);
+  return {setSubmitLabel,form:body.querySelector<HTMLFormElement>('form')!,status:body.querySelector<HTMLElement>(`#${options.statusId}`)!,error:options.errorId?body.querySelector<HTMLElement>(`#${options.errorId}`)!:null,submit:footer.querySelector<HTMLButtonElement>('button[type=submit]')!};
 }

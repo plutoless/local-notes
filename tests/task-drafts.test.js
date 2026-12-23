@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {isSavedCapture, recoverTaskDraft, recoverTopicCreationDraft} from '../web/task-drafts.js';
+import {createCapture, isSavedCapture, recoverCaptureDraft, recoverTaskDraft, recoverTopicCreationDraft} from '../web/task-drafts.js';
 
 function storage(values) {
   const data = {...values};
@@ -71,4 +71,43 @@ test('New Topic preserves unverifiable attempts and pending repairs across draft
   const pending = {...draft, retry: attempt};
   assert.deepEqual(await recoverTopicCreationDraft(pending, async () => true), pending);
   assert.deepEqual(await recoverTopicCreationDraft({name: 'Alpha', retry: attempt}, async () => true), pending);
+});
+
+test('Quick Capture gives later input a fresh target only after verifying the interrupted submission', async () => {
+  const submitted = {'capture-title':'', 'capture-body':'A', 'capture-path':'Notes/interrupted.md'};
+  const newer = {...submitted, 'capture-body':'B', attempt:submitted};
+  const read = async path => {
+    assert.equal(path, submitted['capture-path']);
+    return {text:'# 无标题\n\nA'};
+  };
+  const recovered = await recoverCaptureDraft(newer, read);
+  assert.equal(recovered['capture-body'], 'B');
+  assert.notEqual(recovered['capture-path'], submitted['capture-path']);
+  assert.equal(recovered.attempt, undefined);
+  assert.equal(await recoverCaptureDraft(submitted, read), null);
+  assert.deepEqual(await recoverCaptureDraft(newer, async () => ({text:'# Someone else'})), newer);
+  // The newer input was never submitted, even if an external edit matches it.
+  assert.deepEqual(await recoverCaptureDraft(newer, async () => ({text:'# 无标题\n\nB'})), newer);
+  assert.deepEqual(await recoverCaptureDraft(newer, async () => { throw Error('Unavailable'); }), newer);
+  const mismatched = {...newer, attempt:{...submitted, 'capture-path':'Notes/other.md'}};
+  assert.deepEqual(await recoverCaptureDraft(mismatched, read), mismatched);
+});
+
+test('Quick Capture retry rechecks an uncertain target and never writes through a conflict', async () => {
+  const original = {'capture-title':'Title', 'capture-body':'First', 'capture-path':'Notes/a.md'};
+  const draft = {...original, 'capture-body':'Next', attempt:original};
+  const notes = new Map([['Notes/a.md', 'External edit']]);
+  const request = async (cmd, {workspaceId, path, text}) => {
+    assert.equal(workspaceId, 'original');
+    if (cmd === 'read') return {text:notes.get(path)};
+    assert.equal(cmd, 'create');
+    assert.equal(notes.has(path), false);
+    notes.set(path, text);
+    throw Error('Lost acknowledgement');
+  };
+  await assert.rejects(createCapture(draft, 'original', request));
+  assert.deepEqual([...notes.values()], ['External edit']);
+  notes.set('Notes/a.md', '# Title\n\nFirst');
+  await createCapture(draft, 'original', request);
+  assert.deepEqual([...notes.values()], ['# Title\n\nFirst', '# Title\n\nNext']);
 });

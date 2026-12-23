@@ -1,3 +1,4 @@
+import {newUUID, storageReceiptTimeout} from './actions.js';
 import {safePath} from './core.js';
 
 // Migrate the old single workspace draft without deleting any other task's draft.
@@ -23,13 +24,33 @@ export function captureMarkdown(title, body) {
   const heading = `# ${title.trim() || '无标题'}`;
   return {heading, text: `${heading}\n\n${body}`};
 }
-export async function isSavedCapture(draft, readNote) {
-  const {'capture-path': path, 'capture-title': title, 'capture-body': body} = draft;
-  if (typeof path !== 'string' || !safePath(path) || typeof title !== 'string' || typeof body !== 'string') return false;
+export const newCapturePath = () => `Notes/note-${newUUID()}.md`;
+
+function matchesCapture(draft, text) {
+  const title = draft['capture-title'], body = draft['capture-body'];
+  return typeof title === 'string' && typeof body === 'string' && captureMarkdown(title, body).text === text;
+}
+
+// The private draft may contain input typed after a pending submission. Keep
+// both snapshots on one key until the exact submitted Markdown is on disk.
+export async function recoverCaptureDraft(draft, readNote) {
+  const {'capture-path': path, attempt, ...fields} = draft;
+  if (typeof path !== 'string' || !safePath(path)) return draft;
   try {
-    const existing = await readNote(path);
-    return existing.text === captureMarkdown(title, body).text;
-  } catch { return false; }
+    const {text} = await readNote(path);
+    if (attempt && !sameCaptureDraft(draft, attempt)) {
+      if (attempt['capture-path'] !== path || !matchesCapture(attempt, text)) return draft;
+      return {...fields, 'capture-path': newCapturePath()};
+    }
+    if (matchesCapture(draft, text)) return null;
+  } catch (error) {
+    if (attempt && error.code === 'ENOENT') return {...fields, 'capture-path': path};
+  }
+  return draft;
+}
+
+export async function isSavedCapture(draft, readNote) {
+  return await recoverCaptureDraft(draft, readNote) === null;
 }
 
 export async function recoverTopicCreationDraft(draft, isCommitted) {
@@ -40,4 +61,46 @@ export async function recoverTopicCreationDraft(draft, isCommitted) {
     if (await isCommitted(draft.attempt)) return draft.name.trim() === draft.attempt.description ? null : {name: draft.name};
   } catch { /* Keep an uncertain attempt available for retry. */ }
   return draft;
+}
+
+export function captureControls(draft = {}) {
+  return [
+    {id:'capture-path', hidden:true, value:draft['capture-path'] || newCapturePath()},
+    {id:'capture-title', label:'标题', optional:true, help:'标题或正文至少填一项。', describedBy:'note-task-status', value:draft['capture-title']},
+    {id:'capture-body', label:'正文', optional:true, multiline:true, describedBy:'note-task-status', value:draft['capture-body']}
+  ];
+}
+
+export function captureValues(form, attempt) {
+  const draft = Object.fromEntries(['capture-title', 'capture-body', 'capture-path'].map(id => [id, form.elements[id].value]));
+  if (attempt && !sameCaptureDraft(draft, attempt)) draft.attempt = attempt;
+  return draft;
+}
+
+export function sameCaptureDraft(draft, saved) {
+  return draft && draft['capture-path'] === saved['capture-path']
+    && draft['capture-title'] === saved['capture-title'] && draft['capture-body'] === saved['capture-body'];
+}
+
+// Retain the target through timeouts and retries. An existing file is a receipt
+// only when its exact Markdown matches this submission in the same workspace.
+export async function createCapture(draft, workspaceId, request, prepare) {
+  const read = path => request('read', {workspaceId, path}, storageReceiptTimeout);
+  if (draft.attempt) {
+    const recovered = await recoverCaptureDraft(draft, read);
+    if (!recovered) return captureMarkdown(draft['capture-title'], draft['capture-body']);
+    if (recovered.attempt) throw Error('无法核对上次提交，请检查目标文件后重试。');
+    draft = recovered;
+  }
+  const path = draft['capture-path'];
+  if (!safePath(path)) throw Error('请使用有效的相对 Markdown 路径');
+  // Store the resolved target before the write can outlive its WebView.
+  prepare?.(draft);
+  const markdown = captureMarkdown(draft['capture-title'], draft['capture-body']);
+  try {
+    await request('create', {workspaceId, path, text: markdown.text}, storageReceiptTimeout);
+  } catch (error) {
+    if (!await isSavedCapture(draft, read)) throw error;
+  }
+  return markdown;
 }
