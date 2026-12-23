@@ -1,4 +1,4 @@
-import {bindNoteAttachments, readerView, noteReply, shellView, shellUpdate, fileConflictView, noteFieldsView, classificationView, noteInformationView, actionControl, mountDocument, taskFormView} from './assets/react-host.js';
+import {bindMarkdownPaste, bindNoteAttachments, readerView, noteReply, shellView, shellUpdate, fileConflictView, noteFieldsView, classificationView, noteInformationView, actionControl, mountDocument, taskFormView} from './assets/react-host.js';
 import {ReadingHistory} from './reading-history.js';
 import {SearchScreen} from './search-screen.js';
 import {bindDirectoryLabel, requestTaskLeave, taskLeavePending, feedback, errorFeedback, bindModal, escapeInComposition, icon, drawer} from './presentation.js';
@@ -87,6 +87,7 @@ reader.attachment(async (cmd, file) => {
   }
 });
 const readerComposing = escapeInComposition(editor);
+bindMarkdownPaste(editor, readerComposing);
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !event.defaultPrevented && !readerComposing(event) &&
       visibleNote() && !document.querySelector('dialog[open]') && reader.dismissDetails()) {
@@ -763,6 +764,7 @@ const shortDrawer = drawer({id: 'note-task-drawer', title: '随手记', onDismis
 shortDrawer.panel.classList.add('note-task-sheet');
 const {form:shortForm,status:shortStatus,submit:shortSubmit} = taskFormView(shortDrawer.body,shortDrawer.footer,{id:'note-task-form',statusId:'note-task-status',cancel:()=>leaveShortTask()});
 const shortFields = noteFieldsView(shortForm);
+bindMarkdownPaste(shortForm, escapeInComposition(shortForm));
 const interruptAction = window.webkit?.messageHandlers?.notes && actionControl('另记一条', () => shortTask?.interrupt?.(), {density:'compact'});
 if (interruptAction) shortDrawer.footer.prepend(interruptAction.host);
 function updateInterrupt() {

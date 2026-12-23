@@ -1,5 +1,21 @@
 export function titleOf(text,path){return text.match(/^# (.+)$/m)?.[1] || path.split('/').pop().replace(/\.md$/i,'');}
-export function tasksOf(text){let fenced=false;return text.split('\n').flatMap((line,index)=>{if(/^\s*(```|~~~)/.test(line)){fenced=!fenced;return [];}if(fenced)return [];const m=line.match(/^(\s*[-*+] \[)([ xX])(\] )(.+?)(\r?)$/);return m?[{line:index,done:m[2].toLowerCase()==='x',text:m[4]}]:[];});}
+function closesFence(line, fence) {
+  const end = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+  return end && end[1][0] === fence[0] && end[1].length >= fence.length;
+}
+export function nextCodeFence(fence, line) {
+  if (fence) return closesFence(line, fence) ? '' : fence;
+  return line.match(/^\s*(`{3,}|~{3,})/)?.[1] || '';
+}
+export function tasksOf(text) {
+  let fence = '';
+  return text.split('\n').flatMap((line, index) => {
+    fence = nextCodeFence(fence, line);
+    if (fence) return [];
+    const m = line.match(/^(\s*[-*+] \[)([ xX])(\] )(.+?)(\r?)$/);
+    return m ? [{line:index, done:m[2].toLowerCase()==='x', text:m[4]}] : [];
+  });
+}
 export function toggleTask(text,index,done){const lines=text.split('\n');if(!tasksOf(text).some(t=>t.line===index))throw Error('待办位置已改变，请刷新');lines[index]=lines[index].replace(/^(\s*[-*+] \[)[ xX](\])/,(_,a,b)=>a+(done?'x':' ')+b);return lines.join('\n');}
 export function withTitle(text,title){return /^# .+$/m.test(text)?text.replace(/^# .+$/m,()=>`# ${title}`):`# ${title}\n\n${text}`;}
 export function safePath(path){return !path.startsWith('/') && !path.includes('\\') && path.split('/').every(p=>p && p!=='.' && p!=='..' && !p.startsWith('.') && !['credentials','localnotesdata'].includes(p.toLowerCase())) && /\.md$/i.test(path);}
@@ -17,27 +33,30 @@ export function attachmentFile(path, link) {
 }
 
 // Inline content is escaped before creating the small supported markup set.
-function inlineMarkdown(text, notePath, attachments) {
-  const tokens = /(`+)([\s\S]*?)\1|!?\[([^\]\n]+)\]\(([^\s)]+)\)|\*\*(.+?)\*\*|(?<!\\)\[\[([^\]\n]+)\]\]/g;
+function inlineMarkdown(text, notePath, attachments, depth = 0) {
+  if (depth > 4) return escapeHTML(text);
+  const tokens = /(`+)([\s\S]*?)\1|!?\[((?:\\.|[^\]\\\n])+)\]\(([^\s)]+)\)|\*\*(.+?)\*\*|(?<!\\)\[\[([^\]\n]+)\]\]|\\([\\[\]*`])|\*(?![\s*])(.+?)(?<![\s\\])\*/g;
   let html = '', end = 0;
   for (const match of text.matchAll(tokens)) {
     html += escapeHTML(text.slice(end, match.index));
-    if (match[6]) {
+    if (match[7]) html += escapeHTML(match[7]);
+    else if (match[8]) html += `<em>${inlineMarkdown(match[8], notePath, attachments, depth + 1)}</em>`;
+    else if (match[6]) {
       const [target, ...alias] = match[6].split('|');
       html += `<button type="button" class="wiki-link" data-wiki-target="${escapeHTML(target.trim())}" aria-label="打开本地笔记：${escapeHTML(alias.join('|') || target)}">${escapeHTML(alias.join('|') || target)}</button>`;
     } else if (match[1]) html += `<code>${escapeHTML(match[2])}</code>`;
     else if (match[3]) {
       const url = match[4];
       const file = attachmentFile(notePath, url);
+      const label = escapeHTML(match[3].replace(/\\([\\[\]*`])/g, '$1'));
       if (file) {
         const image = match[0].startsWith('!') ? ' data-image' : '';
-        const label = escapeHTML(match[3]);
         const button = `<button type="button" class="note-attachment" data-attachment="${file}"${image} aria-label="打开附件：${label}">${label}</button>`;
         attachments?.push(button);
         html += button;
       } else html += (match[0].startsWith('!') ? '!' : '') + (/^(https?:\/\/|mailto:)/i.test(url)
-        ? `<a href="${escapeHTML(url)}" rel="noreferrer noopener">${escapeHTML(match[3])}</a>` : escapeHTML(match[0].replace(/^!/, '')));
-    } else html += `<strong>${escapeHTML(match[5])}</strong>`;
+        ? `<a href="${escapeHTML(url)}" rel="noreferrer noopener">${label}</a>` : escapeHTML(match[0].replace(/^!/, '')));
+    } else html += `<strong>${inlineMarkdown(match[5], notePath, attachments, depth + 1)}</strong>`;
     end = match.index + match[0].length;
   }
   return html + escapeHTML(text.slice(end));
@@ -67,19 +86,23 @@ function tableCells(line) {
 
 export function renderMarkdown(text, {readOnly = false, sourceLines = false, notePath = '', attachments = undefined} = {}) {
   const inline = line => inlineMarkdown(line, notePath, attachments);
-  let fence = null, list = '';
+  let list = '';
   const closeList = () => { const end = list ? `</${list}>` : ''; list = ''; return end; };
   const lines = text.split(/\r?\n/), html = [];
   const push = (value, line) => html.push(sourceLines ? value.replace(/<(h[1-6]|p|li|label|blockquote|pre|div)(?=[ >])/, `<$1 data-source-line="${line}"`) : value);
   const tasks = new Map(tasksOf(text).map(task => [task.line, task]));
   for (let index = 0; index < lines.length; index++) {
-    const line = lines[index], marker = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
-    if (fence) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) { fence = null; push('</code></pre>', index); }
-      else push(escapeHTML(line) + '\n', index);
+    const line = lines[index], marker = nextCodeFence('', line);
+    if (marker) {
+      const start = index, code = [];
+      while (++index < lines.length) {
+        if (closesFence(lines[index], marker)) break;
+        code.push(escapeHTML(lines[index]));
+      }
+      if (index < lines.length && code.length) code.push('');
+      push(closeList() + '<pre><code>' + code.join('\n') + '</code></pre>', start);
       continue;
     }
-    if (marker) { fence = marker[1]; push(closeList() + '<pre><code>', index); continue; }
     const header = tableCells(line), delimiter = tableCells(lines[index + 1] || '');
     if (header?.length && delimiter?.length === header.length && delimiter.every(cell => /^:?-{3,}:?$/.test(cell))) {
       const tableStart = index;
@@ -104,7 +127,7 @@ export function renderMarkdown(text, {readOnly = false, sourceLines = false, not
     else if (value.startsWith('&gt; ')) push(end + `<blockquote>${value.slice(5)}</blockquote>`, index);
     else push(end + (value ? `<p>${value}</p>` : ''), index);
   }
-  return html.join('\n') + closeList() + (fence ? '</code></pre>' : '');
+  return html.join('\n') + closeList();
 }
 
 // Match only enumerated, guarded Markdown paths; never guess a moved basename.

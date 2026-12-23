@@ -1,4 +1,4 @@
-import {captureBarView, noteFieldsView, taskFormView} from './assets/react-host.js';
+import {bindMarkdownPaste, captureBarView, noteFieldsView, taskFormView} from './assets/react-host.js';
 import {storageReceiptTimeout} from './actions.js';
 import {native} from './bridge.js';
 import {escapeInComposition, feedback} from './presentation.js';
@@ -11,6 +11,7 @@ const {form, status, submit, setSubmitLabel} = taskFormView(document.querySelect
 });
 const fields = noteFieldsView(form);
 const composing = escapeInComposition(document);
+bindMarkdownPaste(form, composing);
 let session, saving, retryToken, opening = 0;
 
 const bar = captureBarView(document.querySelector('#capture-bar'), startTemporary, discardTemporary, () => {
