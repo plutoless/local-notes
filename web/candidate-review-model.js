@@ -28,7 +28,8 @@ export function readCandidateDraft(serialized, revision) {
     if (draft?.revision !== revision || typeof draft.description !== 'string') return null;
     // An explicitly cleared date must not fall back to the service suggestion.
     if (draft.dueDate !== undefined && draft.dueDate !== '' && !validCandidateDate(draft.dueDate)) return null;
-    return {description: draft.description, ...(draft.dueDate !== undefined && {dueDate: draft.dueDate}), target: typeof draft.target === 'string' ? draft.target : '', showEnded: draft.showEnded === true};
+    return {description: draft.description, ...(draft.dueDate !== undefined && {dueDate: draft.dueDate}),
+      ...(draft.dueDateEdited === true && {dueDateEdited: true}), target: typeof draft.target === 'string' ? draft.target : '', showEnded: draft.showEnded === true};
   } catch { return null; }
 }
 export function candidateEditable(record) {

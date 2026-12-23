@@ -11,9 +11,10 @@ await mkdir(output, {recursive: true});
 const browser = await chromium.launch({headless: true, executablePath: process.env.CHROME_PATH});
 try {
   for (const dueDate of [monday.date, null]) await reviewQuote(dueDate);
+  await reviewQuote(monday.date, true);
 } finally { await browser.close(); }
 
-async function reviewQuote(dueDate) {
+async function reviewQuote(dueDate, defer = false) {
   const fixture = await storageFixture();
   const adapter = quoteAdapter(fixture.root, fixture.adapter);
   const page = await browser.newPage({viewport: {width: 1280, height: 960}, deviceScaleFactor: 2});
@@ -58,6 +59,13 @@ async function reviewQuote(dueDate) {
       originalId = await card.getAttribute('data-candidate');
       assert.equal(await card.locator('input[type=date]').inputValue(), friday.date);
       await card.getByText('确认前编辑建议', {exact: true}).click();
+      if (defer) {
+        await card.getByLabel('编辑建议', {exact: true}).fill('给星河发送修订报价单');
+        await card.getByRole('button', {name: /^留待以后：/}).click();
+        await card.getByText('处理决定：留待以后，已保存', {exact: true}).waitFor();
+        const details = card.locator('details').filter({hasText: '确认前编辑建议'});
+        if (!await details.evaluate(n => n.open)) await details.locator('summary').click();
+      }
       await card.getByLabel('编辑建议', {exact: true}).fill(draft);
     }
     await check(monday.path);
@@ -72,6 +80,10 @@ async function reviewQuote(dueDate) {
       await page.reload();
       await organize();
       await card.waitFor();
+      if (defer) {
+        await card.getByText('处理决定：留待以后，已保存', {exact: true}).waitFor();
+        await card.getByText('保存的建议：给星河发送修订报价单', {exact: true}).waitFor();
+      }
       assert.equal(await card.getByLabel('编辑建议', {exact: true}).inputValue(), draft);
     }
     assert.equal(await page.locator('[data-candidate]').count(), 2);
@@ -94,7 +106,7 @@ async function reviewQuote(dueDate) {
       assert.ok(a.right <= b.left);
       assert.equal(await card.evaluate(n => n.scrollWidth <= n.clientWidth), true);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      await page.screenshot({path: join(output, name + '.png')});
+      await page.screenshot({path: join(output, (defer ? 'deferred-' : '') + name + '.png')});
     }
     if (dueDate) {
       await compare(1280, 'conflict');
@@ -147,7 +159,7 @@ async function reviewQuote(dueDate) {
     }
     for (const [path, text] of notes) assert.equal(await readFile(join(fixture.root, path), 'utf8'), text);
     assert.deepEqual(errors, []);
-    console.log('PASS', dueDate || 'undated', 'one Action after reload, both source routes, unchanged Markdown');
+    console.log('PASS', defer ? 'deferred' : 'direct', dueDate || 'undated', 'one Action after reload, both source routes, unchanged Markdown');
   } catch (error) {
     await page.screenshot({path: join(output, 'failure.png')});
     throw error;

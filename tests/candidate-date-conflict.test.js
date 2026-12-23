@@ -293,3 +293,46 @@ for (const wins of ['review', 'analysis']) {
     assert.deepEqual(await select(monday.path, friday.path), (await allRecords(candidates)).filter(r => r.description === commitment));
   });
 }
+
+for (const [label, options, expected] of [
+  ['implicit', {}, null],
+  ['cleared', {dueDate: null}, null],
+  ['edited', {dueDate: '2026-12-30'}, '2026-12-30'],
+  ['explicit Friday', {dueDate: friday.date}, friday.date]
+]) {
+  test(`deferred quote expands before restart and confirms only the reviewed pair (${label})`, async t => {
+    const {fixture, select, review} = await quoteSession(t);
+    const [single] = await select(friday.path);
+    const description = '给星河发送复核后的报价单';
+    const deferred = await review.decide(single, 'later', {...options, description});
+    const cards = await select(friday.path, monday.path);
+    assert.equal(cards.length, 1);
+    const [both] = cards;
+    assert.equal(both.entityId, deferred.entityId);
+    assert.deepEqual(both.parents, [deferred.revision]);
+    assert.equal(both.review.decision, 'later');
+    assert.equal(both.review.state, 'done');
+    assert.equal(both.review.target, null);
+    assert.equal(both.review.suggestion, description);
+    assert.equal(both.review.deferredDueDate, expected ?? '');
+    assert.deepEqual(both.sources.map(s => s.quote).sort(), selected.map(s => s.quote).sort());
+    assert.deepEqual(both.review.sourceFingerprints, both.sources.map(({path, quote, fingerprint}) => ({path, quote, fingerprint})));
+    await fixture.removeIndex();
+    const reopened = await openReview(fixture.root, fixture.adapter);
+    const current = await analyze(reopened, [monday, friday]);
+    assert.deepEqual(current, both);
+    assert.ok((await reopened.candidates.history(current.entityId)).some(r => r.revision === deferred.revision));
+    await assert.rejects(reopened.review.decide(deferred, 'confirm'), /changed/i);
+    assert.deepEqual(await allRecords(reopened.review.targets.action), []);
+    const confirmed = await reopened.review.decide(current, 'confirm');
+    await reopened.review.decide(current, 'confirm');
+    await assert.rejects(reopened.review.decide(deferred, 'confirm'), /changed/i);
+    const actions = await allRecords(reopened.review.targets.action);
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0].description, description);
+    assert.equal(actions[0].dueDate, expected);
+    assert.deepEqual(actions[0].sources.map(s => s.path).sort(), selected.map(s => s.path).sort());
+    assert.deepEqual(await select(friday.path, monday.path), [confirmed]);
+    await assertNotes(fixture.root);
+  });
+}

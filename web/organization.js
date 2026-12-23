@@ -1,7 +1,7 @@
 import {ActionRepository, validateAction, newUUID} from './actions.js';
 import {fingerprint, allRecords, InitiativeRepository, unfinished, validateInitiative, withInitiativeActionChange, withNoteLinkChange, pendingAction, verifiedCandidateMove} from './initiatives.js';
 import {TopicRepository} from './library.js';
-import {suggestedDueDate, validCandidateDate} from './candidate-review-model.js';
+import {candidateEditable, suggestedDueDate, validCandidateDate} from './candidate-review-model.js';
 import {safePath} from './core.js';
 import {coversAction, reconcileActionDates, sameCommitment} from './reconcile-action-dates.js';
 export const CANDIDATE_TYPES = ['initiative', 'topic', 'relationship', 'progress', 'action'];
@@ -47,6 +47,7 @@ export function validateCandidate(record) {
   if (record.sources.some(s => s.suggestedDate != null && (record.candidateType !== 'action' || !validCandidateDate(s.suggestedDate)))) throw Error('Invalid suggested date');
   if (record.review) {
     const r = record.review;
+    if (r.dueDateEdited !== undefined && typeof r.dueDateEdited !== 'boolean') throw Error('Invalid date edit flag');
     if (r.deferredDueDate !== undefined && r.deferredDueDate !== '' && !validCandidateDate(r.deferredDueDate)) throw Error('Invalid deferred date');
     if (!['pending', 'done'].includes(r.state) || !['confirm', 'ignore', 'later', 'reference', 'attach'].includes(r.decision) || typeof r.targetFingerprint !== 'string' || typeof r.candidateType !== 'string' || !Array.isArray(r.sourceFingerprints)) throw Error('Invalid review decision');
     if (r.candidateType !== record.candidateType || r.sourceFingerprints.length !== record.sources.length || r.sourceFingerprints.some(s => !s || typeof s.path !== 'string' || !safePath(s.path) || !nonempty(s.quote) || !nonempty(s.fingerprint))) throw Error('Invalid review evidence');
@@ -87,9 +88,22 @@ function addMissingDates(record, candidate) {
   return changed ? {...record, sources} : null;
 }
 
+function implicitDate(record) {
+  return record.review?.dueDateEdited ? undefined : suggestedDueDate(record);
+}
+
 function expandedSuggestion(prior, candidate) {
-  return {...prior, description: prior.description.trim(), placement: prior.placement.trim(),
+  const expanded = {...prior, description: prior.description.trim(), placement: prior.placement.trim(),
     sources: candidate.sources, inputFingerprint: candidate.inputFingerprint};
+  if (prior.review) {
+    // A completed, targetless deferral leaves the decision open. Keep the
+    // reviewer's edits, but never carry an automatic date into a conflict.
+    const {deferredDueDate} = prior.review;
+    expanded.review = {...prior.review,
+      deferredDueDate: deferredDueDate === implicitDate(prior) ? '' : deferredDueDate ?? '',
+      sourceFingerprints: candidate.sources.map(({path, fingerprint, quote}) => ({path, fingerprint, quote}))};
+  }
+  return expanded;
 }
 
 // Previously separate Notes can already have distinct saved cards. Keep
@@ -112,14 +126,14 @@ export class CandidateRepository extends ActionRepository {
 
   // Only inherit private edits across the exact revisions analysis can write.
   draftParent(record) {
-    if (record.review || record.syncState || record.candidateType !== 'action' || !record.sources.some(s => s.suggestedDate)) return;
+    if (!candidateEditable(record) || record.candidateType !== 'action' || !record.sources.some(s => s.suggestedDate)) return;
     const [, parent] = this.lineage(record);
-    if (!parent || parent.review) return;
+    if (!parent || !candidateEditable(parent)) return;
     const expanded = coversAction(record, parent);
     const updated = expanded ? expandedSuggestion(parent, record)
       : sameSuggestion(parent, record) && addMissingDates(parent, record);
     if (updated && sameRevisionContent({...updated, revision: record.revision, parents: record.parents, modifiedAt: record.modifiedAt}, record)) {
-      return {revision: parent.revision, implicitDate: expanded ? suggestedDueDate(parent) : undefined};
+      return {revision: parent.revision, implicitDate: expanded ? implicitDate(parent) : undefined};
     }
   }
 
@@ -190,11 +204,12 @@ export class Organization {
       }
     } else if (!matches.length) {
       await this.repository.save({...candidate, status: 'suggested'});
-    } else if (matches.every(r => !r.review && !r.syncState && !this.repository.conflicts?.has(r.entityId)
+    } else if (matches.every(r => candidateEditable(r) && !this.repository.conflicts?.has(r.entityId)
         && coversAction(candidate, r))) {
       // Keep the confirmation identity. Never fall back to a new card
       // if another reviewer committed while this response was arriving.
-      const prior = matches.sort((a, b) => a.entityId.localeCompare(b.entityId))[0];
+      const prior = matches.sort((a, b) => Number(Boolean(b.review)) - Number(Boolean(a.review))
+        || a.entityId.localeCompare(b.entityId))[0];
       await this.repository.saveReviewed(expandedSuggestion(prior, candidate), prior, checkRun);
     }
   }
@@ -327,7 +342,10 @@ export class CandidateReview {
     const destination = await initiatives.actionDestination(target);
     if (destination.state !== 'eligible') throw new CandidateDestinationError(candidate, destination.title, destination.state === 'ended');
   }
-  decide(candidate, decision, {description = candidate.review?.suggestion ?? candidate.description, targetId = '', dueDate = (candidate.review?.deferredDueDate ?? suggestedDueDate(candidate)) || null} = {}) {
+  decide(candidate, decision, options = {}) {
+    const {description = candidate.review?.suggestion ?? candidate.description, targetId = '',
+      dueDate = (candidate.review?.deferredDueDate ?? suggestedDueDate(candidate)) || null,
+      dueDateEdited = options.dueDate !== undefined || candidate.review?.dueDateEdited === true} = options;
     // A queued click must never acquire a replacement Note's proof when it starts running.
     const confirmingAction = candidate.candidateType === 'action' && !candidate.review?.target && ['confirm', 'attach'].includes(decision);
     const moves = confirmingAction && candidate.sources.map(source => this.moveToken(candidate.workspaceId, source.path));
@@ -339,7 +357,7 @@ export class CandidateReview {
       if (confirmingAction && (coversAction(current, candidate) || blockedByOtherReview(current, visible))) {
         throw Error('Candidate changed; review the combined evidence again');
       }
-      if (current.review && !(current.review.state === 'done' && current.review.decision === 'later' && !current.review.target)) return this.finish(current);
+      if (current.review && !candidateEditable(current)) return this.finish(current);
       if (current.revision !== candidate.revision) throw Error('Candidate changed; review again');
       if (!['confirm', 'ignore', 'later', 'reference', 'attach'].includes(decision)) throw Error('Invalid decision');
       if (!description.trim()) throw Error('A suggestion needs text');
@@ -387,12 +405,13 @@ export class CandidateReview {
           sources: fields.sources || [], modifiedAt: new Date().toISOString()});
       }
       const review = {state: 'pending', decision, suggestion: description.trim(), candidateType: current.candidateType,
-        ...(decision === 'later' && current.candidateType === 'action' && {deferredDueDate: dueDate ?? ''}),
+        ...(decision === 'later' && current.candidateType === 'action' &&
+          {deferredDueDate: dueDate ?? '', ...(dueDateEdited && {dueDateEdited: true})}),
         sourceFingerprints,
         targetFingerprint: fingerprint(JSON.stringify({description: current.description, placement: current.placement})),
         approvedFingerprint: fingerprint(JSON.stringify({description: description.trim(), targetId, decision, dueDate: target?.dueDate})), target};
       const saveIntent = () => this.candidates.save({...current, review}, current, null, false,
-        () => this.checkTarget(current, target), {guardRevision: confirmingAction});
+        () => this.checkTarget(current, target), {guardRevision: confirmingAction || (decision === 'later' && current.candidateType === 'action')});
       const saved = await this.withTopicNameLock(target, saveIntent);
       return this.finish(saved.record);
     });

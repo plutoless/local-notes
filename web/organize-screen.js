@@ -76,7 +76,7 @@ export class OrganizeScreen {
     this.candidateUI = candidateReviewView($('#ai-results'), {
       activate: id => { this.activeCandidate = id; },
       edit: (id, description) => this.editCandidate(id, {description}),
-      dueDate: (id, dueDate) => this.editCandidate(id, {dueDate}),
+      dueDate: (id, dueDate) => this.editCandidate(id, {dueDate, dueDateEdited: true}),
       target: (id, value, showEnded) => {
         const context = this.candidateContext.get(id) || {};
         context.target = value;
@@ -94,8 +94,8 @@ export class OrganizeScreen {
         const session = this.session;
         this.reviewing = record.entityId; this.renderCandidates();
         try {
-          const {description, dueDate} = this.candidateFields(record);
-          await this.review.decide(record, decision, {description, dueDate: dueDate || null, targetId: this.candidateContext.get(record.entityId)?.target || ''});
+          const {description, dueDate, dueDateEdited} = this.candidateFields(record);
+          await this.review.decide(record, decision, {description, dueDate: dueDate || null, dueDateEdited, targetId: this.candidateContext.get(record.entityId)?.target || ''});
           if (session !== this.session) return;
           this.drafts.delete(record.entityId); this.clearCandidateDraft(record.entityId);
           this.status('决定已保存到本地。每条建议都需要单独确认。');
@@ -324,7 +324,8 @@ export class OrganizeScreen {
     const draft = this.drafts.get(record.entityId);
     return {
       description: draft?.description ?? record.review?.suggestion ?? record.description,
-      dueDate: draft?.dueDate ?? record.review?.deferredDueDate ?? suggestedDueDate(record)
+      dueDate: draft?.dueDate ?? record.review?.deferredDueDate ?? suggestedDueDate(record),
+      dueDateEdited: draft?.dueDateEdited ?? record.review?.dueDateEdited ?? false
     };
   }
   editCandidate(id, changes) {
@@ -411,7 +412,7 @@ export class OrganizeScreen {
         const parent = revision !== record.revision && this.repository.draftParent(record);
         if (parent && revision === parent.revision) {
           const draft = this.drafts.get(id);
-          if (parent.implicitDate && draft.dueDate === parent.implicitDate) draft.dueDate = '';
+          if (!draft.dueDateEdited && parent.implicitDate && draft.dueDate === parent.implicitDate) draft.dueDate = '';
           this.draftRevisions.set(id, record.revision);
           this.saveCandidateDraft(record);
         }
@@ -423,11 +424,11 @@ export class OrganizeScreen {
           const parent = this.repository.draftParent(record);
           if (parent) {
             draft = readCandidateDraft(saved, parent.revision);
-            if (parent.implicitDate && draft?.dueDate === parent.implicitDate) draft.dueDate = '';
+            if (!draft?.dueDateEdited && parent.implicitDate && draft?.dueDate === parent.implicitDate) draft.dueDate = '';
           }
         }
         if (draft) {
-          this.drafts.set(record.entityId, {description: draft.description, dueDate: draft.dueDate}); this.recoveredDrafts.add(record.entityId);
+          this.drafts.set(record.entityId, {description: draft.description, dueDate: draft.dueDate, dueDateEdited: draft.dueDateEdited}); this.recoveredDrafts.add(record.entityId);
           this.draftRevisions.set(record.entityId, record.revision);
           this.candidateContext.set(record.entityId, {...this.candidateContext.get(record.entityId), target: draft.target, showEnded: draft.showEnded});
         }
