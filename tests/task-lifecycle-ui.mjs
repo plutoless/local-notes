@@ -173,7 +173,8 @@ try {
   // Initiative metadata: discarded invalid fields do not remove the saved record.
   await page.locator('[data-view=initiatives]').click();await page.locator('#initiative-new').click();
   await page.locator('#initiative-title').fill('事项三向离开');await page.keyboard.press('Escape');await choose('保存并离开');
-  await page.getByRole('heading',{name:'事项三向离开',exact:true}).click();await page.locator('#workspace-overview').click();
+  await page.locator('#items [data-initiative-id]').filter({hasText:'事项三向离开'}).click();
+  await page.locator('#workspace-overview').click();
   await page.locator('#initiative-title').fill('');await page.keyboard.press('Escape');await choose('放弃更改并离开');
   await page.locator('#workspace-overview').click();await page.locator('#initiative-drawer').waitFor({state:'visible'});assert.equal(await page.locator('#initiative-title').inputValue(),'事项三向离开');await page.keyboard.press('Escape');
   holdQuery=true;await page.locator('#workspace-overview').click();await queryStarted;
