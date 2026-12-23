@@ -107,3 +107,38 @@ test('moving across directories preserves exact non-attachment text and resolves
   await move(second,first,text(moved));
   assert.equal(await readFile(join(store.root,first),'utf8'),text(original));
 });
+
+test('a move rebases exactly the links the reader recognizes around Markdown escapes', mac, async t => {
+  const store = await storageFixture();
+  t.after(() => store.close());
+  const {workspaceId} = await store.adapter('workspace');
+  const {file} = await store.adapter('attachmentImport', {workspaceId, name:'screen.png', base64:png.toString('base64')});
+  const root = 'reference.md', nested = 'Folder/reference.md', original = 'Attachments/' + file;
+  const source = target => [
+    '# Escapes',
+    '![tab\\]1](' + target + ')',
+    '\\[example](' + original + ')',
+    // Two backslashes escape each other. The third escapes the opening bracket.
+    '\\\\[active](' + target + ') \\\\\\[literal](' + original + ')',
+    '**![图\\[2\\]](' + target + ')** and *[file](' + target + ')*',
+    '`![code](' + original + ')` [web](https://example.org/' + original + ')',
+    '\\`![after escaped tick](' + target + ')\\`',
+    ''
+  ].join('\r\n');
+  async function verify(path, target) {
+    const text = await readFile(join(store.root, path), 'utf8');
+    assert.equal(text, source(target));
+    const html = renderMarkdown(text, {notePath:path});
+    assert.match(html, /打开附件：tab\]1/);
+    assert.equal(html.match(/data-attachment=/g)?.length, 5);
+    assert.equal(html.match(/data-image/g)?.length, 3);
+    assert.deepEqual(await readFile(join(store.root, path, '..', target)), png);
+    return text;
+  }
+  await writeFile(join(store.root, root), source(original));
+  const before = await verify(root, original);
+  await store.adapter('move', {workspaceId, path:root, target:nested, expected:before});
+  const after = await verify(nested, '../' + original);
+  await store.adapter('move', {workspaceId, path:nested, target:root, expected:after});
+  assert.equal(await verify(root, original), before);
+});

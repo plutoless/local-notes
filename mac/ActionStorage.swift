@@ -411,7 +411,27 @@ func rebasedAttachments(_ text: String, fromDepth depth: Int, toDepth target: In
     let prefix = String(repeating: "../", count: depth) + "Attachments/"
     let replacement = String(repeating: "../", count: target) + "Attachments/"
     let fence = try NSRegularExpression(pattern: #"^\s*(`{3,}|~{3,})(.*)$"#)
-    let token = try NSRegularExpression(pattern: #"(`+).*?\1|!?\[[^\]\n]+\]\(("# + NSRegularExpression.escapedPattern(for: prefix) + #")[a-f0-9]{64}\.[a-z0-9]{2,5}\)"#)
+    // Match inlineMarkdown in web/core.js, including escape tokens. Consuming
+    // the escape as a token handles odd/even backslashes without lookbehind.
+    // Code, wiki labels and other links consume their contents without edits.
+    let token = try NSRegularExpression(pattern: #"(`+)([\s\S]*?)\1|!?\[((?:\\.|[^\]\\\n])+)\]\(([^\s)]+)\)|\*\*(.+?)\*\*|(?<!\\)\[\[([^\]\n]+)\]\]|\\([\\\[\]*`])|\*(?![\s*])(.+?)(?<![\s\\])\*"#)
+    let destination = try NSRegularExpression(pattern: "^" + NSRegularExpression.escapedPattern(for: prefix) + #"[a-f0-9]{64}\.[a-z0-9]{2,5}$"#)
+    func rebaseInline(_ line: String, in range: NSRange, level: Int, into edited: NSMutableString) {
+        guard level <= 4 else { return }
+        // Edit right to left so the original UTF-16 offsets remain valid.
+        for match in token.matches(in: line, range: range).reversed() {
+            let link = match.range(at: 4)
+            if link.location != NSNotFound {
+                if destination.firstMatch(in: line, range: link) != nil {
+                    edited.replaceCharacters(in: NSRange(location: link.location, length: prefix.utf16.count), with: replacement)
+                }
+            } else {
+                for group in [5, 8] where match.range(at: group).location != NSNotFound {
+                    rebaseInline(line, in: match.range(at: group), level: level + 1, into: edited)
+                }
+            }
+        }
+    }
     var marker: String?
     return text.components(separatedBy: "\n").map { line in
         let source = line as NSString
@@ -425,9 +445,7 @@ func rebasedAttachments(_ text: String, fromDepth depth: Int, toDepth target: In
         }
         guard marker == nil, line.contains(prefix) else { return line }
         let edited = NSMutableString(string: line)
-        for match in token.matches(in: line, range: range).reversed() where match.range(at: 2).location != NSNotFound {
-            edited.replaceCharacters(in: match.range(at: 2), with: replacement)
-        }
+        rebaseInline(line, in: range, level: 0, into: edited)
         return edited as String
     }.joined(separator: "\n")
 }
