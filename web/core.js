@@ -4,9 +4,21 @@ export function toggleTask(text,index,done){const lines=text.split('\n');if(!tas
 export function withTitle(text,title){return /^# .+$/m.test(text)?text.replace(/^# .+$/m,()=>`# ${title}`):`# ${title}\n\n${text}`;}
 export function safePath(path){return !path.startsWith('/') && !path.includes('\\') && path.split('/').every(p=>p && p!=='.' && p!=='..' && !p.startsWith('.') && !['credentials','localnotesdata'].includes(p.toLowerCase())) && /\.md$/i.test(path);}
 export const escapeHTML=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+export function attachmentPrefix(path) {
+  if (!safePath(path)) throw Error('无效的笔记路径。');
+  return '../'.repeat(path.split('/').length - 1) + 'Attachments/';
+}
+
+export function attachmentFile(path, link) {
+  if (!path || !safePath(path)) return null;
+  const prefix = attachmentPrefix(path);
+  const file = link.slice(prefix.length);
+  return link.startsWith(prefix) && /^[a-f0-9]{64}\.[a-z0-9]{2,5}$/.test(file) ? file : null;
+}
+
 // Inline content is escaped before creating the small supported markup set.
-function inlineMarkdown(text) {
-  const tokens = /(`+)([\s\S]*?)\1|\[([^\]\n]+)\]\(([^\s)]+)\)|\*\*(.+?)\*\*|(?<!\\)\[\[([^\]\n]+)\]\]/g;
+function inlineMarkdown(text, notePath, attachments) {
+  const tokens = /(`+)([\s\S]*?)\1|!?\[([^\]\n]+)\]\(([^\s)]+)\)|\*\*(.+?)\*\*|(?<!\\)\[\[([^\]\n]+)\]\]/g;
   let html = '', end = 0;
   for (const match of text.matchAll(tokens)) {
     html += escapeHTML(text.slice(end, match.index));
@@ -16,8 +28,15 @@ function inlineMarkdown(text) {
     } else if (match[1]) html += `<code>${escapeHTML(match[2])}</code>`;
     else if (match[3]) {
       const url = match[4];
-      html += /^(https?:\/\/|mailto:)/i.test(url)
-        ? `<a href="${escapeHTML(url)}" rel="noreferrer noopener">${escapeHTML(match[3])}</a>` : escapeHTML(match[0]);
+      const file = attachmentFile(notePath, url);
+      if (file) {
+        const image = match[0].startsWith('!') ? ' data-image' : '';
+        const label = escapeHTML(match[3]);
+        const button = `<button type="button" class="note-attachment" data-attachment="${file}"${image} aria-label="打开附件：${label}">${label}</button>`;
+        attachments?.push(button);
+        html += button;
+      } else html += (match[0].startsWith('!') ? '!' : '') + (/^(https?:\/\/|mailto:)/i.test(url)
+        ? `<a href="${escapeHTML(url)}" rel="noreferrer noopener">${escapeHTML(match[3])}</a>` : escapeHTML(match[0].replace(/^!/, '')));
     } else html += `<strong>${escapeHTML(match[5])}</strong>`;
     end = match.index + match[0].length;
   }
@@ -46,7 +65,8 @@ function tableCells(line) {
   return cells;
 }
 
-export function renderMarkdown(text, {readOnly = false, sourceLines = false} = {}) {
+export function renderMarkdown(text, {readOnly = false, sourceLines = false, notePath = '', attachments = undefined} = {}) {
+  const inline = line => inlineMarkdown(line, notePath, attachments);
   let fence = null, list = '';
   const closeList = () => { const end = list ? `</${list}>` : ''; list = ''; return end; };
   const lines = text.split(/\r?\n/), html = [];
@@ -64,19 +84,19 @@ export function renderMarkdown(text, {readOnly = false, sourceLines = false} = {
     if (header?.length && delimiter?.length === header.length && delimiter.every(cell => /^:?-{3,}:?$/.test(cell))) {
       const tableStart = index;
       let table = closeList() + '<div class="markdown-table" tabindex="0" role="region" aria-label="表格"><table><thead><tr>';
-      table += header.map(cell => `<th scope="col">${inlineMarkdown(cell)}</th>`).join('') + '</tr></thead><tbody>';
+      table += header.map(cell => `<th scope="col">${inline(cell)}</th>`).join('') + '</tr></thead><tbody>';
       index++;
       while (index + 1 < lines.length) {
         const row = tableCells(lines[index + 1]);
         if (!row || /^\s*(?:`{3,}|~{3,}|#{1,6}\s|[-*+]\s|\d+\.\s|>\s)/.test(lines[index + 1])) break;
         index++;
-        table += `<tr${sourceLines ? ` data-source-line="${index}"` : ''}>` + header.map((_, i) => `<td>${inlineMarkdown(row[i] || '')}</td>`).join('') + '</tr>';
+        table += `<tr${sourceLines ? ` data-source-line="${index}"` : ''}>` + header.map((_, i) => `<td>${inline(row[i] || '')}</td>`).join('') + '</tr>';
       }
       push(table + '</tbody></table></div>', tableStart); continue;
     }
     const task = tasks.get(index);
-    if (task) { push(closeList() + `<label class="checkline"><input type="checkbox" aria-label="${escapeHTML(task.text)}" data-line="${index}" ${task.done ? 'checked' : ''} ${readOnly ? 'disabled' : ''}><span>${inlineMarkdown(task.text)}</span></label>`, index); continue; }
-    const value = inlineMarkdown(line);
+    if (task) { push(closeList() + `<label class="checkline"><input type="checkbox" aria-label="${escapeHTML(task.text)}" data-line="${index}" ${task.done ? 'checked' : ''} ${readOnly ? 'disabled' : ''}><span>${inline(task.text)}</span></label>`, index); continue; }
+    const value = inline(line);
     const item = value.match(/^\s*(?:[-*+] |(\d+)\. )(.*)$/);
     if (item) { const type = item[1] ? 'ol' : 'ul'; const start = list === type ? '' : closeList() + (type === 'ol' ? `<ol start="${Number(item[1])}">` : '<ul>'); list = type; push(start + `<li>${item[2]}</li>`, index); continue; }
     const end = closeList(), heading = value.match(/^(#{1,6}) (.*)$/);

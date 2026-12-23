@@ -1,4 +1,4 @@
-import {readerView, noteReply, shellView, shellUpdate, fileConflictView, noteFieldsView, classificationView, noteInformationView, actionControl, mountDocument, taskFormView} from './assets/react-host.js';
+import {bindNoteAttachments, readerView, noteReply, shellView, shellUpdate, fileConflictView, noteFieldsView, classificationView, noteInformationView, actionControl, mountDocument, taskFormView} from './assets/react-host.js';
 import {ReadingHistory} from './reading-history.js';
 import {SearchScreen} from './search-screen.js';
 import {bindDirectoryLabel, requestTaskLeave, taskLeavePending, feedback, errorFeedback, bindModal, escapeInComposition, icon, drawer} from './presentation.js';
@@ -68,6 +68,24 @@ function sourceMoveToken(workspaceId, path) {
 }
 const editor = $('#editor');
 const reader = readerView(editor);
+const attachments = bindNoteAttachments($('#body'), {
+  context: () => visibleNote() && currentWorkspace === rootKey ? {
+    workspaceId:rootKey, path:current, key:JSON.stringify([rootKey, current, noteGeneration, workspaceGeneration, pageGeneration])
+  } : null,
+  request: (cmd, args) => native(cmd, args, 30000),
+  status: (attachmentStatus, attachmentRetry = false) => reader.set({attachmentStatus, attachmentRetry}),
+  notice: message => notice(message, true)
+});
+reader.on('retryAttachment', attachments.retry);
+reader.attachment(async (cmd, file) => {
+  const generation = noteGeneration;
+  if (!visibleNote() || currentWorkspace !== rootKey) return;
+  try { return await native(cmd, {file, workspaceId:currentWorkspace}, 30000); }
+  catch (error) {
+    if (cmd === 'attachmentRead') throw error;
+    if (generation === noteGeneration) notice('无法打开附件，请检查文件是否完整。', true, error.message);
+  }
+});
 const readerComposing = escapeInComposition(editor);
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !event.defaultPrevented && !readerComposing(event) &&
@@ -239,7 +257,7 @@ async function openSearchSource(result, origin, valid) {
   if (source.type === 'note') {
     if (!await load(source.path, {text: source.text}, request = ++noteLoadRequest, false) || !owns()) return false;
     if (!readMode) $('#mode').click();
-    reader.set({html:renderMarkdown(source.text, {sourceLines: true, readOnly: true})});
+    reader.set({html:renderMarkdown(source.text, {notePath:source.path, sourceLines: true, readOnly: true})});
     const query = globalSearch.input.value.trim();
     const matchOffset = source.position + Math.max(0, source.passage.toLowerCase().indexOf(query.toLowerCase()));
     const line = source.text.slice(0, matchOffset).split('\n').length - 1;
@@ -375,6 +393,7 @@ async function load(path, loaded = null, request = ++noteLoadRequest, recover = 
   readingOwner = null;
   clearTimeout(timer);
   noteGeneration++;
+  attachments.reset();
   currentWorkspace = workspaceId;
   current = path;
   base = r.text;
@@ -385,7 +404,7 @@ async function load(path, loaded = null, request = ++noteLoadRequest, recover = 
   noteConflict.close();
   reader.text('title', titleOf(r.text, path));
   reader.text('body', r.text.replace(/^# .+\r?\n?/m, '').replace(/^\r?\n/, ''));
-  reader.set({path, initiative: view === 'initiatives' && Boolean(initiatives.previous)});
+  reader.set({path, noteGeneration, initiative: view === 'initiatives' && Boolean(initiatives.previous)});
   infoUI.set({path});
   updateStar();
   libraryScreen.selectedPath = path;
@@ -476,7 +495,7 @@ async function save() {
 }
 function visibleNote() { return Boolean(current && !$('#editor').hidden && ['notes', 'favorites', 'initiatives'].includes(view)); }
 function noteTask() {
-  return {label: '笔记', dirty: () => dirty, pending: () => saving || noteConflictPending,
+  return {label: '笔记', dirty: () => dirty, pending: () => Promise.all([saving, noteConflictPending, attachments.pending()]),
     suspend: () => clearTimeout(timer), save,
     discard: () => {
       clearTimeout(timer); noteGeneration++; localStorage.removeItem(draftKey());
@@ -687,7 +706,16 @@ async function resumeReading(entry, focusRow) {
   }
 }
 
-function updateReading(){readerSelection=null;reader.set({html:renderMarkdown(readMode && !dirty ? savedText : content(), {readOnly: true, sourceLines: true})});}
+function updateAttachmentPreview() {
+  const body = reader.text('body'), preview = [];
+  if (body.includes('Attachments/')) renderMarkdown(body, {notePath:current, attachments:preview});
+  reader.set({attachmentPreview:preview.join('')});
+}
+function updateReading() {
+  readerSelection = null;
+  if (!readMode) updateAttachmentPreview();
+  reader.set({html:renderMarkdown(readMode && !dirty ? savedText : content(), {notePath:current, readOnly:true, sourceLines:true})});
+}
 function updateNoteToolbar() {
   reader.set({saveHidden:readMode && !dirty,statusHidden:readMode && !dirty && !blocked});
 }
@@ -702,7 +730,7 @@ function setNoteMode(reading) {
     readingOwner = {...readingOwner, fingerprint:fingerprint(savedText), title:titleOf(savedText,current)}; rememberReading();
   }
 }
-reader.on('changed', changed);
+reader.on('changed', () => { changed(); updateAttachmentPreview(); });
 $('#search').oninput=()=>{if(view==='initiatives'){initiatives.search=$('#search').value;initiatives.offset=0;initiatives.list().catch(e=>notice(e.message));}else if(view==='actions'){actions.search=$('#search').value;actions.offset=0;actions.list().catch(e=>notice(e.message));}else {libraryScreen.search=$('#search').value;libraryScreen.offset=0;render();}};
 
 async function revealCapturedNote(path) {

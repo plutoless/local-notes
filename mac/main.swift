@@ -367,13 +367,18 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     func run(_ req:[String:Any])throws->[String:Any] {
         let cmd=req["cmd"] as? String ?? "";let path=req["path"] as? String ?? ""
         if cmd == "aiSettings" || cmd == "aiConfigure" { return try ai.configure(req) }
-        if cmd == "workspace" || cmd.hasPrefix("action") { return try ActionStorage(root: root, privateRoot: support).run(req) }
+        if cmd == "workspace" || cmd.hasPrefix("action") || cmd == "attachmentImport" || cmd == "attachmentRead" { return try ActionStorage(root: root, privateRoot: support).run(req) }
         guard req["workspaceId"] as? String == (try ActionStorage(root: root, privateRoot: support).workspace()) else { throw failure("Workspace changed; reopen the note") }
         if cmd == "aiCancel" { ai.cancel(); return [:] }
         if cmd.hasPrefix("reference") { return try ReferenceIndex(privateRoot: support, workspaceId: req["workspaceId"] as! String).run(req) }
         switch cmd {
         case "list", "metadata":
             return try referenceMetadata(root)
+        case "attachmentOpen":
+            let file = req["file"] as? String ?? ""
+            let url = try ActionStorage(root: root, privateRoot: support).attachmentForOpening(file)
+            guard DispatchQueue.main.sync(execute: { NSWorkspace.shared.open(url) }) else { throw failure("打不开附件。") }
+            return [:]
         case "clipboardWrite":
             NSPasteboard.general.clearContents()
             guard NSPasteboard.general.setString(req["text"] as? String ?? "", forType: .string) else { throw failure("Clipboard write failed") }
@@ -391,7 +396,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
             let url=try resolved(path);let old=try String(contentsOf:url,encoding:.utf8)
             guard old == req["expected"] as? String else {throw failure("CONFLICT: 文件已被外部修改")}
             try snapshot(path,old)
-            if cmd=="move" {let target=try resolved(req["target"] as? String ?? "");guard !fm.fileExists(atPath:target.path) else{throw failure("目标文件已存在")};try fm.createDirectory(at:target.deletingLastPathComponent(),withIntermediateDirectories:true);try fm.moveItem(at:url,to:target)}
+            if cmd == "move" {
+                let destination = req["target"] as? String ?? ""
+                let target = try resolved(destination)
+                try moveNote(from: url, to: target, expected: old, fromDepth: path.split(separator: "/").count - 1, toDepth: destination.split(separator: "/").count - 1)
+            }
             else {guard try String(contentsOf:url,encoding:.utf8)==old else{throw failure("CONFLICT")};try (req["text"] as? String ?? "").write(to:url,atomically:true,encoding:.utf8)}
             return [:]
         default:throw failure("未知操作")
