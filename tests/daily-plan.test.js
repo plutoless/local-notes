@@ -164,7 +164,7 @@ test('a missing day never crosses a merge, gap or ineligible parent', () => {
   const head = {entityType:'action', status:'todo', revision:'head', parents:['edit'], focusPosition:2};
   const edit = {...head, revision:'edit', parents:['original']};
   const original = {...head, revision:'original', parents:[], plannedDate:friday};
-  const fork = {...edit, revision:'sibling'};
+  const fork = {...edit, revision:'sibling', focusPosition:3};
   const branched = new Map([head, edit, fork, original].map(record => [record.revision,record]));
   assert.deepEqual(effectivePlan(head, branched), head);
   for (const parent of [{...edit, parents:['original','other']}, {...edit, parents:['missing']},
@@ -172,4 +172,24 @@ test('a missing day never crosses a merge, gap or ineligible parent', () => {
     const history = new Map([head, parent, original].map(record => [record.revision,record]));
     assert.deepEqual(effectivePlan(head, history), head);
   }
+});
+
+test('only current conflict tips can recover a shared plan across a complete legacy fork', () => {
+  const base = {entityType:'action', status:'todo', revision:'base', parents:[], focusPosition:2, plannedDate:friday};
+  const left = {entityType:'action', status:'todo', revision:'left', parents:['base'], focusPosition:2};
+  const next = {...left, revision:'next', parents:['left']};
+  const right = {...left, revision:'right'};
+  const history = (...rows) => new Map([base, left, next, ...rows].map(row => [row.revision, row]));
+  assert.deepEqual(effectivePlan(next, history(right)), {...next, plannedDate:friday});
+  assert.deepEqual(effectivePlan(left, history(right)), left);
+  for (const patch of [{plannedDate:'2026-12-19'}, {plannedDate:null}, {focusPosition:null},
+    {focusPosition:3}, {status:'completed'}, {deleted:true}, {parents:['missing']},
+    {parents:['base','left']}, {parents:['right']}]) {
+    const branch = {...right, ...patch};
+    const later = {...right, revision:'later', parents:['right'], focusPosition:branch.focusPosition ?? 2};
+    const sibling = {...right, revision:'sibling'};
+    assert.deepEqual(effectivePlan(next, history(sibling, branch, later)), next);
+  }
+  const third = {...right, revision:'third', plannedDate:null};
+  assert.deepEqual(effectivePlan(next, history(right, third)), next);
 });

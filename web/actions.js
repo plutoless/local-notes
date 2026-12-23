@@ -41,20 +41,40 @@ export function effectivePlan(record, history) {
     return record.plannedDate == null ? record : {...record, plannedDate: null};
   }
   if (Object.hasOwn(record, 'plannedDate') || !history) return record;
-  // Legacy edits can drop the date before a later reorder. Follow only
-  // continuous selections, stopping at either side of a fork or merge.
+  // A legacy reorder can change the rank while keeping the selection.
   const children = new Map();
   for (const row of history.values()) {
     for (const parent of row.parents) children.set(parent, (children.get(parent) ?? 0) + 1);
   }
-  let version = record;
+  let version = record, crossedFork = false;
   let remaining = history.size;
   while (!Object.hasOwn(version, 'plannedDate') && remaining-- > 0) {
-    if (version.parents?.length !== 1 || children.get(version.parents[0]) !== 1) return record;
+    if (version.parents?.length !== 1) return record;
+    if (children.get(version.parents[0]) > 1) crossedFork = true;
     version = history.get(version.parents[0]);
     if (!version || !canPlan(version) || version.focusPosition == null) return record;
   }
-  return version.plannedDate != null ? {...record, plannedDate: version.plannedDate} : record;
+  if (version.plannedDate == null) return record;
+  if (crossedFork && !sharedReviewPlan(record, version, history)) return record;
+  return {...record, plannedDate: version.plannedDate};
+}
+
+// Only the current alternatives in a complete conflict can cross a fork.
+// Each must still carry the same selection from the same explicit revision.
+// An unrelated branch with a coincidentally matching date is not evidence.
+function sharedReviewPlan(record, source, history) {
+  const {tips, incomplete, cyclic} = revisionState(history);
+  if (incomplete || cyclic || tips.length < 2 || !tips.some(tip => tip.revision === record.revision)) return false;
+  return tips.every(tip => {
+    if (tip.focusPosition !== record.focusPosition) return false;
+    let row = tip;
+    while (row !== source) {
+      if (!canPlan(row) || row.focusPosition == null || row.parents.length !== 1) return false;
+      if (Object.hasOwn(row, 'plannedDate') && row.plannedDate !== source.plannedDate) return false;
+      row = history.get(row.parents[0]);
+    }
+    return true;
+  });
 }
 
 export function previousDay(day) {

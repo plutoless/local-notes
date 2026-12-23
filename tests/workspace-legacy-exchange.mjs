@@ -7,7 +7,7 @@ import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {dailyPlan, planToday} from '../web/actions.js';
+import {dailyPlan, effectivePlan, planToday} from '../web/actions.js';
 import {profiles, snapshot, deliver, reopen} from './workspace-exchange.js';
 
 const oldCommit = 'a100ccb6cf97c0ce3cd90f9ba1d396a8c803852b';
@@ -76,6 +76,59 @@ for (const scenario of ['two edits', 'remove', 'edit after removal', 'explicit n
         assert.deepEqual(await dailyPlan(repo, day), {
           day, today:dated ? [row] : [], toPlan:scenario === 'explicit null' ? [row] : [], prior:[],
         });
+      });
+      assert.deepEqual(await snapshot(profile), files);
+    }
+  });
+}
+
+for (const selected of [0, 1]) {
+  test(`reviewing legacy branch ${selected + 1} retains the shared day after exchange and restart`, async t => {
+    const profilesToSync = await profiles(t);
+    const [a, b] = profilesToSync;
+    const day = '2026-12-28';
+    const base = await reopen(a, async repo => {
+      const {record} = await repo.save({description:'Shared', focusPosition:4});
+      return (await planToday(repo, record, day)).record;
+    });
+    await deliver(await snapshot(a), b);
+    const edits = [];
+    for (const profile of profilesToSync) {
+      const old = new CurrentFocus(profile.adapter);
+      await old.open();
+      const [received] = (await old.query({focus:true})).actions;
+      const changed = await edit(old, received, profile === a ? 'Left' : 'Right');
+      assert.equal(Object.hasOwn(changed, 'plannedDate'), false);
+      edits.push(changed);
+    }
+    const left = await snapshot(a), right = await snapshot(b);
+    await deliver([...right].reverse(), a);
+    await deliver(left, b);
+    const resolver = profilesToSync[selected];
+    const merged = await reopen(resolver, async repo => {
+      const {versions, tips} = repo.conflicts.get(base.entityId);
+      assert.deepEqual(new Set(tips), new Set(edits));
+      assert.deepEqual((await dailyPlan(repo, day)).today, []);
+      const history = new Map(versions.map(row => [row.revision, row]));
+      const choices = tips.map(row => effectivePlan(row, history));
+      assert.deepEqual(new Set(choices), new Set(edits.map(row => ({...row, plannedDate:day}))));
+      assert.deepEqual(new Set(tips), new Set(edits));
+      const chosen = choices.find(row => row.revision === edits[selected].revision);
+      return (await repo.resolve(base.entityId, chosen, tips.map(row => row.revision))).record;
+    });
+    assert.deepEqual(new Set(merged.parents), new Set(edits.map(row => row.revision)));
+    assert.equal(merged.description, edits[selected].description);
+    assert.equal(merged.plannedDate, day);
+    assert.equal(merged.focusPosition, base.focusPosition);
+    const files = await snapshot(resolver);
+    await deliver([...files].reverse(), profilesToSync[1 - selected]);
+    for (const profile of profilesToSync) {
+      await profile.removeIndex();
+      await reopen(profile, async repo => {
+        assert.equal(repo.conflicts.size, 0);
+        assert.deepEqual(await dailyPlan(repo, day), {day, today:[merged], toPlan:[], prior:[]});
+        const history = await repo.history(base.entityId);
+        for (const raw of edits) assert.deepEqual(history.find(row => row.revision === raw.revision), raw);
       });
       assert.deepEqual(await snapshot(profile), files);
     }

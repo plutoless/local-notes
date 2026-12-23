@@ -36,7 +36,15 @@ or workspace reset writes `#items`. Repository identity plus request generation
 remain the async authority. Submitted saves settle in their originating repository;
 post-save refresh/focus runs only while that request still owns home. Pagination,
 recovery, removal and reorder retain existing serialized writes and expected-base
-records. Reordering computes a position between neighbors without rewriting them.
+records. Today reads neighbors across page boundaries and normally moves one
+Action between adjacent ranks. If offline additions tie those ranks, it can
+move the adjacent Action in the opposite direction for the same swap.
+
+When both sides are tied, the move can open a gap by writing extra revisions
+within the tied groups. Each write rechecks the affected rows against disk.
+Preparatory writes preserve visible order until the final swap. If interrupted,
+refresh or reopen Today to read the saved revisions and retry the move if
+needed. Recovery retains those revisions and never replays an unfinished swap.
 
 Within home, keyed action/path nodes survive ordinary refreshes. Native disclosure
 open state, focus and both scrollports are retained; restoration addresses surviving

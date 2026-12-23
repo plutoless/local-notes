@@ -46,7 +46,16 @@ does not stamp a date or create a revision. Choosing an item sets both fields.
 Removing it or leaving an eligible state clears both fields on the next revision.
 
 Older clients can omit the day on ordinary edits. After verifying the revision
-graph, the index may inherit an explicit date along an uninterrupted single-parent
-chain with the same rank and eligible status. An explicit null day ends the
-search. A missing rank always means unplanned, even if an older client retained
-a stale date. The original JSON stays available for history and conflict review.
+graph, the index can recover the latest explicit day through a single-parent
+chain of eligible, ranked revisions. A reorder can change the rank without
+dropping the day. An explicit null day, removal, loss of eligibility or a merge
+without a date ends the search. A missing rank always means unplanned, even
+when an older client retained a stale date.
+
+Unresolved Actions stay out of all plan groups. Only current alternatives in
+Sync Check can inherit across a fork. Every tip must have the same rank and
+trace back to the same dated revision through continuous eligible selections
+with no conflicting date. A gap, cycle, removal, explicit null or intervening
+merge prevents that inference. Each branch retains its own explicit choices.
+Review leaves the original JSON intact. Saving the reviewed choice creates
+one revision with all reviewed tips as parents.
