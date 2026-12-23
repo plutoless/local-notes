@@ -5,6 +5,7 @@ import {ActionRepository, canPlan, isOverdue, leaveUnplanned, localDay, planToda
 import {allRecords, sourceState, fingerprint, saveActionAssignment, InitiativeDestinationError} from './initiatives.js';
 import {native} from './bridge.js';
 const $ = selector => document.querySelector(selector);
+const plannedFor = (action, day) => action?.focusPosition != null && action.plannedDate === day && canPlan(action);
 export class ActionScreen {
   constructor(notice) {
     this.repository = new ActionRepository(native); this.notice = notice; this.dirty = false; this.active = false;
@@ -67,7 +68,7 @@ export class ActionScreen {
           this.state('日期已更新，请重新选择。');
           return false;
         }
-        const result = current.plannedDate === day
+        const result = plannedFor(current, day)
           ? await leaveUnplanned(repository, current)
           : await planToday(repository, current, day, owns);
         if (!result) return false;
@@ -202,7 +203,7 @@ export class ActionScreen {
     $('#index-state').textContent = '';
     this.rowsView ||= actionRows($('#items'));
     const day = localDay();
-    this.rowsView.render({rows: page.actions.map(action => ({...action, today: action.plannedDate === day && canPlan(action), overdue: isOverdue(action, day), initiativeName: this.initiativeNames?.get(action.initiativeId) || (action.initiativeId ? '关联事项不可用' : '独立行动')})), selected: this.previous?.entityId,
+    this.rowsView.render({rows: page.actions.map(action => ({...action, today: plannedFor(action, day), overdue: isOverdue(action, day), initiativeName: this.initiativeNames?.get(action.initiativeId) || (action.initiativeId ? '关联事项不可用' : '独立行动')})), selected: this.previous?.entityId,
       empty: this.search || this.status || this.initiativeFilter ? '没有符合条件的行动。请调整搜索词或筛选条件。' : this.offset ? '本页没有行动，请返回上一页。' : '还没有行动。决定要做什么后，点击「新建行动」。',
       open: (action, opener) => this.edit(action, null, null, opener)});
     if (focusedRow) [...$('#items').querySelectorAll('[data-entity-id]')].find(node => node.dataset.entityId === focusedRow)?.focus({preventScroll: true});
@@ -255,7 +256,7 @@ export class ActionScreen {
     $('#action-source-options').open = !!fields.sources?.length;
     $('#action-focus').disabled = !previous || !canPlan(previous);
     this.planDay = localDay();
-    $('#action-focus').textContent = previous?.plannedDate === this.planDay ? '移出今天' : '加入今天';
+    $('#action-focus').textContent = plannedFor(previous, this.planDay) ? '移出今天' : '加入今天';
     $('#action-description').value = fields.description || ''; $('#action-status').value = fields.status || 'todo';
     this.assignmentView.ensure(fields.initiativeId);
     $('#action-initiative').value = fields.initiativeId || ''; $('#action-due').value = fields.dueDate || ''; $('#action-waiting').value = fields.waitingOn || '';

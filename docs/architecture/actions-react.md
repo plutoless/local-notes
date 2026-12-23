@@ -31,3 +31,22 @@ no alternate palette, package or runtime dependency was introduced. Chinese copy
 read-only Markdown markers and existing source quote/path/fingerprint contracts
 remain unchanged. Native OS input compatibility is release-deferred by current
 validation policy; browser storage tests do not exercise WKWebView transport.
+
+## Today and older Action revisions
+
+The desktop Today screen keeps the existing `focus` route. An eligible Action
+with a finite `focusPosition` and a local `plannedDate` (YYYY-MM-DD) belongs to
+that day's ordered plan. Deadlines and modification times never assign a day.
+The existing SQLite selection index orders ranks by position and then entity ID.
+The Action drawer and Today menus append immutable revisions through the same
+repository and retain the existing conflict checks.
+
+A ranked Action with no established day appears in To Plan. Reading the list
+does not stamp a date or create a revision. Choosing an item sets both fields.
+Removing it or leaving an eligible state clears both fields on the next revision.
+
+Older clients can omit the day on ordinary edits. After verifying the revision
+graph, the index may inherit an explicit date along an uninterrupted single-parent
+chain with the same rank and eligible status. An explicit null day ends the
+search. A missing rank always means unplanned, even if an older client retained
+a stale date. The original JSON stays available for history and conflict review.

@@ -89,3 +89,22 @@ test('a source detour is tied to the open Action and its accepted input', async 
   screen.drawer.panel.open = false;
   assert.equal(accepted.owns(), false);
 });
+
+test('a drawer left open past midnight refreshes its choice without scheduling the Action', async () => {
+  const previousDocument = globalThis.document;
+  const nodes = new Map();
+  globalThis.document = {querySelector(selector) {
+    if (!nodes.has(selector)) nodes.set(selector, {});
+    return nodes.get(selector);
+  }};
+  try {
+    const screen = Object.create(ActionScreen.prototype);
+    const previous = {entityId:'yesterday', status:'todo', focusPosition:1, plannedDate:'2001-01-01'};
+    let refreshed, message;
+    Object.assign(screen, {previous, planDay:previous.plannedDate, repository:{}, save:async () => true,
+      showForm:record => { refreshed = record; }, state:value => { message = value; }});
+    assert.equal(await screen.changeFocus(), false);
+    assert.equal(refreshed, previous);
+    assert.match(message, /日期已更新/);
+  } finally { globalThis.document = previousDocument; }
+});
