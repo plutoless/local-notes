@@ -4,6 +4,7 @@ import {flushSync} from 'react-dom';
 import {Button} from './components';
 import {ActionStatus} from './actions';
 import {focusDirections} from './focus-model';
+import {PriorSelections} from './prior-selections';
 import './focus-workspace.css';
 
 export interface FocusAction {entityId:string; description:string; status:string; dueDate?:string|null; waitingOn?:string|null; plannedDate?:string|null; focusPosition:number|null}
@@ -109,6 +110,7 @@ export function FocusContent({model:m, callbacks:c}:{model:FocusModel; callbacks
       <h2 className="ui-heading">待安排</h2>
       {m.toPlan.map(action => actionRow(action, 'toPlan'))}
     </section>}
+    <PriorSelections prior={m.prior} day={m.day} actionRow={actionRow}/>
     <section data-focus-section="waiting">
       <h2 className="ui-heading">等待与跟进</h2>
       {!m.waiting.actions.length && <p className="focus-empty">没有等待中的行动。</p>}
