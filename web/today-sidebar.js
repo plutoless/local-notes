@@ -1,4 +1,4 @@
-import {dailyPlan} from './actions.js';
+import {planPage} from './actions.js';
 
 // Results belong to one visit to the home view, including its workspace and day.
 export function homePlan(openRepository, render) {
@@ -18,7 +18,7 @@ export function homePlan(openRepository, render) {
     try {
       const repository = await openRepository();
       if (owner !== generation) return;
-      const plan = await dailyPlan(repository);
+      const plan = await planPage(repository, 'today', {limit: 7});
       if (owner === generation) render(plan);
     } catch {
       if (owner === generation) render(undefined, true);

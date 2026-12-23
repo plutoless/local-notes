@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {localDay} from '../web/actions.js';
+import {ActionRepository, localDay} from '../web/actions.js';
+import {storageFixture} from './action-adapter.js';
 import {homePlan} from '../web/today-sidebar.js';
 
 const record = description => ({description, status: 'todo', focusPosition: 1, plannedDate: localDay()});
@@ -19,7 +20,7 @@ test('a late plan or failure cannot replace a newer workspace or reveal the side
   await sidebar.refresh();
   old.resolve(results(record('A')));
   await opening;
-  assert.deepEqual(visible.today.map(item => item.description), ['B']);
+  assert.deepEqual(visible.actions.map(item => item.description), ['B']);
 
   const late = Promise.withResolvers();
   const reading = Promise.withResolvers();
@@ -43,5 +44,35 @@ test('an unavailable plan is distinct from an empty day and can be retried', asy
   assert.equal(state.failed, true);
   offline = false;
   await sidebar.refresh();
-  assert.deepEqual(state.plan.today, []);
+  assert.deepEqual(state.plan.actions, []);
+});
+
+test('home reads a single Today preview without fetching prior selections', async t => {
+  const fixture = await storageFixture();
+  t.after(fixture.close);
+  const responses = [];
+  const repository = new ActionRepository(async (command, request) => {
+    const response = await fixture.adapter(command, request);
+    if (command === 'actionQuery') responses.push(response.actions);
+    return response;
+  });
+  await repository.open();
+  const day = localDay();
+  for (let i = 0; i < 105; i++) {
+    await repository.save({description: 'Earlier ' + i, plannedDate: '2000-01-01', focusPosition: i});
+  }
+  for (let i = 0; i < 9; i++) {
+    await repository.save({description: 'Current ' + i, plannedDate: day, focusPosition: i + 200});
+  }
+  // A cached start must reconcile the index before selecting today's preview.
+  await repository.open({cached: true});
+  responses.length = 0;
+  let plan;
+  const sidebar = homePlan(() => repository, current => { plan = current; });
+  t.after(sidebar.release);
+  await sidebar.refresh();
+  assert.deepEqual(responses.map(page => page.length), [7]);
+  assert.equal(repository.needsRefresh, false);
+  assert.deepEqual(plan.actions.map(action => action.description), Array.from({length: 7}, (_, i) => 'Current ' + i));
+  assert.equal(plan.hasMore, true);
 });

@@ -109,12 +109,24 @@ try {
   await page.waitForFunction(path => document.activeElement.dataset.path === path, route);
   assert.equal(await readFile(join(fixture.root, route), 'utf8'), source + '\n\n' + added);
   assert.equal(await readFile(join(fixture.root, '试样.md'), 'utf8'), other);
+  assert.equal(await sidebar.getByRole('button', {name: '查看今天'}).count(), 0);
   await shot('returned');
   await page.close();
+  for (let i = 0; i < 8; i++) {
+    await repository.save({description: '核对展厅 ' + (i + 1), plannedDate: day, focusPosition: 20 + i});
+  }
   restarted = fixture.connect();
   await launch({adapter: restarted.adapter, root: fixture.root});
   await page.locator('#items [data-path]').first().filter({hasText: added}).waitFor();
   const reopened = page.getByRole('region', {name: '今天', exact: true});
+  await reopened.getByText(action, {exact: true}).waitFor();
+  assert.equal(await reopened.getByRole('listitem').count(), 7);
+  assert.equal(await reopened.getByText('核对展厅 7', {exact: true}).count(), 0);
+  await shot('more');
+  await reopened.getByRole('button', {name: '查看今天', exact: true}).press('Enter');
+  await page.locator('.home-tools').getByRole('heading', {name: '今天', exact: true}).waitFor();
+  await page.locator('#items').getByText(action, {exact: true}).waitFor();
+  await page.getByRole('button', {name: '首页', exact: true}).press('Enter');
   await reopened.getByText(action, {exact: true}).waitFor();
   await page.clock.fastForward('09:01:00');
   await reopened.getByText('今天还没有安排行动。', {exact: true}).waitFor();

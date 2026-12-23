@@ -138,14 +138,10 @@ const syncScreen = new SyncScreen(() => [actions.repository, initiatives.reposit
 });
 const sidebar = homePlan(async () => {
   if (!actions.repository.ready) await actions.openWorkspace(true);
-  const repository = actions.repository;
-  if (repository.needsRefresh) {
-    const {warnings} = await repository.refreshCachedWorkspace();
-    if (repository === actions.repository && view === 'recent' && warnings.length) notice(warnings.join('\n'));
-  }
-  return repository;
+  return actions.repository;
 }, todaySidebar($('#today-sidebar'),
   () => focus.showActions().catch(error => notice(error.message)),
+  () => navigate('focus').catch(error => notice(error.message)),
   () => sidebar.refresh()));
 function selectNavigation(next) {
   sidebar.release();
