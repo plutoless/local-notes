@@ -106,7 +106,7 @@ test('selection is explicit, preserves ordinary edits and expires without changi
   await assert.rejects(reopened.save({description:'Invalid', plannedDate:'2026-02-29'}), /planned date/);
 });
 
-test('legacy edits retain an established day only along an uninterrupted equal-rank chain', async t => {
+test('legacy edits retain an established day through continuous selection, including reorders', async t => {
   const fixture = await storageFixture();
   t.after(() => fixture.close());
   const repo = new ActionRepository(fixture.adapter);
@@ -130,19 +130,20 @@ test('legacy edits retain an established day only along an uninterrupted equal-r
   await repo.request('actionIndex', {record:twice});
   const cached = new ActionRepository(fixture.adapter);
   await cached.open({cached:true});
-  assert.deepEqual((await dailyPlan(cached, friday)).today, [{...twice, plannedDate:friday}]);
+  const selected = [{...twice, plannedDate:friday}, {...changed, plannedDate:friday}];
+  assert.deepEqual((await dailyPlan(cached, friday)).today, selected);
   for (let i = 0; i < 2; i++) {
     await fixture.removeIndex();
     const fresh = new ActionRepository(fixture.adapter);
     assert.deepEqual((await fresh.open()).warnings, []);
     const plan = await dailyPlan(fresh, friday);
-    assert.deepEqual(plan.today, [{...twice, plannedDate:friday}]);
-    assert.deepEqual(ids(plan.toPlan).sort(), ids([changed, reset, reselected]).sort());
+    assert.deepEqual(plan.today, selected);
+    assert.deepEqual(ids(plan.toPlan).sort(), ids([reset, reselected]).sort());
     for (const action of [removed, retired]) {
       const row = (await fresh.query({entityId:action.entityId})).actions[0];
       assert.deepEqual(row, {...action, plannedDate:null});
     }
-    for (const action of [twice, removed, retired]) {
+    for (const action of [twice, changed, removed, retired]) {
       const raw = JSON.stringify(action);
       const directory = join(fixture.root, 'LocalNotesData');
       assert.equal(await readFile(join(directory, 'actions', action.entityId + '.json'), 'utf8'), raw);
@@ -156,13 +157,16 @@ test('legacy edits retain an established day only along an uninterrupted equal-r
   const reopened = (await repo.save({description:'Reopened', status:'todo'}, retired)).record;
   assert.equal(reopened.plannedDate, null);
   assert.equal(reopened.focusPosition, null);
-  assert.deepEqual((await dailyPlan(repo, friday)).today, [edited]);
+  assert.deepEqual((await dailyPlan(repo, friday)).today, [edited, selected[1]]);
 });
 
 test('a missing day never crosses a merge, gap or ineligible parent', () => {
   const head = {entityType:'action', status:'todo', revision:'head', parents:['edit'], focusPosition:2};
   const edit = {...head, revision:'edit', parents:['original']};
   const original = {...head, revision:'original', parents:[], plannedDate:friday};
+  const fork = {...edit, revision:'sibling'};
+  const branched = new Map([head, edit, fork, original].map(record => [record.revision,record]));
+  assert.deepEqual(effectivePlan(head, branched), head);
   for (const parent of [{...edit, parents:['original','other']}, {...edit, parents:['missing']},
     {...edit, status:'waiting'}, {...edit, deleted:true}, {...edit, parents:['head']}]) {
     const history = new Map([head, parent, original].map(record => [record.revision,record]));

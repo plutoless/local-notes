@@ -31,7 +31,7 @@ const edit = async (repo, row, description) => (await repo.save({
   description, status:row.status, initiativeId:'', dueDate:'', waitingOn:'', sources:[],
 }, row)).record;
 
-for (const scenario of ['two edits', 'remove', 'edit after removal', 'explicit null', 'reorder']) {
+for (const scenario of ['two edits', 'remove', 'edit after removal', 'explicit null', 'reorder', 'rename then reorder']) {
   test(`Current Focus → Today → Current Focus (${scenario}) preserves both disks after upgrade`, async t => {
     const [a,b] = await profiles(t);
     const day = '2026-12-28';
@@ -50,6 +50,10 @@ for (const scenario of ['two edits', 'remove', 'edit after removal', 'explicit n
     let changed;
     if (scenario === 'two edits') {
       changed = await edit(old, await edit(old, received, 'First edit'), 'Second edit');
+    } else if (scenario === 'rename then reorder') {
+      const renamed = await edit(old, received, 'Renamed on the old Mac');
+      changed = (await old.save({...renamed, focusPosition:3}, renamed)).record;
+      assert.equal(Object.hasOwn(changed, 'plannedDate'), false);
     } else if (scenario === 'explicit null') {
       changed = (await old.save({...received, plannedDate:null}, received)).record;
       changed = await edit(old, changed, 'Explicitly undated');
@@ -66,7 +70,8 @@ for (const scenario of ['two edits', 'remove', 'edit after removal', 'explicit n
         assert.equal(row.syncState, undefined);
         assert.equal(row.revision, changed.revision);
         assert.equal(row.description, changed.description);
-        const dated = scenario === 'two edits' || scenario === 'reorder';
+        assert.equal(row.focusPosition, changed.focusPosition);
+        const dated = ['two edits', 'reorder', 'rename then reorder'].includes(scenario);
         assert.equal(row.plannedDate ?? null, dated ? day : null);
         assert.deepEqual(await dailyPlan(repo, day), {
           day, today:dated ? [row] : [], toPlan:scenario === 'explicit null' ? [row] : [], prior:[],

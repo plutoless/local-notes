@@ -40,13 +40,21 @@ export function effectivePlan(record, history) {
   if (record.focusPosition == null || !canPlan(record)) {
     return record.plannedDate == null ? record : {...record, plannedDate: null};
   }
-  let version = record;
-  let remaining = history?.size ?? 0;
-  while (!Object.hasOwn(version, 'plannedDate') && version.parents?.length === 1 && remaining-- > 0) {
-    version = history?.get(version.parents[0]);
-    if (!version || !canPlan(version) || version.focusPosition !== record.focusPosition) return record;
+  if (Object.hasOwn(record, 'plannedDate') || !history) return record;
+  // Legacy edits can drop the date before a later reorder. Follow only
+  // continuous selections, stopping at either side of a fork or merge.
+  const children = new Map();
+  for (const row of history.values()) {
+    for (const parent of row.parents) children.set(parent, (children.get(parent) ?? 0) + 1);
   }
-  return version !== record && version.plannedDate != null ? {...record, plannedDate: version.plannedDate} : record;
+  let version = record;
+  let remaining = history.size;
+  while (!Object.hasOwn(version, 'plannedDate') && remaining-- > 0) {
+    if (version.parents?.length !== 1 || children.get(version.parents[0]) !== 1) return record;
+    version = history.get(version.parents[0]);
+    if (!version || !canPlan(version) || version.focusPosition == null) return record;
+  }
+  return version.plannedDate != null ? {...record, plannedDate: version.plannedDate} : record;
 }
 
 export function previousDay(day) {
