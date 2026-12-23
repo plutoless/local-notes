@@ -21,9 +21,10 @@ try {
   const source = join(fixture.root, 'reference.md'), directory = join(fixture.root, 'Attachments');
   const original = '# 附件测试\n\n保留这段文字。\n\n[网页](https://example.org/)';
   await writeFile(source, original);
-  let hold;
+  let hold, failSave = false;
   await page.exposeFunction('bridge', async request => {
     try {
+      if (request.cmd === 'save' && failSave) throw Error('Injected save failure');
       if (request.cmd === 'attachmentImport' && hold) {
         hold.started.resolve();
         await hold.release.promise;
@@ -41,7 +42,10 @@ try {
   await page.addInitScript(() => {
     window.NotesNative = {request:async message => {
       const req = JSON.parse(message);
-      window.nativeReply(req.id, await window.bridge(req));
+      if (req.cmd === 'leaveResult') {
+        (window.leaveResults ||= []).push([req.token, req.allowed]);
+        window.nativeReply(req.id, {});
+      } else window.nativeReply(req.id, await window.bridge(req));
     }};
   });
   const manifest = JSON.parse(await readFile(join(assets, 'asset-manifest.json'), 'utf8'));
@@ -101,6 +105,45 @@ try {
   await page.waitForFunction(() => document.querySelector('#reading img')?.naturalWidth > 0);
   assert.equal(await page.locator('#reading a').getAttribute('href'),'https://example.org/');
   await page.screenshot({path:join(evidence,'reopened.png')});
+  // A clean Note is safe to close. A new file import must hold the same
+  // leave request until its Markdown insertion has been decided.
+  assert.equal(await page.evaluate(() => window.hasUnsavedChanges()), false);
+  await page.evaluate(() => window.requestNativeLeave('clean'));
+  await page.waitForFunction(() => window.leaveResults?.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.leaveResults), [['clean', true]]);
+  await page.locator('#mode').click();
+  hold = {started:Promise.withResolvers(), release:Promise.withResolvers()};
+  assert.ok(await paste());
+  await hold.started.promise;
+  assert.equal(await page.evaluate(() => window.hasUnsavedChanges()), true);
+  await page.evaluate(() => window.requestNativeLeave('copy'));
+  assert.equal(await page.evaluate(async () => (await import('/presentation.js')).taskLeavePending()), true);
+  assert.equal(await page.locator('#task-leave-decision').count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.leaveResults), [['clean', true]]);
+  hold.release.resolve();
+  const decision = page.locator('#task-leave-decision');
+  await decision.waitFor();
+  const draft = await body.inputValue(), disk = '# 附件测试\n\n' + edited;
+  assert.equal(draft.split('Attachments/').length, 3);
+  failSave = true;
+  await decision.getByRole('button', {name:'保存并离开'}).click();
+  await decision.getByRole('alert').filter({hasText:'保存尚未完成'}).waitFor();
+  await decision.getByRole('button', {name:'继续编辑'}).click();
+  await page.waitForFunction(() => window.leaveResults.length === 2);
+  assert.deepEqual(await page.evaluate(() => window.leaveResults), [['clean', true], ['copy', false]]);
+  assert.equal(await readFile(source, 'utf8'), disk);
+  assert.equal(await body.inputValue(), draft);
+  assert.equal(await page.evaluate(() => window.hasUnsavedChanges()), true);
+  failSave = false;
+  await page.reload();
+  await page.locator('[data-view=notes]').click();
+  await page.locator('#items [data-path="reference.md"]').click();
+  await body.waitFor();
+  assert.equal(await body.inputValue(), draft);
+  await page.locator('#note-save').click();
+  await page.waitForFunction(() => !window.hasUnsavedChanges());
+  assert.equal(await readFile(source,'utf8'), '# 附件测试\n\n' + draft);
+  console.log('PASS clean leave, pending import held, failed save blocked leave, draft recovered on reload and retry');
   assert.deepEqual(errors, []);
   console.log('PASS failed copy, retry with original bytes, selection change during import, save and image reload');
 } finally {

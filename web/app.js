@@ -496,7 +496,11 @@ async function save() {
 }
 function visibleNote() { return Boolean(current && !$('#editor').hidden && ['notes', 'favorites', 'initiatives'].includes(view)); }
 function noteTask() {
-  return {label: '笔记', dirty: () => dirty, pending: () => Promise.all([saving, noteConflictPending, attachments.pending()]),
+  return {label: '笔记', dirty: () => dirty,
+    pending: () => {
+      const work = [saving, noteConflictPending, attachments.pending()].filter(Boolean);
+      if (work.length) return Promise.all(work);
+    },
     suspend: () => clearTimeout(timer), save,
     discard: () => {
       clearTimeout(timer); noteGeneration++; localStorage.removeItem(draftKey());
