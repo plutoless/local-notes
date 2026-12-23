@@ -60,23 +60,13 @@ try {
   await openToday(page);
   assert.equal(await page.getByRole('heading', {name: '今天', exact: true}).count(), 1);
   assert.equal(await page.getByRole('button', {name: '打开行动：确定本周最重要的两件事', exact: true}).count(), 1);
-  assert.equal(await page.getByRole('button', {name: '打开行动：确定本周最重要的两件事', exact: true}).count(), 1);
+  assert.equal(await page.getByRole('button', {name: '打开行动：把阅读摘录整理成一页笔记', exact: true}).count(), 1);
   assert.equal(await page.getByRole('button', {name: '移出今天', exact: true}).isVisible(), false);
   await page.screenshot({path: 'docs/validation/issue31/home-after.png'});
 
   await page.locator('nav [data-view=focus]').click(); await page.getByRole('button', {name: '全部行动', exact: true}).click();
   await page.locator('#items [data-entity-id]').first().click();
-  const pagingFailure = await page.evaluate(async () => {
-    const {FocusScreen} = await import('/focus-screen.js');
-    const screen = Object.create(FocusScreen.prototype);
-    screen.actions = {repository: {}};
-    screen.active = true; screen.request = 0;
-    screen.focusOffset = 99; screen.show = async () => {screen.request++; throw Error('Controlled page failure');};
-    screen.notice = message => {screen.failure = message;};
-    await screen.pageFocus(198);
-    return {offset:screen.focusOffset, failure:screen.failure};
-  });
-  assert.deepEqual(pagingFailure,{offset:99,failure:'Controlled page failure'});
+  await page.locator('#action-drawer').waitFor({state:'visible'});
   const prior = await page.locator('#action-description').inputValue();
   await closeSavedAction(page); await captureNote(page);
   await page.locator('#title').waitFor({state:'visible'});

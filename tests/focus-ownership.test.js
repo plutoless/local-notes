@@ -70,11 +70,12 @@ test('late pagination failure preserves replacement loading status and navigatio
       const screen=new FocusScreen(actions,{repository},()=>{},message=>notices.push(message));screen.active=true;
       screen.pageRepository=repository;
       screen.request=1;
-      screen.model={day:localDay(), pages:{earlier:{actions:[], offset:0, limit:99, hasMore:true}}};
-      const result=screen.pageFocus('earlier',99,99);
+      screen.model={day:localDay(), pages:{earlier:{actions:[{entityId:'kept'}], offset:99, limit:99, hasMore:true}}};
+      const result=screen.pageFocus('earlier',198,99);
       if(replaced){screen.release();actions.repository={};globalThis.document.querySelector('#index-state').textContent='新工作区正在载入…';}
       reject(Error('Controlled pagination failure'));await result;
-      assert.equal(screen.model.pages.earlier.offset,0);
+      assert.equal(screen.model.pages.earlier.offset,99);
+      assert.equal(screen.model.pages.earlier.actions[0].entityId,'kept');
       assert.equal(globalThis.document.querySelector('#index-state').textContent,replaced?'新工作区正在载入…':'');
       assert.deepEqual(notices,replaced?[]:['Controlled pagination failure']);
     }
