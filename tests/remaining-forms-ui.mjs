@@ -1,4 +1,4 @@
-import {routePackagedPage} from './packaged-page.js';
+import {openFullWorkspace, routePackagedPage} from './packaged-page.js';
 import {showReaderDetails} from './form-journeys.js';
 import {readFile, writeFile, readdir, stat, mkdir, rename} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -68,7 +68,7 @@ try {
       return timeout(run, delay, ...args);
     };
   });
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.evaluate(async () => { const {taskLeavePending} = await import('/presentation.js'); window.captureLeavePending = taskLeavePending; });
   await page.getByRole('heading',{name:'今天',exact:true,level:2}).waitFor();
   await page.locator('[data-view=notes]').click();

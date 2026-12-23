@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import {readFile, mkdir, writeFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
@@ -27,7 +28,7 @@ try {
       window.fixture={editor,pending:taskLeavePending};
     </script>`});
   });
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.waitForFunction(()=>Boolean(window.fixture));
   const start = async disabled => {
     await page.locator('#open').click();

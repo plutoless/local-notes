@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import {readFile, writeFile, mkdir} from 'node:fs/promises';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
@@ -79,7 +80,7 @@ try {
  const preview = async () => { await page.locator('#ai-selection input').check(); await page.locator('#ai-preview').click(); await page.waitForFunction(() => !document.querySelector('#ai-send').disabled); };
  const status = async pattern => { await page.waitForFunction(pattern => new RegExp(pattern).test(document.querySelector('#ai-status').textContent), pattern); };
  const card = i => page.locator('.suggestion-card').filter({has:page.getByRole('heading', {name:`行动：合成建议 ${i} · 0`, exact:true})});
- await page.goto('https://notes.test/'); await organize();
+ await openFullWorkspace(page); await organize();
  await page.getByText('暂无法载入已保存的建议。请重新打开整理后重试。', {exact:true}).waitFor();
  assert.match(await page.locator('#ai-service-state').textContent(), /服务已配置/);
  assert.equal(await page.locator('#ai-selection input').count(), 1, 'Candidate query failures leave source selection usable');

@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import assert from 'node:assert/strict';
 import {readFile, writeFile, utimes} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -31,7 +32,7 @@ export async function activityJourney(page, fixture, bridgeCalls, setPartialScan
   await link('无关笔记.md', '无需复核。');
   await actions.save({description: '无关行动'});
   const open = async () => {
-    await page.goto('https://notes.test/');
+    await openFullWorkspace(page);
     await page.locator('[data-view=initiatives]').click();
     await page.locator(`#items [data-initiative-id="${initiativeId}"]`).click();
     await page.waitForFunction(() => !document.querySelector('#workspace-overview').disabled &&

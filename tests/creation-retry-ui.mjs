@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import {openToday} from './note-preview.js';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -90,7 +91,7 @@ try {
     if (!Object.hasOwn(manifest, path)) return route.abort();
     await route.fulfill({body: await readFile(join(assets, path)), contentType: manifest[path]});
   });
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   for (const [kind, field, id, Repository] of [
     ['action', 'description', 'data-entity-id', ActionRepository],
     ['initiative', 'title', 'data-initiative-id', InitiativeRepository]

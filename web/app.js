@@ -1,4 +1,4 @@
-import {todaySidebar, bindMarkdownPaste, bindCaptureAttachments, bindNoteAttachments, readerView, noteReply, shellView, shellUpdate, fileConflictView, noteFieldsView, classificationView, noteInformationView, actionControl, mountDocument, taskFormView} from './assets/react-host.js';
+import {todaySidebar, todayReminder, bindMarkdownPaste, bindCaptureAttachments, bindNoteAttachments, readerView, noteReply, shellView, shellUpdate, fileConflictView, noteFieldsView, classificationView, noteInformationView, actionControl, mountDocument, taskFormView} from './assets/react-host.js';
 import {ReadingHistory} from './reading-history.js';
 import {SearchScreen} from './search-screen.js';
 import {bindDirectoryLabel, requestTaskLeave, taskLeavePending, feedback, errorFeedback, bindModal, escapeInComposition, icon, drawer} from './presentation.js';
@@ -21,6 +21,11 @@ const $=s=>document.querySelector(s);
 const noteConflict = $('#conflict');
 const desktop = isMacDesktop();
 document.documentElement.classList.toggle('mac-desktop', desktop);
+let compactNotes = desktop;
+if (desktop) {
+  try { compactNotes = localStorage.getItem('desktop-layout') !== 'workspace'; } catch { /* Use the default layout. */ }
+}
+document.documentElement.classList.toggle('notes-only', compactNotes);
 let rootKey='',legacyRoot='',currentWorkspace='',workspaceGeneration=0,pageGeneration=0,notes=[],current=null,base='',dirty=false,view=desktop?'recent':'focus',timer,saving=null,noteConflictPending=null,blocked=false,readMode=false,noteGeneration=0,noteLoadRequest=0,noteBaseline='',savedText='';
 const favoritesFor = workspaceId => new WorkspaceFavorites(localStorage, workspaceId);
 const sessionLinkRepairs = new Map();
@@ -109,7 +114,68 @@ function notice(message, userFacing = false, diagnostic = '') {
 }
 shellView($('#shell'), {navigate: next => navigate(next).catch(error => notice(error.message)), capture: () => openCapture(),
   search: () => globalSearch.open(), choose: () => chooseWorkspace(), icon}, desktop);
-const releaseDirectoryLabel = bindDirectoryLabel(root => shellUpdate({root}));
+const releaseDirectoryLabel = bindDirectoryLabel(root => {
+  shellUpdate({root});
+  $('#notes-root').textContent = root === 'Sample' ? '样本笔记' : root.split('/').filter(Boolean).pop() || '本地笔记';
+  $('#notes-root').title = root;
+});
+const options = $('#notes-options');
+function closeOptions() {
+  options.open = false;
+  options.querySelector('summary').focus();
+}
+document.addEventListener('click', event => {
+  if (options.open && !options.contains(event.target)) options.open = false;
+});
+options.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && options.open) { event.preventDefault(); closeOptions(); }
+});
+options.addEventListener('focusout', event => {
+  if (event.relatedTarget && !options.contains(event.relatedTarget)) options.open = false;
+});
+$('#notes-choose').onclick = () => { closeOptions(); chooseWorkspace(); };
+$('#notes-refresh').onclick = () => { closeOptions(); $('#library-refresh')?.click(); void sidebar.refresh(); };
+$('#notes-select').onclick = () => { closeOptions(); $('#recent-select')?.click(); };
+$('#notes-sync').onclick = () => {
+  closeOptions();
+  syncScreen.panel.addEventListener('close', () => options.querySelector('summary').focus(), {once:true});
+  void syncScreen.refresh(true);
+};
+for (const link of options.querySelectorAll('[data-destination]')) {
+  link.onclick = () => { closeOptions(); openTool(link.dataset.destination); };
+}
+// A visit to Today or a project must not overwrite the user's launch layout.
+let compactReturn = null;
+function openTool(page) {
+  compactReturn = visibleNote() ? {workspace:workspaceGeneration, path:current, reading:readMode} : null;
+  navigate(page).catch(error => notice(error.message));
+}
+$('#new-note').onclick = () => openCapture(null, $('#new-note')).catch(error => notice(error.message));
+$('#show-workspace').onclick = () => { closeOptions(); changeLayout(false); };
+$('#show-notes')?.addEventListener('click', () => changeLayout(true));
+async function changeLayout(simple) {
+  try {
+    const origin = simple ? compactReturn : null;
+    if (!await navigate('recent', simple ? 'notes' : 'workspace')) return;
+    compactReturn = null;
+    if (simple && origin?.workspace === workspaceGeneration) {
+      if (await load(origin.path) && !noteConflict.open) {
+        if (origin.reading && !dirty) setNoteMode(true);
+        $(readMode ? '#mode' : '#body').focus({preventScroll:true});
+      }
+    } else $(simple ? '#search' : '#new').focus();
+  } catch (error) { notice(error.message); }
+}
+document.addEventListener('keydown', event => {
+  if (!compactNotes || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey ||
+      !(event.metaKey || event.ctrlKey) || document.querySelector('dialog[open]')) return;
+  const key = event.key.toLowerCase();
+  if (key !== 'k' && !(key === 'n' && event.metaKey)) return;
+  event.preventDefault();
+  if (event.repeat) return;
+  if (key === 'n') $('#new-note').click();
+  else { $('#search').focus(); $('#search').select(); }
+});
 const globalSearch = new SearchScreen({
   capture: captureSearchInvocation,
   sameWorkspace: origin => origin.workspace === workspaceGeneration,
@@ -161,16 +227,23 @@ const syncScreen = new SyncScreen(() => [actions.repository, initiatives.reposit
   if (view === 'organize') { if (organize.repository.ready) await organize.candidates(); }
   else await refresh();
 });
+const renderReminder = todayReminder($('#notes-today'), () => openTool('focus'));
+const renderToday = todaySidebar($('#today-sidebar'),
+  () => focus.showActions().catch(error => notice(error.message)),
+  () => navigate('focus').catch(error => notice(error.message)),
+  () => sidebar.refresh());
 const sidebar = homePlan(async () => {
   if (!actions.repository.ready) await actions.openWorkspace(true);
   return actions.repository;
-}, todaySidebar($('#today-sidebar'),
-  () => focus.showActions().catch(error => notice(error.message)),
-  () => navigate('focus').catch(error => notice(error.message)),
-  () => sidebar.refresh()));
+}, (plan, failed) => {
+  renderReminder(compactNotes ? plan : null, failed);
+  renderToday(compactNotes ? null : plan, failed);
+});
 function selectNavigation(next) {
   sidebar.release();
-  $('.app').classList.toggle('desktop-home', next === 'recent');
+  if (next !== 'recent') compactNotes = false;
+  document.documentElement.classList.toggle('notes-only', compactNotes);
+  $('.app').classList.toggle('desktop-home', next === 'recent' && !compactNotes);
   libraryScreen.switchCollection(next);
   if (!isLibraryView(next)) libraryScreen.release();
   pageGeneration++;
@@ -188,8 +261,13 @@ function readerBackLabel() {
   if (!sourceOrigin && (view === 'recent' || view === 'notes') && libraryScreen.order === 'recent') return '最近笔记';
   return workspacePageLabels[sourceOrigin?.view || view];
 }
-async function navigate(next) {
+async function navigate(next, layout) {
   if (!await flush(true)) return false;
+  if (layout) {
+    compactNotes = layout === 'notes';
+    try { localStorage.setItem('desktop-layout', layout); }
+    catch { notice('本次切换已生效，但未能记住界面偏好。', true); }
+  }
   selectNavigation(next);
   $('.app').classList.remove('reading-continuation');
   const request = ++noteLoadRequest;
@@ -204,7 +282,7 @@ async function navigate(next) {
   view = next; $('.app').classList.toggle('home', next === 'focus'); $('#index-state').textContent = '正在载入…'; $('#library-tools').hidden = !isLibraryView(next); focus.active = next === 'focus'; actions.active = next === 'actions'; initiatives.active = next === 'initiatives';
   hideInitiatives(); $('#action-editor').hidden = true; $('#action-tools').hidden = !actions.active; $('#search').hidden = focus.active; $('#search').setAttribute('aria-label', {recent:'搜索笔记', notes:'搜索笔记', favorites:'搜索收藏', actions:'搜索行动', initiatives:'搜索事项', organize:'搜索笔记'}[next] || '搜索内容');
   $('.app').classList.remove('editing');
-  if (next === 'recent') $('#editor').hidden = true;
+  if (next === 'recent') { $('#editor').hidden = true; $('#empty').hidden = false; }
   await refresh();
   if (request !== noteLoadRequest) return false;
   if (next === 'actions') { $('#view-title').tabIndex = -1; $('#view-title').focus(); }
@@ -318,7 +396,7 @@ async function restoreSearchInvocation(origin, valid) {
   $('#search').value = origin.search;
   wikiHistory = origin.wikiHistory || [];
   sourceOrigin = origin.sourceOrigin; captureOrigin = origin.captureOrigin; actionOrigin = origin.actionOrigin;
-  reader.set({capture:Boolean(captureOrigin),backLabel:readerBackLabel()}); $('#workspace-return-action').hidden = !actionOrigin;
+  reader.set({capture:Boolean(captureOrigin),backLabel:readerBackLabel(),wikiBack:wikiHistory.length > 0}); $('#workspace-return-action').hidden = !actionOrigin;
   for (const [selector, selection] of Object.entries(origin.selection)) $(selector).setSelectionRange(...selection);
   for (const [selector, scroll] of Object.entries(origin.scroll)) $(selector).scrollTop = scroll;
   // A later explicit lookup captures its own owner after the restored navigation.
@@ -409,11 +487,11 @@ if(view==='focus'){
   if (generation !== workspaceGeneration || requestedView !== view) return;
   rootKey = workspace.workspaceId;
   legacyRoot = workspace.root === 'Sample' ? 'Sample · 样本笔记' : workspace.root || '';
-  if (view === 'recent' && $('#editor').hidden) void sidebar.refresh();
+  if (view === 'recent' && (compactNotes || $('#editor').hidden)) void sidebar.refresh();
   await libraryScreen.show();
 }
 function render(){if(isLibraryView(view))libraryScreen.render().catch(e=>notice(e.message));}
-async function load(path, loaded = null, request = ++noteLoadRequest, recover = true, committed = resetWikiNavigation) {
+async function load(path, loaded = null, request = ++noteLoadRequest, recover = true, committed = null) {
   reader.set({capture:false});
   const workspaceId = rootKey;
   const r = loaded || await note('read', {path});
@@ -438,7 +516,7 @@ async function load(path, loaded = null, request = ++noteLoadRequest, recover = 
   libraryScreen.selectedPath = path;
   $('#empty').hidden = true;
   $('#editor').hidden = false;
-  sidebar.release();
+  if (!compactNotes) sidebar.release();
   $('.app').classList.add('editing');
   state('已保存到本地');
   noteBaseline = content();
@@ -451,10 +529,11 @@ async function load(path, loaded = null, request = ++noteLoadRequest, recover = 
     state(blocked ? '发现未保存草稿和外部修改' : '已恢复未保存草稿');
   }
   readerSelection = null;
-  setNoteMode(!draft);
+  const editImmediately = compactNotes && view === 'recent' && !committed;
+  setNoteMode(!editImmediately && !draft);
   for (const selector of readingScrollSelectors) $(selector).scrollTop = 0;
-  committed();
-  reader.set({backLabel:readerBackLabel()});
+  (committed || resetWikiNavigation)();
+  reader.set({backLabel:readerBackLabel(),wikiBack:wikiHistory.length > 0});
   showNoteConflict();
   if (resolvingConflict && !noteConflict.open) $('#mode').focus({preventScroll:true});
   readingOwner = {workspace:workspaceId,path,fingerprint:fingerprint(r.text),title:titleOf(r.text,path)};
@@ -493,7 +572,12 @@ async function openContextNote(path, reading = true, actionSource, ownsOrigin = 
     return false;
   }
 }
-async function openNote(path){try{if(await flush()){if(await load(path)) { $('#mode').focus(); }}}catch(e){notice(e.message);}}
+async function openNote(path) {
+  try {
+    if (await flush() && await load(path) && !noteConflict.open)
+      $(compactNotes && !readMode ? '#body' : '#mode').focus({preventScroll:true});
+  } catch (error) { notice(error.message); }
+}
 async function save() {
   if (saving) { if (!await saving) return false; return save(); }
   if (!dirty) return true;
@@ -773,6 +857,18 @@ async function revealCapturedNote(path) {
   try {
     const workspace = workspaceGeneration, originPage = pageGeneration;
     if (!await flush() || workspace !== workspaceGeneration || originPage !== pageGeneration) return;
+    if (compactNotes) {
+      const request = ++noteLoadRequest;
+      search.value = libraryScreen.search = '';
+      libraryScreen.offset = 0;
+      await validateReferences();
+      if (workspace !== workspaceGeneration || originPage !== pageGeneration || request !== noteLoadRequest) return;
+      if (await load(path, null, request) && !noteConflict.open) {
+        $('#body').focus();
+        $('#items').scrollTop = 0;
+      }
+      return;
+    }
     const origin = {browse: isLibraryView(view) ? libraryScreen.captureContext() : null, view, actionReturn: actions.returnToFocus, opener: document.activeElement, initiative: view === 'initiatives' ? initiatives.previous : null, action: view === 'actions' ? actions.previous : null, note: !$('#editor').hidden ? current : null, reading: readMode};
     focus.active = false; $('#search').hidden = false; view = 'notes'; selectNavigation('notes'); $('#search').setAttribute('aria-label', '搜索笔记'); actions.active = false; initiatives.active = false; hideInitiatives();
     $('#action-tools').hidden = true; $('#action-editor').hidden = true;
@@ -833,7 +929,7 @@ function closeShortTask() {
     } catch { notice('笔记已保存，但本机草稿未能清除。', true); }
   } else if (shortTask?.key && !discardShortDraft(shortTask)) return false;
   shortTask = null; shortDrawer.hide();
-  if (!document.activeElement?.getClientRects().length || document.activeElement === document.body) ($('#note-reference-open').getClientRects().length ? $('#note-reference-open') : $('#new')).focus({preventScroll: true});
+  if (!document.activeElement?.getClientRects().length || document.activeElement === document.body) ($('#note-reference-open').getClientRects().length ? $('#note-reference-open') : $(compactNotes ? '#new-note' : '#new')).focus({preventScroll: true});
   return true;
 }
 function shortTaskAdapter() {
@@ -985,6 +1081,9 @@ async function openCapture(initiative = null, opener = $('#new')) {
     }
   }
   const title = () => $('#capture-title'), body = () => $('#capture-body');
+  const fields = draft => compactNotes ? captureControls(draft).map(field => ({
+    ...field, help:undefined, placeholder:field.id === 'capture-title' ? '标题（可选）' : '写点什么，或粘贴图片…'
+  })) : captureControls(draft);
   const values = () => captureValues(shortForm, attempt);
   const repository = initiatives.repository;
   let linkedRevision = null;
@@ -1010,7 +1109,7 @@ async function openCapture(initiative = null, opener = $('#new')) {
       attempt = undefined;
       shortTask.interrupt = null;
       shortTask.temporary = true;
-      shortFields.show(captureControls(next.draft));
+      shortFields.show(fields(next.draft));
       bindFiles();
       shortTask.initial = shortInput();
       shortDrawer.setTitle('临时记录');
@@ -1019,9 +1118,9 @@ async function openCapture(initiative = null, opener = $('#new')) {
       body().focus();
     } catch { shortStatus.textContent = '无法另记一条，请保留窗口并重试。'; }
   }
-  openShortTask({title: initiative ? '新建工作笔记' : temporary ? '临时记录' : '随手记', opener, quickCapture: !initiative,
-    key, temporary, interrupt: !initiative && !temporary ? interruptCapture : null, controls: captureControls(),
-    values, submit: '创建笔记', save: async () => {
+  openShortTask({title: initiative ? '新建工作笔记' : temporary ? '临时记录' : compactNotes ? '新建笔记' : '随手记', opener, quickCapture: !initiative,
+    key, temporary, interrupt: !initiative && !temporary ? interruptCapture : null, controls: fields(),
+    values, submit: compactNotes ? '保存' : '创建笔记', save: async () => {
       if (!title().value.trim() && !body().value.trim()) { shortFields.set('capture-title',{invalid:true,error:'请填写标题或正文。'}); return false; }
       if (workspaceId !== rootKey) throw Error('工作区已切换，请重新打开。');
       // Create only after explicit submission; failed writes retain all input.
@@ -1066,6 +1165,7 @@ async function openCapture(initiative = null, opener = $('#new')) {
       };
     }});
   if (!initiative && window.webkit?.messageHandlers?.notes && shortTask?.key === key) bindFiles();
+  if (compactNotes && shortTask?.key === key) body().focus();
 }
 const noteInfo = drawer({id: 'note-info-drawer', title: '笔记信息与整理', onDismiss: () => flush()});
 noteInfo.panel.classList.add('note-task-sheet');
@@ -1236,7 +1336,7 @@ reader.on('back', async () => {
     return;
   }
   $('.app').classList.remove('editing'); $('#editor').hidden = true; $('#empty').hidden = false;
-  if (view === 'recent') void sidebar.refresh();
+  if (!compactNotes && view === 'recent') void sidebar.refresh();
   await libraryScreen.restore();
 });
 reader.on('mode', ()=>{setNoteMode(!readMode); if (!readMode) $('#body').focus();});
@@ -1353,7 +1453,7 @@ async function validateReferences(){if(!isLibraryView(view))return;try{await lib
 window.addEventListener('reference-change',validateReferences);
 window.addEventListener('focus', () => {
   validateReferences();
-  if (view === 'recent' && $('#editor').hidden) void sidebar.refresh();
+  if (view === 'recent' && (compactNotes || $('#editor').hidden)) void sidebar.refresh();
 });
 // Mac metadata fallback also catches nested changes missed by the root notification.
 if(window.webkit?.messageHandlers?.notes)setInterval(() => {

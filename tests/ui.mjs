@@ -1,4 +1,4 @@
-import {routePackagedPage} from './packaged-page.js';
+import {openFullWorkspace, routePackagedPage} from './packaged-page.js';
 import {showReaderDetails, enterNoteEditing} from './form-journeys.js';
 import {closeSavedAction, closeNoteInfo, captureNote, moveNote} from './form-journeys.js';
 import {readFile, writeFile, readdir, stat, mkdir, rename} from 'node:fs/promises';
@@ -53,7 +53,7 @@ try {
   });
   await page.addInitScript(() => { window.NotesNative = {request: async message => { const request = JSON.parse(message); window.nativeReply(request.id, await window.bridge(request)); if (request.cmd === 'actionQuery' && request.search === 'Only in workspace B') window.__heldQueryDelivered = true; }}; });
   await routePackagedPage(page);
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor();
   await page.getByRole('navigation', {name: '主导航'}).getByRole('button', {name: '行动', exact: true}).click();
   await page.getByText('还没有行动。', {exact: false}).waitFor();

@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import assert from 'node:assert/strict';
 import {mkdir, readFile, readdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -60,7 +61,8 @@ async function open(path = '') {
     }
     await route.fulfill({body:await readFile(join('build/web', name)), contentType:manifest[name]});
   });
-  await page.goto('https://notes.test/' + path);
+  if (path) await page.goto('https://notes.test/' + path);
+  else await openFullWorkspace(page);
   if (path) await page.evaluate(() => window.presentCapture('isolated'));
   else await page.locator('[data-view=notes]').click();
   return page;

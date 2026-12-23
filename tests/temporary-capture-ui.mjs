@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import assert from 'node:assert/strict';
 import {mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -191,7 +192,7 @@ async function exerciseAttachments(firstDraft) {
   await present(original);
   const main = await context.newPage();
   await main.setViewportSize({width:1180,height:800});
-  await main.goto('https://notes.test/');
+  await openFullWorkspace(main);
   await main.locator('#new').click();
   const drawer = main.locator('#note-task-drawer');
   await drawer.locator('.capture-previews img').waitFor();
@@ -265,7 +266,7 @@ async function exerciseAttachments(firstDraft) {
   // the edited draft to the panel before another save.
   const host = await context.newPage();
   await host.setViewportSize({width:1180,height:800});
-  await host.goto('https://notes.test/');
+  await openFullWorkspace(host);
   await host.locator('#new').click();
   const form = host.locator('#note-task-drawer');
   await form.getByRole('button', {name:'另记一条'}).click();
@@ -355,7 +356,7 @@ try {
   assert.equal(await readFile(join(first.root, temporary),'utf8'), '# 无标题\n\n' + b);
   const main = await context.newPage();
   await main.setViewportSize({width:1180,height:800});
-  await main.goto('https://notes.test/');
+  await openFullWorkspace(main);
   await main.locator('nav [data-view=notes]').click();
   await main.locator('#library-recent').click();
   await main.locator('#items [data-path="' + temporary + '"]').waitFor();

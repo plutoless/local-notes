@@ -1,4 +1,4 @@
-import {routePackagedPage} from './packaged-page.js';
+import {openFullWorkspace, routePackagedPage} from './packaged-page.js';
 import {activityJourney} from './initiative-activity-journey.js';
 import {showReaderDetails, enterNoteEditing} from './form-journeys.js';
 import {closeSavedAction, closeNoteInfo, captureNote, moveNote} from './form-journeys.js';
@@ -53,7 +53,7 @@ try {
   activeFixture = await storageFixture();
   try { await activityJourney(page, activeFixture, bridgeCalls, scan => { partialScan = scan; }); }
   finally { partialScan = null; await activeFixture.close(); activeFixture = fixture; }
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor();
   await page.locator('nav [data-view=focus]').click(); await page.getByRole('button', {name: '全部行动', exact: true}).click();
   await page.getByText('还没有行动。', {exact: false}).waitFor();

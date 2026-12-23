@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import {openToday} from './note-preview.js';
 import {enterNoteEditing} from './form-journeys.js';
 import {closeSavedAction, closeNoteInfo, captureNote, moveNote} from './form-journeys.js';
@@ -67,7 +68,7 @@ try {
   const evidenceDir = process.env.ISSUE86_EVIDENCE_DIR || 'build/validation/sync-ui';
   await mkdir(evidenceDir, {recursive:true});
   const startTime=performance.now();
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await openToday(page);
   const {ActionRepository} = await import('../web/actions.js');
   const {randomUUID} = await import('node:crypto');

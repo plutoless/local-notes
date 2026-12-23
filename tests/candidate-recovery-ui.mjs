@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import assert from 'node:assert/strict';
 import {readFile, rename, unlink, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -100,7 +101,7 @@ async function recoveryJourney(mode, labels, quota = 'none') {
     const card = label => page.getByRole('article', {name: '建议：' + label, exact: true});
     const recover = label => card(label).getByRole('button', {name: /^恢复已确认的决定/}).click();
     const receipt = (label, state) => card(label).getByText('处理决定：确认，' + state, {exact: true}).waitFor();
-    await page.goto('https://notes.test/');
+    await openFullWorkspace(page);
     if (mode === 'unavailable-store') {
       await page.locator('[data-view=notes]').click();
       await page.locator('#items [data-path="A.md"]').click();

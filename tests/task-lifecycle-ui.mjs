@@ -1,4 +1,4 @@
-import {routePackagedPage} from './packaged-page.js';
+import {openFullWorkspace, routePackagedPage} from './packaged-page.js';
 import {enterNoteEditing} from './form-journeys.js';
 import {readFile, writeFile, readdir, stat, mkdir, rename} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -78,7 +78,7 @@ try {
     await page.waitForFunction(before=>(window.readCompletions?.['reference.md']||0)>before,before);
     await enterNoteEditing(page);
   };
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.getByRole('heading',{name:'最近笔记',exact:true,level:1}).waitFor();
   await page.locator('[data-view=notes]').click();
   await openReference();

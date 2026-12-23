@@ -1,4 +1,4 @@
-import {routePackagedPage} from './packaged-page.js';
+import {openFullWorkspace, routePackagedPage} from './packaged-page.js';
 import {openToday} from './note-preview.js';
 import {showReaderDetails} from './form-journeys.js';
 import {readFile, writeFile, mkdir, rename} from 'node:fs/promises';
@@ -66,7 +66,7 @@ try {
   const actions = new ActionRepository(fixture.adapter); await actions.open();
   for(let i=0;i<7;i++) await actions.save({description:'保留重点行动与滚动上下文 '+i,status:'todo',plannedDate: localDay(), focusPosition:i+1});
   await mkdir(evidence,{recursive:true});
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await openToday(page);
   assert.equal(await page.locator('.recent-reading').count(),0);
   await page.locator('[data-view=notes]').click();

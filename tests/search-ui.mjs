@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import {openToday} from './note-preview.js';
 import {searchFocusJourney} from './search-focus-journey.js';
 import {execFileSync} from 'node:child_process';
@@ -38,7 +39,7 @@ try {
   });
   await page.addInitScript(() => { window.NotesNative = {request: async text => { const r = JSON.parse(text); window.nativeReply(r.id, await window.bridge(r)); }}; });
   await page.route('https://notes.test/**', async route => { const name = new URL(route.request().url()).pathname.slice(1) || 'index.html'; await route.fulfill({body: process.env.SEARCH_REACT_BASELINE && name === 'search-screen.js' ? execFileSync('git',['show','8ae4622f4a23033ec149038d9a370c9985a138e8:web/search-screen.js']) : process.env.SEARCH_FOCUS_PHASE === 'before' && ['style.css','search-screen.js'].includes(name) ? execFileSync('git',['show','a3a5e2943537480a6efe7780fa8e4ba8f86e9ca3:web/'+name]) : await readFile(new URL('../build/web/'+name, import.meta.url)), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'}); });
-  await page.goto('https://notes.test/'); await openToday(page);
+  await openFullWorkspace(page); await openToday(page);
   let releaseWorkspace; workspaceDelay = new Promise(resolve=>releaseWorkspace=resolve);
   await page.locator('#global-search-open').focus(); await page.keyboard.press('Meta+k');
   assert.equal(await page.locator('[data-scope=all]').getAttribute('aria-pressed'), 'true');

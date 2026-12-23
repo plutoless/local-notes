@@ -1,4 +1,4 @@
-import {routePackagedPage} from './packaged-page.js';
+import {openFullWorkspace, routePackagedPage} from './packaged-page.js';
 import {showReaderDetails, enterNoteEditing} from './form-journeys.js';
 import {closeSavedAction, closeNoteInfo, captureNote, moveNote} from './form-journeys.js';
 import {readFile, writeFile, readdir, stat, utimes, mkdir, rename, rm} from 'node:fs/promises';
@@ -51,7 +51,7 @@ try {
     await writeFile(join(fixture.root, note.path), note.text);
     await utimes(join(fixture.root, note.path), 1000, 1000);
   }
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.getByRole('heading', {name: '今天', exact: true, level: 2}).waitFor();
   await mkdir(evidence, {recursive:true});
   await page.locator('[data-view=notes]').click();

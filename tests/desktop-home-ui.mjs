@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import assert from 'node:assert/strict';
 import {mkdir, readFile, utimes, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -24,7 +25,7 @@ async function launch(storage) {
   page.on('pageerror', error => errors.push(error.message));
   await page.clock.install({time: new Date(2026, 5, 12, 15, 0)});
   await installNotePreview(page, storage);
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.getByRole('heading', {name: '最近笔记', exact: true}).waitFor();
   await page.locator('#items [data-path="reference.md"]').waitFor();
 }

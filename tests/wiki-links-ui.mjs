@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import {readFile, writeFile, mkdir, rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -52,7 +53,7 @@ try {
     ['other/Third.md', '# Wrong duplicate'],
   ]);
   for (const [name, text] of originals) { await mkdir(join(fixture.root,name,'..'),{recursive:true}); await writeFile(join(fixture.root,name),text); }
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.locator('[data-view=notes]').click();
   await page.locator('#items [data-path="reference.md"]').click();
   await page.locator('#reading').waitFor({state:'visible'});

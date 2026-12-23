@@ -198,6 +198,8 @@ def launch(directory, *, app=probe.APP, private='Private'):
         'REVIEW_PROBE':str(out), 'ORIGIN_PID':str(origin.pid if origin else -1)
     }, stdout=log, stderr=subprocess.STDOUT)
     probe.wait("!!document.querySelector('#new') && typeof window.releaseQuickCapture === 'function'")
+    probe.command("if (document.documentElement.classList.contains('notes-only')) document.querySelector('#show-workspace').click()")
+    probe.wait("!document.documentElement.classList.contains('notes-only')")
     assert registration() == 'occupied'
 
 

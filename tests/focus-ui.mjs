@@ -1,3 +1,4 @@
+import {openFullWorkspace} from './packaged-page.js';
 import {openToday} from './note-preview.js';
 import {dailyPlanJourney} from './daily-plan-journey.js';
 import {closeSavedAction, closeNoteInfo, captureNote, moveNote} from './form-journeys.js';
@@ -51,7 +52,7 @@ try {
     if (!Object.hasOwn(manifest, name)) return route.abort();
     await route.fulfill({body: await readFile(new URL(name, assets)), contentType: manifest[name]});
   });
-  await page.goto('https://notes.test/');
+  await openFullWorkspace(page);
   await page.locator('#items [data-path="reference.md"]').waitFor();
   await page.locator('#today-sidebar').getByText('今天还没有安排行动。', {exact:true}).waitFor();
   const homeReads = bridgeCalls.filter(c => ['list', 'read'].includes(c)).length;

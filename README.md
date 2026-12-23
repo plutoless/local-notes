@@ -8,6 +8,10 @@ Local Notes is a desktop app for Markdown notes and confirmed actions. It works 
 
 Open `dist/LocalNotes.app`. The Apple Silicon build uses an ad hoc signature and has not been notarized by Apple.
 
+On Mac, the default window shows a list of recent notes on the left and a writing pane on the right. Click a note to edit it. Changes save automatically. Press **Command–K** to search the list or **Command–N** to start a note. Press **Command–Return** to save the new note.
+
+The **今天** row previews the first planned action and counts up to seven, showing **7+** for longer plans. Open it for the full list and cross-day review. Use **•••** for bulk organization, project progress, AI review and sync inspection. Choose **完整工作区** for the full navigation or **返回简洁笔记** to return. This preference stays on this Mac. Changing layouts leaves your files, plans and drafts in place.
+
 Try the samples first. When ready, select a dedicated notes subdirectory in your synchronized folder. Avoid selecting a parent directory containing unrelated private data.
 
 Press **Control–Option–Command–N** in any Mac app to start or resume Quick Capture. Write in the body and press **Command–Return** to save a standalone Markdown note and return to the previous app. A title is optional. Switching away or pressing Escape hides the window and keeps the draft on this Mac, separate for each workspace. The in-app capture drawer resumes the same draft. **Command–K** still opens search in the main window.
@@ -20,7 +24,7 @@ Closing the main window leaves the shortcut active. Click the Dock icon to reope
 
 Confirmed actions start empty and are independent of Markdown checkboxes. Create and edit actions offline with To do, In progress, Waiting, Completed, and Canceled states; filter by state, reopen retired actions, and inspect immutable history. Actions have stable IDs, descriptions, optional initiative IDs, due dates and waiting conditions, and source references. A date is required before an unfinished action can appear overdue.
 
-Home opens with **最近笔记** (Recent Notes) beside the first seven Actions in **今天** (Today). Choose **查看今天** for a longer plan. From **全部行动**, select a To do or In progress Action for Today. This changes its planned day independently of its due date. The selected day and order travel with the workspace. If a second Mac was already open during file exchange, reopen the workspace to pick up the incoming plan.
+In the full workspace, Home opens with **最近笔记** (Recent Notes) beside the first seven Actions in **今天** (Today). Choose **查看今天** for a longer plan. From **全部行动**, select a To do or In progress Action for Today. This changes its planned day independently of its due date. The selected day and order travel with the workspace. If a second Mac was already open during file exchange, reopen the workspace to pick up the incoming plan.
 
 Earlier Current Focus selections appear in **待安排** in their existing order. Unfinished selections appear under **昨天未完成** or **更早未完成** until you choose to continue or leave them unplanned. Nothing rolls forward automatically.
 
