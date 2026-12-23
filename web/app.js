@@ -282,7 +282,7 @@ async function openSearchSource(result, origin, valid) {
     reader.set({html:renderMarkdown(source.text, {notePath:source.path, sourceLines: true, readOnly: true})});
     const query = globalSearch.input.value.trim();
     const matchOffset = source.position + Math.max(0, source.passage.toLowerCase().indexOf(query.toLowerCase()));
-    const line = source.text.slice(0, matchOffset).split('\n').length - 1;
+    const line = source.text.slice(0, matchOffset).split(/\r\n?|\n/).length - 1;
     const match = reader.highlight(line, query, (container,text,query) => globalSearch.highlight(container,text,query));
     match.scrollIntoView({block: 'center'}); match.focus({preventScroll: true});
   } else if (source.type === 'initiative') {
@@ -633,7 +633,7 @@ async function createReadingAction(passage, opener) {
     const start = Math.min(...lines), end = Math.max(...lines);
     const next = [...document.querySelectorAll('#reading [data-source-line]')].map(node => Number(node.dataset.sourceLine)).filter(line => line > end).sort((a,b) => a-b)[0];
     // Quote complete original blocks, never rendered text with Markdown stripped.
-    quote = (original.match(/[^\n]*(?:\n|$)/g) || []).slice(start, next).join('').replace(/\r?\n$/, '');
+    quote = (original.match(/[^\r\n]*(?:\r\n?|\n|$)/g) || []).slice(start, next).join('').replace(/(?:\r\n?|\n)$/, '');
     if (!quote || !original.includes(quote)) { notice('无法定位选段原文，请重新选择段落。'); return; }
     description = selected.text;
   }

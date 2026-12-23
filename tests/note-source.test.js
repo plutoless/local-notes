@@ -85,3 +85,35 @@ test('a single native undo can restore multiple consecutive backspaces', () => {
   source.edit(source.title,'B\nC',{start:1,end:1,inputType:'deleteContentBackward'});
   assert.equal(source.edit(source.title,source.body,{inputType:'historyUndo'}),original);
 });
+
+test('one native undo restores a mixed-ending intermediate edit, then undo and redo reach both ends', () => {
+  const initial = '# 标题\r\n\r\nA\nB\r\nC';
+  const source = noteSource(initial,'001.md');
+  const edit = (text, start, inputType) => source.edit(source.title, text, {start,end:start,inputType});
+  const undo = text => source.edit(source.title,text,{inputType:'historyUndo'});
+  const redo = text => source.edit(source.title,text,{inputType:'historyRedo'});
+  const marked = 'A\nB\nC!';
+  assert.equal(edit(marked,5,'insertText'),initial+'!');
+  edit('AB\nC!',2,'deleteContentBackward');
+  const deleted = edit('B\nC!',1,'deleteContentBackward');
+  assert.equal(undo(marked),initial+'!');
+  assert.equal(undo(source.body),initial);
+  assert.equal(redo(marked),initial+'!');
+  assert.equal(redo('B\nC!'),deleted);
+  assert.equal(undo(marked),initial+'!');
+  assert.equal(edit('A\nB\nC!?',6,'insertText'),initial+'!?');
+});
+
+test('a grouped replacement spans multiple different line endings, including redo to an edited state', () => {
+  const initial = '# T\r\n\r\na\nb\r\nc\rd!';
+  const source = noteSource(initial,'t.md');
+  const before = source.edit(source.title,'a\nb\nc\nd!!',{start:7,end:7,inputType:'insertText'});
+  let body = 'a\nb\nc\nd!!';
+  for (let i=6; i>1; i--) {
+    body = body.slice(0,i-1)+body.slice(i);
+    source.edit(source.title,body,{start:i,end:i,inputType:'deleteContentBackward'});
+  }
+  assert.equal(source.edit(source.title,'a\nb\nc\nd!!',{inputType:'historyUndo'}),before);
+  assert.equal(source.edit(source.title,body,{inputType:'historyRedo'}),'# T\r\n\r\nad!!');
+  assert.equal(source.edit(source.title,'a\nb\nc\nd!!',{inputType:'historyUndo'}),initial+'!');
+});

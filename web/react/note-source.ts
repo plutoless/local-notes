@@ -1,5 +1,5 @@
 export type BodyInput = {inputType?: string; start?: number; end?: number; caret?: number};
-type BreakChange = {start: number; before: string; after: string; removed: string[]; added: string[]};
+type SourceEdit = {start: number; before: string; after: string; line: number; removed: string[]; added: string[]};
 
 function range(body: string, next: string, input: BodyInput) {
   const delta = next.length - body.length;
@@ -31,7 +31,7 @@ function range(body: string, next: string, input: BodyInput) {
 const breakCount = (value: string) => value.match(/\n/g)?.length ?? 0;
 
 // Textareas expose LF offsets. Keep one original terminator per logical break,
-// with range patches only for edits involving a line break. The browser owns undo/redo.
+// with a journal of changed ranges only for mixed-ending documents.
 export function noteSource(text: string, path: string) {
   const header = text.match(/^((?:[ \t]*(?:\r\n|\r(?!\n)|\n))*)# ([^\r\n]+)((?:\r\n|\r(?!\n)|\n){0,2})/);
   const title = header?.[2] ?? path.split('/').at(-1)!.replace(/\.md$/i, '');
@@ -41,43 +41,52 @@ export function noteSource(text: string, path: string) {
   const originalBreaks: string[] = raw.match(/\r\n?|\n/g) ?? [];
   const uniform = originalBreaks.every(value => value === newline);
   let body = initial, breaks = originalBreaks;
-  const undo: BreakChange[] = [], redo: BreakChange[] = [];
+  const undo: SourceEdit[] = [], redo: SourceEdit[] = [];
+
+  function replaceBreaks(line: number, count: number, added: string[]) {
+    if (count || added.length) breaks = breaks.slice(0, line).concat(added, breaks.slice(line + count));
+  }
+
+  // One native undo can cover many edits, including ordinary characters on
+  // either side of a line break. Match the browser's resulting text before
+  // moving any entries, then replay all their terminators in the same order.
+  function replay(next: string, backwards: boolean) {
+    const history = backwards ? undo : redo;
+    let candidate = body;
+    for (let i = history.length - 1; i >= 0; i--) {
+      const {start, before, after} = history[i];
+      const from = backwards ? after : before, to = backwards ? before : after;
+      if (!candidate.startsWith(from, start)) break;
+      candidate = candidate.slice(0, start) + to + candidate.slice(start + from.length);
+      if (candidate !== next) continue;
+      while (history.length > i) {
+        const edit = history.pop()!;
+        if (backwards) replaceBreaks(edit.line, edit.added.length, edit.removed);
+        else replaceBreaks(edit.line, edit.removed.length, edit.added);
+        (backwards ? redo : undo).push(edit);
+      }
+      return true;
+    }
+    return false;
+  }
 
   function update(next: string, input: BodyInput) {
     if (uniform) return newline === '\n' ? next : next.replaceAll('\n', newline);
-    const backwards = input.inputType === 'historyUndo';
-    const history = backwards ? undo : input.inputType === 'historyRedo' ? redo : undefined;
-    // An undo may concern intervening typing. Only restore a patch for the
-    // exact inverse replacement, including ambiguous runs of blank lines.
-    const change = history?.at(-1);
-    if (history && change) {
-      const {start, before, after} = change;
-      const from = backwards ? after : before, to = backwards ? before : after;
-      if (body.startsWith(from, start) && next === body.slice(0, start) + to + body.slice(start + from.length)) {
-        const line = breakCount(body.slice(0, start));
-        const restore = backwards ? change.removed : change.added;
-        const count = backwards ? change.added.length : change.removed.length;
-        breaks = [...breaks.slice(0, line), ...restore, ...breaks.slice(line + count)];
-        history.pop();
-        (backwards ? redo : undo).push(change);
-        return serialize(next);
-      }
-    }
-    if (!history) redo.length = 0;
+    const history = input.inputType === 'historyUndo' || input.inputType === 'historyRedo';
+    if (history && replay(next, input.inputType === 'historyUndo')) return serialize(next);
+
+    // A programmatic replacement may have bypassed the browser's undo stack.
+    // Do not replay stale ranges against a different document state.
+    if (history) undo.length = 0;
+    redo.length = 0;
     const {start, end, nextEnd} = range(body, next, history ? {} : input);
     const before = body.slice(start, end), after = next.slice(start, nextEnd);
     const count = breakCount(before), added = Array<string>(breakCount(after)).fill(newline);
-    if (count || added.length) {
-      const line = breakCount(body.slice(0, start));
-      const removed = breaks.slice(line, line + count);
-      if (!history) undo.push({start, before, after, removed, added});
-      breaks = [...breaks.slice(0, line), ...added, ...breaks.slice(line + count)];
-    }
-    // Native undo may coalesce several backspaces into a single replacement.
-    // Restoring the loaded body must also restore its exact terminators.
-    const groupedUndo = backwards && (count > 0 || added.length > 0);
-    const restoredValue = !input.inputType && input.caret === undefined;
-    if (next === initial && (groupedUndo || restoredValue)) breaks = originalBreaks;
+    const line = count || added.length ? breakCount(body.slice(0, start)) : 0;
+    const removed = breaks.slice(line, line + count);
+    if (!history) undo.push({start, before, after, line, removed, added});
+    replaceBreaks(line, count, added);
+    if (next === initial && (history || (!input.inputType && input.caret === undefined))) breaks = originalBreaks;
     return serialize(next);
   }
 

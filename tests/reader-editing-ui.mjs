@@ -124,6 +124,66 @@ try {
     await reopen();
     assert.equal(await field.inputValue(),edited.replace(/\r\n?/g,'\n'));
   }
+  const loneCR = '# 标题\r\r正文\n# 第二节';
+  await writeFile(sourcePath,loneCR);
+  await page.reload(); await open();
+  await shot('lone-cr');
+  assert.equal(await page.getByRole('heading',{name:'标题',exact:true}).count(),1);
+  assert.equal(await page.getByRole('heading',{name:'第二节',exact:true}).count(),1);
+  assert.equal(await page.locator('#reading p').getAttribute('data-source-line'),'2');
+  assert.equal(await readFile(sourcePath,'utf8'),loneCR);
+  await page.locator('#mode').click();
+  assert.equal(await field.inputValue(),'正文\n# 第二节');
+  await select(2);
+  await page.keyboard.insertText('保留');
+  await saveFile(loneCR.replace('正文','正文保留'));
+  await reopen();
+  assert.equal(await field.inputValue(),'正文保留\n# 第二节');
+  console.log('PASS standalone CR title, paragraph and second heading stay aligned on read, edit and reopen');
+  // Engines can report the same two backspaces as one or two history steps.
+  // Check every intermediate draft the browser actually exposes.
+  const grouped = mixedTitle + 'A\nB\r\nC';
+  await writeFile(sourcePath,grouped);
+  await reopen();
+  await select(5);
+  await page.keyboard.insertText('!');
+  for (let i=0; i<4; i++) await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  assert.equal(await field.inputValue(),'B\nC!');
+  const draftText = () => page.evaluate(() => {
+    const key = Object.keys(localStorage).find(key => key.startsWith('draft:') && key.endsWith(':reference.md'));
+    return key ? JSON.parse(localStorage.getItem(key)).text : null;
+  });
+  const undoBackspaces = async () => {
+    await page.keyboard.press('ControlOrMeta+z');
+    if (await field.inputValue() === 'AB\nC!') {
+      assert.equal(await draftText(),mixedTitle+'AB\r\nC!');
+      await page.keyboard.press('ControlOrMeta+z');
+      return 2;
+    }
+    return 1;
+  };
+  const undoSteps = await undoBackspaces();
+  assert.equal(await field.inputValue(),'A\nB\nC!');
+  assert.equal(await draftText(),grouped+'!');
+  await field.press('ControlOrMeta+z');
+  assert.equal(await field.inputValue(),'A\nB\nC');
+  assert.equal(await draftText(),null);
+  assert.equal(await page.evaluate(()=>window.hasUnsavedChanges()),false);
+  await field.press('ControlOrMeta+Shift+z');
+  assert.equal(await draftText(),grouped+'!');
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  if (await field.inputValue() === 'AB\nC!') {
+    assert.equal(await draftText(),mixedTitle+'AB\r\nC!');
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+  }
+  assert.equal(await draftText(),mixedTitle+'B\r\nC!');
+  await undoBackspaces();
+  await saveFile(grouped+'!');
+  await reopen();
+  assert.equal(await field.inputValue(),'A\nB\nC!');
+  console.log('PASS undo and redo preserve intermediate draft bytes and clear dirty state on full undo, backspace undo steps:',undoSteps);
   const leading = '\n# 正式标题\n\n正文\n\n# 第二节';
   await writeFile(sourcePath,leading);
   await page.reload(); await open();

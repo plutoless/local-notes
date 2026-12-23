@@ -9,14 +9,20 @@ export function nextCodeFence(fence, line) {
 }
 export function tasksOf(text) {
   let fence = '';
-  return text.split('\n').flatMap((line, index) => {
+  return text.split(/\r\n?|\n/).flatMap((line, index) => {
     fence = nextCodeFence(fence, line);
     if (fence) return [];
     const m = line.match(/^(\s*[-*+] \[)([ xX])(\] )(.+?)(\r?)$/);
     return m ? [{line:index, done:m[2].toLowerCase()==='x', text:m[4]}] : [];
   });
 }
-export function toggleTask(text,index,done){const lines=text.split('\n');if(!tasksOf(text).some(t=>t.line===index))throw Error('待办位置已改变，请刷新');lines[index]=lines[index].replace(/^(\s*[-*+] \[)[ xX](\])/,(_,a,b)=>a+(done?'x':' ')+b);return lines.join('\n');}
+export function toggleTask(text, index, done) {
+  if (!tasksOf(text).some(task => task.line === index)) throw Error('待办位置已改变，请刷新');
+  // Capturing the separators preserves every original line ending on writeback.
+  const parts = text.split(/(\r\n?|\n)/);
+  parts[index * 2] = parts[index * 2].replace(/^(\s*[-*+] \[)[ xX](\])/, (_, a, b) => a + (done ? 'x' : ' ') + b);
+  return parts.join('');
+}
 export function withTitle(text,title){return /^# .+$/m.test(text)?text.replace(/^# .+$/m,()=>`# ${title}`):`# ${title}\n\n${text}`;}
 export function safePath(path){return !path.startsWith('/') && !path.includes('\\') && path.split('/').every(p=>p && p!=='.' && p!=='..' && !p.startsWith('.') && !['credentials','localnotesdata'].includes(p.toLowerCase())) && /\.md$/i.test(path);}
 export const escapeHTML=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -98,7 +104,7 @@ export function renderMarkdown(text, {readOnly = false, sourceLines = false, not
   const inline = line => inlineMarkdown(line, notePath, {buttons:attachments, targets});
   let list = '';
   const closeList = () => { const end = list ? `</${list}>` : ''; list = ''; return end; };
-  const lines = text.split(/\r?\n/), html = [];
+  const lines = text.split(/\r\n?|\n/), html = [];
   const push = (value, line) => html.push(sourceLines ? value.replace(/<(h[1-6]|p|li|label|blockquote|pre|div)(?=[ >])/, `<$1 data-source-line="${line}"`) : value);
   const tasks = new Map(tasksOf(text).map(task => [task.line, task]));
   for (let index = 0; index < lines.length; index++) {
