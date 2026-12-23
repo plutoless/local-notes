@@ -164,8 +164,10 @@ export const initiativeNoteCheck=(container:HTMLElement)=>view(container,Initiat
 export const initiativeActions=(container:HTMLElement)=>view(container,InitiativeActions);
 export const initiativeDecisions=(container:HTMLElement)=>view(container,InitiativeDecisions);
 export function mountInitiativeSource(row:HTMLElement,source:InitiativeSource){
+ // Whole-Note links already carry a fingerprint and have no quoted passage.
+ const requiresQuote = !source.fingerprint || Boolean(source.quote);
  const root=createRoot(row);
- flushSync(()=>root.render(<><label className="ui-field">Markdown 路径<Input required defaultValue={source.path}/></label><label className="ui-field">引用原文<Textarea rows={2} required defaultValue={source.quote}/></label><label className="ui-field">用途<select defaultValue={source.role}><option value="working-note">工作笔记</option><option value="reference">参考资料</option></select></label><Button className="quiet">移除关联</Button><span className="source-state" role="status"/><Button className="quiet source-open">打开来源</Button></>));
+ flushSync(()=>root.render(<><label className="ui-field">Markdown 路径<Input required defaultValue={source.path}/></label><label className="ui-field">引用原文<Textarea rows={2} required={requiresQuote} defaultValue={source.quote}/></label><label className="ui-field">用途<select defaultValue={source.role}><option value="working-note">工作笔记</option><option value="reference">参考资料</option></select></label><Button className="quiet">移除关联</Button><span className="source-state" role="status"/><Button className="quiet source-open">打开来源</Button></>));
  return ()=>flushSync(()=>root.unmount());
 }
 /** Consumes the delivered shared editor; there is no Initiative-owned Action form. */

@@ -12,9 +12,12 @@ export class LibraryScreen {
     this.library = new Library(native, () => { if (isActive()) this.render().catch(error => notice(error.message)); });
     this.order = 'current'; this.archives = 'include'; this.offset = 0; this.directory = '*'; this.topic = ''; this.search = ''; this.sequence = 0;
     this.desktop = Boolean(window.webkit?.messageHandlers?.notes) || navigator.platform.startsWith('Mac');
+    this.recentSelection = null;
     this.setupTopicDrawer();
     this.ui = libraryView($('#items'), $('#library-tools'), {
       filter: (key, value) => { this[key] = value; this.offset = 0; this.indexChanged = false; this.render(); },
+      toggleSelection: () => this.setRecentSelection(this.recentSelection ? null : new Map()),
+      classify: opener => this.openRecentLinks(opener),
       toggleRecent: async () => {
         this.switchCollection(this.order === 'recent' ? 'notes' : 'recent');
         $('#search').value = this.search;
@@ -33,6 +36,92 @@ export class LibraryScreen {
       page: direction => { this.offset = Math.max(0, this.offset + direction * 50); this.render(); }
     });
     this.controls();
+  }
+  setRecentSelection(selection) {
+    this.recentSelection = selection;
+    this.ui.selection(selection);
+    this.controls();
+  }
+  setupLinkDrawer() {
+    const dismiss = () => { if (!this.linkPending) this.closeRecentLinks(); };
+    this.linkDrawer = drawer({id: 'recent-link-drawer', title: '关联笔记', onDismiss: dismiss});
+    this.linkDrawer.panel.classList.add('note-task-sheet');
+    this.linkForm = taskFormView(this.linkDrawer.body, this.linkDrawer.footer, {
+      id: 'recent-link-form', statusId: 'recent-link-status', errorId: 'recent-link-error',
+      cancel: dismiss, submitLabel: '确认关联'
+    });
+  }
+  closeRecentLinks() {
+    if (!this.linkSession) return;
+    this.linkSession = null;
+    this.linkDrawer.hide();
+    const {form} = this.linkForm;
+    form.onsubmit = form.onchange = null;
+    this.ui.linkFields(form, null);
+  }
+  linkTask() {
+    return {label: '关联笔记', dirty: () => false, pending: () => this.linkPending, close: () => this.closeRecentLinks()};
+  }
+  async openRecentLinks(opener) {
+    if (!this.recentSelection?.size) return;
+    if (!this.linkDrawer) this.setupLinkDrawer();
+    const session = this.linkSession = {};
+    const workspaceId = this.library.workspaceId, notes = [...this.recentSelection.values()];
+    const {form, status, error, submit} = this.linkForm;
+    const current = () => session === this.linkSession && workspaceId === this.library.workspaceId;
+    error.replaceChildren();
+    submit.disabled = true;
+    status.textContent = '正在载入事项和主题…';
+    this.linkDrawer.open(status, opener);
+    try {
+      const initiatives = await this.recentInitiatives();
+      if (!current()) return;
+      const available = async repository => {
+        const {visible} = await repository.serialize(() => repository.recover({includeVisible: true}));
+        return visible.filter(record => !record.syncState && record.status !== 'ended');
+      };
+      const [projects, topics] = await Promise.all([available(initiatives), available(this.library.topics)]);
+      if (!current()) return;
+      this.ui.linkFields(form, {notes, initiatives: projects, topics});
+      status.textContent = projects.length || topics.length
+        ? '可同时选择事项和主题。原文件和已有的关联都会保留。'
+        : '请先在「事项」或「笔记库」中创建事项或主题。';
+      const choices = () => Object.fromEntries(new FormData(form));
+      form.onchange = () => {
+        const {initiativeId, topicId} = choices();
+        submit.disabled = !initiativeId && !topicId;
+      };
+      form.onsubmit = event => {
+        event.preventDefault();
+        if (!current() || submit.disabled || this.linkPending) return;
+        const targets = choices();
+        form.inert = true; submit.disabled = true; error.replaceChildren();
+        this.linkDrawer.footer.inert = this.linkDrawer.close.disabled = true;
+        status.textContent = '正在保存关联…';
+        this.linkPending = this.library.linkRecent(notes, {workspaceId, initiatives, ...targets}).then(() => {
+          if (!current()) return;
+          this.closeRecentLinks();
+          this.setRecentSelection(null);
+          $('#recent-select')?.focus({preventScroll: true});
+          this.notice(`已关联 ${notes.length} 篇笔记。`, true);
+        }).catch(failure => {
+          if (!current()) return;
+          status.textContent = '';
+          feedback(error, failure.userMessage || '关联未全部完成，已保存的关联仍保留。可重试或返回重新选择。', failure.userMessage ? '' : failure.message);
+          error.focus();
+          submit.disabled = false;
+        }).finally(() => {
+          this.linkPending = null;
+          this.linkDrawer.footer.inert = this.linkDrawer.close.disabled = form.inert = false;
+        });
+      };
+      if (document.activeElement === status) form.querySelector('select:enabled')?.focus();
+    } catch (failure) {
+      if (!current()) return;
+      status.textContent = '';
+      feedback(error, '无法载入关联目标，请关闭后重试。', failure.message);
+      error.focus();
+    }
   }
   setupTopicDrawer() {
     this.topicDrawer = drawer({id: 'topic-drawer', title: '新建主题', onDismiss: () => this.leaveTopic()});
@@ -192,7 +281,15 @@ export class LibraryScreen {
     const list = $('#items');
     const prefix = this.directory === '*' || this.directory === '' ? '' : this.directory + '/';
     const directories = !this.search && this.offset === 0 && this.directory !== '*' ? [...new Set((this.library.directories || []).filter(path => (path + '/_').startsWith(prefix) && (path + '/_').slice(prefix.length).includes('/')).map(path => prefix + path.slice(prefix.length).split('/')[0]))].sort() : [];
-    this.ui.rows({recent, notes: result.notes.map(note => ({...note, archived: archivedPath(note.path)})), directories, root: !recent && !this.search && this.offset === 0 && this.directory === '*', selectedPath: this.selectedPath,
+    this.ui.rows({recent, selection: recent ? this.recentSelection : null,
+      toggle: note => {
+        const selection = this.recentSelection;
+        if (!selection) return;
+        if (selection.has(note.path)) selection.delete(note.path);
+        else selection.set(note.path, note);
+        this.setRecentSelection(selection);
+      },
+      notes: result.notes.map(note => ({...note, archived: archivedPath(note.path)})), directories, root: !recent && !this.search && this.offset === 0 && this.directory === '*', selectedPath: this.selectedPath,
       empty: !result.notes.length && !this.library.running ? (this.failed || this.library.warnings?.length ? '目录暂不可用，请检查目录后刷新。' : this.search ? '没有找到匹配的笔记。请换个关键词或清除搜索。' : this.archives !== 'include' ? '当前归档范围内没有符合条件的笔记。可切换「归档范围」或清除筛选。' : this.topic === 'uncategorized' ? '没有未分类的笔记。可切换到「全部主题」。' : this.topic ? '这个主题下还没有笔记。打开笔记后可在「笔记信息与整理」中关联主题。' : this.directory !== '*' ? '此目录下没有符合条件的笔记。可返回上一级目录或清除筛选。' : paths ? '还没有收藏的笔记。打开笔记，在「笔记信息与整理」中收藏。' : '笔记库为空。使用「随手记」创建第一篇笔记，或选择已有笔记目录。') : '',
       browse: directory => { this.directory = directory; this.offset = 0; return this.render(); },
       open: async path => {
@@ -210,10 +307,11 @@ export class LibraryScreen {
   }
   controls() {
     $('.app').classList.toggle('recent-notes', this.isActive() && this.order === 'recent');
-    this.ui.controls({showRecent: this.desktop && this.collection !== 'favorites', order: this.order, archives: this.archives, topic: this.topic, topics: this.library.records || [], directory: this.directory,
+    this.ui.controls({selectionCount: this.recentSelection?.size, showRecent: this.desktop && this.collection !== 'favorites', order: this.order, archives: this.archives, topic: this.topic, topics: this.library.records || [], directory: this.directory,
       progress: this.progress || '', detail: this.detail, count: this.count || '', refreshing: Boolean(this.refreshing), previous: Boolean(this.previous), next: Boolean(this.next)});
   }
   switchCollection(next) {
+    this.recentSelection = null;
     this.sequence++;
     this.collection = next;
     this.collectionContexts ||= new CollectionContexts();

@@ -1,5 +1,5 @@
-import {ActionRepository, validateAction, withRecordChange} from './actions.js';
-import {allRecords, fingerprint} from './initiatives.js';
+import {ActionRepository, validateAction, withRecordChange, storageReceiptTimeout} from './actions.js';
+import {allRecords, fingerprint, withNoteLinkChange} from './initiatives.js';
 import {titleOf, safePath} from './core.js';
 
 function moveFavoritePath(paths, from, to) {
@@ -259,15 +259,65 @@ export class Library {
     }
     catch (error) { error.record = saved.record; error.revisionSaved = true; throw error; }
   }
+  async refreshTopicLinks(notes, workspaceId) {
+    const records = await allRecords(this.topics);
+    if (workspaceId !== this.workspaceId) throw Error('Workspace changed during classification');
+    this.records = records;
+    for (const {path} of notes) {
+      const topics = records.filter(t => t.sources.some(s => s.path === path)).map(t => t.entityId).join(',');
+      if ((await this.adapter('referenceTags', {workspaceId, path, topics})).changed) this.revision++;
+    }
+    this.changed();
+  }
+  async linkRecent(selection, {workspaceId, initiatives, initiativeId, topicId}) {
+    const invalid = userMessage => Object.assign(Error(userMessage), {userMessage});
+    const notes = [...new Map(selection.map(note => [note.path, note])).values()];
+    if (!notes.length || (!initiativeId && !topicId)) throw invalid('请选择笔记和关联目标。');
+    const checkWorkspace = () => {
+      if (!workspaceId || workspaceId !== this.workspaceId || workspaceId !== this.topics.workspaceId ||
+          (initiativeId && workspaceId !== initiatives.workspaceId)) throw invalid('笔记目录已切换，请重新选择。');
+    };
+    return withNoteLinkChange(workspaceId, async () => {
+      checkWorkspace();
+      // Recover both owners before writing either. A retry may already have one or both revisions.
+      const destinations = [];
+      for (const [repository, entityId] of [[initiatives, initiativeId], [this.topics, topicId]]) {
+        if (!entityId) continue;
+        const {current} = await repository.serialize(() => repository.recover({entityId, timeoutMs: storageReceiptTimeout}));
+        checkWorkspace();
+        if (!current || current.deleted || current.syncState || current.status === 'ended') {
+          throw invalid('关联目标已结束或暂不可用，请重新选择。');
+        }
+        destinations.push([repository, current]);
+      }
+      for (const {path, fingerprint: selected} of notes) {
+        if (!safePath(path)) throw invalid('笔记路径无效。');
+        let source;
+        try { source = await this.adapter('read', {workspaceId, path}, storageReceiptTimeout); }
+        catch { throw invalid('无法读取笔记，请检查文件后重试：' + path); }
+        checkWorkspace();
+        if (typeof source?.text !== 'string' || fingerprint(source.text) !== selected) throw invalid('笔记已更改，请刷新后重新选择：' + path);
+      }
+      for (const [repository, record] of destinations) {
+        const existing = new Set(record.sources.map(s => s.path));
+        const added = notes.filter(n => !existing.has(n.path)).map(({path, fingerprint}) =>
+          ({path, fingerprint, quote: '', ...(record.entityType === 'initiative' ? {role: 'reference'} : {})}));
+        if (!added.length) continue;
+        await repository.save({...record, sources: [...record.sources, ...added]}, record, null, false, checkWorkspace,
+          {timeoutMs: storageReceiptTimeout});
+        checkWorkspace();
+      }
+      // Rebuild tags even on a no-op retry after an interrupted index update.
+      if (topicId) await this.refreshTopicLinks(notes, workspaceId);
+    });
+  }
   async link(topic, note, linked) {
     const sources = topic.sources.filter(source => source.path !== note.path);
     if (linked) sources.push({path: note.path, quote: '', fingerprint: note.fingerprint});
     let committed = false;
     try {
       await this.topics.save({...topic, sources}, topic); committed = true;
-      this.records = await allRecords(this.topics);
-      if ((await this.request('referenceTags', {path: note.path, topics: this.records.filter(t => t.sources.some(s => s.path === note.path)).map(t => t.entityId).join(',')})).changed) this.revision++;
-      this.changed();
+      await this.refreshTopicLinks([note], topic.workspaceId);
     } catch (error) {
       // A persisted association needs index recovery, not another stale-parent save.
       error.associationSaved = committed || Boolean(error.revisionSaved); throw error;

@@ -2,10 +2,12 @@ import type {KeyboardEvent} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {Button} from './components';
+import {Field, FieldLabel, FieldDescription} from './ui/field';
 import type {LibraryControlsModel, LibraryCallbacks, LibraryNote} from './library-model';
 function Controls({model, callbacks}: {model:LibraryControlsModel; callbacks:LibraryCallbacks}) {
   const {order, archives, topic, topics, directory, count, progress, detail, refreshing, previous, next} = model;
   const recent = order === 'recent';
+  const selecting = recent && model.selectionCount !== undefined;
   return <>
     {!recent && <div className="library-filter-group" role="group" aria-label="笔记筛选与管理">
       <label className="library-browse-control">排序
@@ -30,10 +32,18 @@ function Controls({model, callbacks}: {model:LibraryControlsModel; callbacks:Lib
       </div>
     </div>}
     <div className="library-location-group" role="group" aria-label="笔记库导航">
-      {model.showRecent && <Button id="library-recent" className="quiet ui-compact" onClick={callbacks.toggleRecent}>
+      {recent && model.showRecent && <Button id="recent-select" className="quiet ui-compact" onClick={callbacks.toggleSelection}>
+        {selecting ? '取消多选' : '多选'}
+      </Button>}
+      {selecting && <>
+        <span id="library-location" role="status">已选 {model.selectionCount} 篇</span>
+        <Button id="recent-link" className="quiet ui-compact" disabled={!model.selectionCount}
+          onClick={event=>callbacks.classify(event.currentTarget)}>关联到…</Button>
+      </>}
+      {model.showRecent && !selecting && <Button id="library-recent" className="quiet ui-compact" onClick={callbacks.toggleRecent}>
         {recent ? '返回笔记库' : '最近笔记'}
       </Button>}
-      {recent ? <span id="library-location">按创建或修改时间排列</span> : <>
+      {recent ? !selecting && <span id="library-location">按创建或修改时间排列</span> : <>
         <span id="library-location">{directory==='*'?'全部目录':directory||'/'}</span>
         <Button id="library-back" className="quiet ui-compact" disabled={directory==='*'} onClick={callbacks.parent}>上一级目录</Button>
       </>}
@@ -73,8 +83,8 @@ function recentTime(modified: number) {
   return date.toLocaleDateString('zh-CN', {year: date.getFullYear() === today.getFullYear() ? undefined : 'numeric', month: 'numeric', day: 'numeric'});
 }
 
-interface RowsModel {recent?: boolean; notes:LibraryNote[]; directories:string[]; selectedPath?:string; empty:string; root:boolean; open:(path:string)=>void; browse:(path:string)=>void}
-export function LibraryRows({recent,notes,directories,selectedPath,empty,root,open,browse}:RowsModel) {
+interface RowsModel {recent?: boolean; selection?: ReadonlyMap<string, LibraryNote>|null; toggle?: (note:LibraryNote)=>void; notes:LibraryNote[]; directories:string[]; selectedPath?:string; empty:string; root:boolean; open:(path:string)=>void; browse:(path:string)=>void}
+export function LibraryRows({recent,selection,toggle,notes,directories,selectedPath,empty,root,open,browse}:RowsModel) {
   return <>
     {(root || directories.length > 0) && <div className="library-directory-links" role="group" aria-label="浏览目录">
       {root&&<Button className="quiet ui-compact" busyOnAction onClick={()=>browse('')}>浏览目录</Button>}
@@ -82,10 +92,12 @@ export function LibraryRows({recent,notes,directories,selectedPath,empty,root,op
     </div>}
     {empty&&<p className="no-items library-empty" role="status">{empty}</p>}
     {notes.map(note=>{
-      const selected = note.path === selectedPath;
+      const selected = !selection && note.path === selectedPath;
+      const checked = selection?.has(note.path);
       return <Button key={note.path} data-path={note.path} className={`quiet ui-row card library-note-row${selected?' selected':''}`}
         title={recent ? note.path : undefined} onKeyDown={recent ? navigateRecent : undefined}
-        aria-current={selected?'true':undefined} onClick={()=>open(note.path)}>
+        aria-current={selected?'true':undefined} aria-pressed={checked} onClick={()=>selection ? toggle?.(note) : open(note.path)}>
+        {selection && <span className="recent-check" aria-hidden="true">{checked ? '✓' : ''}</span>}
         <h3>{note.title}</h3>
         <p>{note.excerpt||'暂无正文摘要'}</p>
         <span className="library-note-meta">
@@ -98,8 +110,39 @@ export function LibraryRows({recent,notes,directories,selectedPath,empty,root,op
   </>;
 }
 
+interface LinkFields {
+  notes: LibraryNote[];
+  initiatives: {entityId:string; title:string}[];
+  topics: LibraryControlsModel['topics'];
+}
+function RecentLinkFields({notes, initiatives, topics}:LinkFields) {
+  return <>
+    <Field>
+      <FieldLabel htmlFor="recent-initiative">事项</FieldLabel>
+      <select id="recent-initiative" name="initiativeId" disabled={!initiatives.length}>
+        <option value="">{initiatives.length ? '不关联事项' : '暂无可关联的事项'}</option>
+        {initiatives.map(item=><option value={item.entityId} key={item.entityId}>{item.title}</option>)}
+      </select>
+      <FieldDescription>新关联的笔记会出现在事项的「参考资料」中。</FieldDescription>
+    </Field>
+    <Field>
+      <FieldLabel htmlFor="recent-topic">主题</FieldLabel>
+      <select id="recent-topic" name="topicId" disabled={!topics.length}>
+        <option value="">{topics.length ? '不关联主题' : '暂无可关联的主题'}</option>
+        {topics.map(item=><option value={item.entityId} key={item.entityId}>{item.description}</option>)}
+      </select>
+    </Field>
+    <section className="note-info-section">
+      <h3>已选 {notes.length} 篇笔记</h3>
+      {notes.map(note=><div className="recent-link-note" key={note.path}>
+        {note.title}<div className="note-info-help">{note.path}</div>
+      </div>)}
+    </section>
+  </>;
+}
+
 export function libraryView(container:HTMLElement, tools:HTMLElement, callbacks:LibraryCallbacks) {
-  const controls=createRoot(tools); let rows:Root|null=null;
+  const controls=createRoot(tools); let rows:Root|null=null, fields:Root|null=null; let rowModel:RowsModel|null=null;
   return {
     controls(model:LibraryControlsModel) {
       const focused=document.activeElement instanceof HTMLElement ? document.activeElement.id : '';
@@ -107,7 +150,14 @@ export function libraryView(container:HTMLElement, tools:HTMLElement, callbacks:
       const control=focused&&tools.querySelector<HTMLButtonElement>('#'+focused);
       if(['library-previous','library-next'].includes(focused)&&control&&control.disabled) (tools.querySelector<HTMLButtonElement>('#library-previous:not(:disabled)') || tools.querySelector<HTMLButtonElement>('#library-next:not(:disabled)') || tools.querySelector<HTMLButtonElement>('#library-refresh:not(:disabled)'))?.focus({preventScroll:true});
     },
-    rows(model:RowsModel) {rows ||= createRoot(container); flushSync(()=>rows!.render(<LibraryRows {...model}/>));},
-    release() {if(rows){flushSync(()=>rows!.unmount());rows=null;}}
+    rows(model:RowsModel) {rowModel=model; rows ||= createRoot(container); flushSync(()=>rows!.render(<LibraryRows {...model}/>));},
+    selection(selection?:RowsModel['selection']) {
+      if (rowModel) this.rows({...rowModel, selection});
+    },
+    linkFields(form:HTMLFormElement, model:LinkFields|null) {
+      fields ||= createRoot(form);
+      flushSync(()=>fields!.render(model && <RecentLinkFields {...model}/>));
+    },
+    release() {if(rows){flushSync(()=>rows!.unmount());rows=null;rowModel=null;}}
   };
 }

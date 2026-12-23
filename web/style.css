@@ -1110,3 +1110,31 @@ body:has(#action-drawer[open]) .search-return-shell { display: none; }
 }
 .paragraph-preview strong { font-weight: inherit; -webkit-text-stroke: .65px; }
 .paragraph-preview code { font: inherit; background: var(--selected); border-radius: 3px; }
+
+/* Recent Notes selection is separate from the current reader location. */
+.recent-notes.editing #recent-select { display: none; }
+.recent-notes #items .library-note-row[aria-pressed] {
+  position: relative;
+  padding-inline-start: 44px;
+}
+.recent-notes #items .library-note-row[aria-pressed="true"] {
+  background: var(--workspace-current);
+  color: var(--workspace-current-text);
+}
+.recent-check {
+  position: absolute;
+  inset: 15px auto auto 12px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 14px;
+  line-height: 1;
+}
+[aria-pressed="true"] > .recent-check { background: var(--accent); border-color: var(--accent); color: white; }
+#library-tools #recent-link:enabled { color: white; --control-fill: var(--accent); }
+#library-tools #recent-link:enabled:hover { --control-fill: var(--accent-hover); }
+#recent-link-form > * { min-width: 0; }
+.recent-link-note { border-top: 1px solid var(--divider); padding-block: 8px; }

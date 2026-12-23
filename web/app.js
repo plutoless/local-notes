@@ -102,6 +102,10 @@ const actions = new ActionScreen(notice);
 actions.owner = () => `${workspaceGeneration}:${pageGeneration}:${view}`;
 const initiatives = new InitiativeScreen(actions, notice, path => openLinkedNote(path), openCapture,
   () => libraryScreen.library.sourceInventory(), () => flush());
+libraryScreen.recentInitiatives = async () => {
+  await prepareInitiatives();
+  return initiatives.repository;
+};
 reader.initiative(
   opener => initiatives.edit(initiatives.previous, true, null, opener).catch(error => notice(error.message)),
   opener => initiatives.createAction(opener).catch(error => notice(error.message))
@@ -488,6 +492,7 @@ function activeTask() {
   // editors remain private and never participate in this decision.
   if (organize.settingsDrawer.panel.open) return organize.settingsTask();
   if (shortDrawer.panel.open) return shortTaskAdapter();
+  if (libraryScreen.linkDrawer?.panel.open) return libraryScreen.linkTask();
   if (libraryScreen.topicDrawer.panel.open) return libraryScreen.topicTask();
   if (actions.drawer.panel.open) return actions.task();
   if (initiatives.drawer.panel.open) return initiatives.task();
