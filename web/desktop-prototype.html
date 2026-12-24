@@ -1,9 +1,9 @@
 <!doctype html>
-<!-- Throwaway desktop prototype. Which of five layouts best balances fast writing with a visible Today plan?
+<!-- Throwaway desktop prototype. Can the expanded month in A filter recents without interrupting writing?
      Open this file directly with ?variant=A through E. Mock data is shared in memory only. -->
 <html lang="zh-CN">
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>拾记 · 五种桌面设计</title>
+  <title>拾记 · 日历双栏</title>
   <style>
     * {
       box-sizing: border-box;
@@ -384,6 +384,7 @@
       color: #e3a54c;
     }
     #viewport {
+      overflow: clip;
       position: relative;
       margin: auto;
     }
@@ -461,7 +462,7 @@
       font-size: 13px;
       margin-top: 20px;
     }
-    #app {
+    #viewport {
       border-radius: 14px;
       box-shadow:
         0 1px 3px #0002,
@@ -600,6 +601,223 @@
       height: 32px;
       width: 32px;
       padding: 0;
+    }
+
+    /* A — a calendar that filters the sidebar independently of the editor. */
+    #app.A {
+      --ink: #2e302e;
+      --muted: #7c7973;
+      --line: #e7e3dc;
+      --bg: #f8f6f1;
+      --accent: #b64e2c;
+      --light: #f9e9dd;
+    }
+    .A .leftA {
+      background: var(--bg);
+      width: 338px;
+    }
+    .A .leftA .heading {
+      height: 65px;
+    }
+    .A .leftA .search {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: none;
+      margin: 0 20px 10px;
+    }
+    .leftA .search input {
+      width: 0;
+      flex: 1;
+      outline: none;
+    }
+    .leftA .search:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--light);
+    }
+    .leftA .search input::placeholder {
+      color: var(--muted);
+    }
+    .leftA .search input:not(:placeholder-shown) + kbd {
+      display: none;
+    }
+    .A .leftA .today {
+      background: #f5e8dc;
+      color: #8c3c22;
+      padding: 10px 12px;
+      margin: 0 20px 4px;
+    }
+    .A .leftA .today:hover {
+      background: #f4dfce;
+    }
+    .A .leftA .today .pill {
+      color: #a13c1f;
+      background: #fff9f1;
+    }
+    .A .heading.main {
+      border-color: var(--line);
+    }
+    .A [contenteditable] {
+      white-space: pre-wrap;
+    }
+    .A .leftA .foot {
+      height: 48px;
+      flex: none;
+    }
+    .A .listA {
+      padding: 2px 12px 12px;
+    }
+    .A .listA button {
+      padding: 11px 13px;
+      gap: 3px;
+    }
+    .A .listA button small {
+      white-space: nowrap;
+    }
+    .A .listA .selected {
+      box-shadow:
+        0 1px 5px #49382e09,
+        0 0 0 1px #e9e2d8;
+    }
+    .A .listA button:not(.selected):hover {
+      background: #eeeae2;
+    }
+    .A .listA button p {
+      color: #77726c;
+    }
+    .A .listA .empty {
+      text-align: center;
+      margin: 42px auto 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    #monthView {
+      margin: 0 20px 13px;
+    }
+    #monthView .row {
+      height: 36px;
+      gap: 3px;
+    }
+    #monthView .row button {
+      height: 28px;
+      font-size: 13px;
+      border-radius: 6px;
+    }
+    #monthView .row .icoBtn {
+      width: 27px;
+    }
+    #monthView .row .ico {
+      width: 16px;
+      height: 16px;
+    }
+    #monthView .row .monthTitle {
+      font-size: 15px;
+      font-weight: 600;
+      padding: 0 5px;
+    }
+    .monthTitle[aria-expanded='false'] .ico {
+      transform: rotate(-90deg);
+    }
+    #monthView .goToday {
+      padding: 0 7px;
+      color: var(--accent);
+    }
+    .monthDays {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      align-items: center;
+      justify-items: center;
+      row-gap: 2px;
+      font-variant-numeric: tabular-nums;
+    }
+    .monthDays small {
+      font-size: 12px;
+      line-height: 24px;
+    }
+    .monthDays button,
+    .monthDays span {
+      width: 30px;
+      height: 30px;
+      display: grid;
+      place-items: center;
+      position: relative;
+      border-radius: 50%;
+      font-size: 13px;
+      line-height: 1;
+    }
+    .monthDays span {
+      color: #c5bfb6;
+    }
+    .monthDays button.hasNotes::after {
+      content: '';
+      position: absolute;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: var(--accent);
+      bottom: 2px;
+      left: 13px;
+    }
+    .monthDays button[aria-current='date'] {
+      font-weight: 650;
+      color: var(--accent);
+      box-shadow: inset 0 0 0 1px #d18264;
+    }
+    .monthDays button[aria-pressed='true'],
+    .monthDays.idle button[aria-current='date'] {
+      color: white;
+      background: var(--accent);
+      box-shadow: none;
+    }
+    .monthDays button[aria-pressed='true']::after,
+    .monthDays.idle button[aria-current='date']::after {
+      background: white;
+    }
+    #noteScope {
+      height: 42px;
+      flex: none;
+      margin: 0 24px;
+      gap: 7px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    #noteScope .text {
+      font-size: 13px;
+      gap: 3px;
+      padding: 4px;
+    }
+    #noteScope .ico {
+      width: 14px;
+      height: 14px;
+    }
+    .writingMode {
+      padding: 6px 10px;
+      font-size: 13px;
+      border-radius: 7px;
+      color: var(--muted);
+      gap: 6px;
+    }
+    .writingMode .ico {
+      width: 17px;
+      height: 17px;
+    }
+    .writingMode:hover {
+      color: var(--ink);
+    }
+    .D .writingMode {
+      color: var(--ink);
+    }
+    .D .writingMode kbd {
+      font:
+        11px -apple-system,
+        sans-serif;
+      border: 1px solid var(--line);
+      padding: 2px 5px;
+      border-radius: 4px;
+      color: var(--muted);
+    }
+    #app.D [contenteditable] {
+      white-space: pre-wrap;
     }
 
     /* B — calendar journal */
@@ -1516,7 +1734,7 @@
       app = $('#app');
     const esc = (s) =>
       String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-    const names = { A: '轻盈双栏', B: '日历手帐', C: '灵感画廊', D: '沉浸写作', E: '项目工作台' };
+    const names = { A: '日历双栏', B: '日历手帐', C: '灵感画廊', D: '沉浸写作', E: '项目工作台' };
     let v = (new URL(location.href).searchParams.get('variant') || 'A').toUpperCase();
     if (!Object.hasOwn(names, v)) v = 'A';
     const paths = {
@@ -1682,7 +1900,7 @@
   <div class="body">${edit('body', n.body)}
   ${
     n.id === 0
-      ? `${dark ? edit('line', line, 'blockquote') : ''}${edit('section', section, 'h3')}${edit('extra', extra)}
+      ? `${dark && !focused ? edit('line', line, 'blockquote') : ''}${edit('section', section, 'h3')}${edit('extra', extra)}
   <h3 id="todo-title">出发前</h3>${linkedTasks.map((t) => task(t)).join('')}`
       : ''
   }</div>`;
@@ -1694,30 +1912,119 @@
         'docrow',
       );
     }
-    function VariantA() {
-      let last;
-      return `<aside class="leftA col"><div class="heading">${lights}${brand}${gap}${add('')}</div>${search()}${today(true)}
- <div class="listA scroll grow">${notes
-   .map((n) => {
-     const start = last !== n.day;
-     last = n.day;
-     return (
-       (start
-         ? `<div class="group">${n.day === 24 ? '今天' : n.day === 23 ? '昨天' : '12 月 ' + n.day + ' 日'}</div>`
-         : '') +
-       btn(
-         'note:' + n.id,
-         `<div class="row"><strong class="truncate">${esc(n.title)}</strong>${gap}<small>${n.time}</small></div><p class="truncate">${esc(n.body)}</p>`,
-         n.id === selected ? 'selected' : '',
-       )
-     );
-   })
-   .join('')}</div>
- <div class="foot row">${I('folder')}我的笔记 ${gap}${ib('more', 'setting', '工作区工具')}</div></aside>
- <main class="editor grow col"><div class="heading main">${ib('search', 'book', '笔记库')}<span class="muted small">全部笔记</span>${I('next')}<span class="small">${esc(note().tag)}</span>${gap}${actions()}</div>
- <div class="scroll grow"><article class="page">${paper(note())}</article></div>
- <div class="foot row">${receipt()}${gap}${ib('focus', 'eye', '进入沉浸写作')}</div></main>`;
+
+    const sampleMonth = 2026 * 12 + 11;
+    let visibleMonth = sampleMonth,
+      pickedDay = 0,
+      folded = false,
+      noteQuery = '';
+    let focused = false,
+      lastCaret,
+      sidebarScroll = 0,
+      writingScroll = 0;
+    function monthView() {
+      const first = new Date(Math.floor(visibleMonth / 12), visibleMonth % 12, 1);
+      const year = first.getFullYear(),
+        month = first.getMonth();
+      const start = (first.getDay() + 6) % 7;
+      const count = new Date(year, month + 1, 0).getDate();
+      const isCurrent = visibleMonth === sampleMonth;
+      const head = `<div class="row"><button class="monthTitle" data-do="fold" aria-expanded="${!folded}">${year} 年 ${month + 1} 月 ${I('down')}</button>${gap}${ib('month:-1', 'prev', '上个月')}${btn('thisMonth', '今天', 'goToday', '回到今天')}${ib('month:1', 'next', '下个月')}</div>`;
+      if (folded) return head;
+      const cells = Array.from({ length: Math.ceil((start + count) / 7) * 7 }, (_, i) => {
+        const d = i + 1 - start;
+        if (d < 1 || d > count) return `<span aria-hidden="true">${new Date(year, month, d).getDate()}</span>`;
+        const n = isCurrent ? notes.filter((item) => item.day === d).length : 0;
+        return `<button data-do="pick:${d}" aria-label="${year} 年 ${month + 1} 月 ${d} 日，${n} 篇笔记" aria-pressed="${pickedDay === d}" ${isCurrent && d === 24 ? 'aria-current="date"' : ''} class="${n ? 'hasNotes' : ''}">${d}</button>`;
+      });
+      return (
+        head +
+        `<div class="monthDays ${pickedDay ? '' : 'idle'}">${[...'一二三四五六日'].map((d) => '<small>' + d + '</small>').join('')}${cells.join('')}</div>`
+      );
     }
+    function noteResults() {
+      const term = noteQuery.trim().toLowerCase();
+      const items = notes.filter(
+        (n) => (!pickedDay || (visibleMonth === sampleMonth && n.day === pickedDay)) && matches(n, term),
+      );
+      const label = pickedDay ? `${(visibleMonth % 12) + 1} 月 ${pickedDay} 日` : term ? '搜索结果' : '最近笔记';
+      const reset = pickedDay || term ? btn('resetNotes', I('close') + '全部笔记', 'text') : '';
+      $('#noteScope').innerHTML = `${label}<span>·</span>${items.length} 篇${gap}${reset}`;
+      $('.listA').innerHTML =
+        items
+          .map((n) =>
+            btn(
+              'note:' + n.id,
+              `<div class="row"><strong class="truncate">${esc(n.title || '未命名笔记')}</strong>${gap}<small>${pickedDay || n.day === 24 ? n.time : n.day === 23 ? '昨天' : '12 月 ' + n.day + ' 日'}</small></div><p class="truncate">${esc(n.body || '图片笔记')}</p>`,
+              n.id === selected ? 'selected' : '',
+            ),
+          )
+          .join('') || `<p class="empty">${term ? '没有匹配的笔记' : '这一天还没有笔记'}</p>`;
+    }
+    function refreshSidebar(action) {
+      $('#monthView').innerHTML = monthView();
+      noteResults();
+      $('.listA').scrollTop = 0;
+      if (action && !document.activeElement.isContentEditable)
+        $('#monthView [data-do="' + action + '"]')?.focus({ preventScroll: true });
+    }
+    function wordCount() {
+      const n = note();
+      return [n.title, n.body, ...(n.id === 0 ? [section, extra] : [])].join('').replace(/\s/g, '').length;
+    }
+    function VariantA() {
+      if (focused) return VariantD();
+      return `<aside class="leftA col"><div class="heading">${lights}${brand}${gap}${add('')}</div>
+        <label class="search">${I('search')}<input id="noteQuery" type="search" autocomplete="off" aria-label="搜索笔记" placeholder="搜索笔记" value="${esc(noteQuery)}"><kbd>⌘ K</kbd></label>
+        <section id="monthView" aria-label="笔记日历">${monthView()}</section>${today(true)}
+        <div id="noteScope" class="row" aria-live="polite"></div><div class="listA scroll grow"></div>
+        <div class="foot row">${I('folder')}我的笔记 ${gap}${ib('more', 'setting', '工作区工具')}</div></aside>
+        <main class="editor grow col"><div class="heading main">${ib('search', 'book', '笔记库')}<span class="muted small">全部笔记</span>${I('next')}<span class="small">${esc(note().tag)}</span>${gap}${btn('focus', I('eye') + '专注写作', 'writingMode')}${bar}${actions()}</div>
+        <div class="scroll grow"><article class="page">${paper(note())}</article></div>
+        <div class="foot row">${receipt()}${gap}<span class="small" id="wordCount">${wordCount()} 字</span></div></main>`;
+    }
+    document.addEventListener('mousedown', (e) => {
+      if (document.activeElement.isContentEditable && e.target.closest('#monthView button, #noteScope button')) {
+        e.preventDefault();
+      }
+    });
+    document.addEventListener('selectionchange', () => {
+      if (v !== 'A' || layer) return;
+      const s = getSelection();
+      const host = s.anchorNode?.parentElement?.closest('[data-field]');
+      if (!host || !s.isCollapsed) return;
+      const r = document.createRange();
+      r.selectNodeContents(host);
+      r.setEnd(s.anchorNode, s.anchorOffset);
+      lastCaret = { id: selected, field: host.dataset.field, offset: r.toString().length };
+    });
+    function toggleWriting() {
+      if (!focused) {
+        sidebarScroll = $('.listA').scrollTop;
+        writingScroll = $('.editor .scroll').scrollTop;
+      }
+      focused = !focused;
+      layer = '';
+      render();
+      if (!focused) {
+        $('.listA').scrollTop = sidebarScroll;
+        $('.editor .scroll').scrollTop = writingScroll;
+      }
+      const field = lastCaret?.id === selected && $('[data-field="' + lastCaret.field + '"]');
+      if (field) {
+        field.focus({ preventScroll: true });
+        const t = field.firstChild || field;
+        getSelection().collapse(t, Math.min(lastCaret.offset, t.length || 0));
+        const caret = getSelection().getRangeAt(0).getBoundingClientRect();
+        const scroller = field.closest('.scroll');
+        const bounds = scroller.getBoundingClientRect();
+        if (caret.height && (caret.bottom > bounds.bottom || caret.top < bounds.top)) {
+          scroller.scrollTop +=
+            ((caret.top - bounds.top - bounds.height / 2) * scroller.offsetHeight) / bounds.height;
+        }
+      }
+    }
+
     function cal() {
       return `<div class="row"><b>2026 年 12 月</b>${gap}${ib('day:-1', 'prev', '前一天')}${ib('day:1', 'next', '后一天')}</div>
  <div class="calendar">${Array.from('一二三四五六日')
@@ -1749,11 +2056,11 @@
     }
     function VariantD() {
       const n = note();
-      return `<div class="heading">${lights}${ib('search', 'panel', '最近笔记')}${ib('search', 'search', '搜索')}${bar}<span class="small muted">拾记　 /　 ${esc(n.tag)}</span>${gap}${today()}${ib('new', 'write', '新建笔记')}${actions()}</div>
+      return `<div class="heading">${lights}${focused ? btn('focus', I('prev') + '返回笔记 <kbd>Esc</kbd>', 'writingMode') : ib('search', 'panel', '最近笔记')}${ib('search', 'search', '搜索')}${bar}<span class="small muted">拾记　 /　 ${esc(n.tag)}</span>${gap}${today()}${ib('new', 'write', '新建笔记')}${actions()}</div>
  <aside class="outline col"><small>大纲</small>${btn('jump:title', '引言')}${n.id === 0 ? btn('jump:section', esc(section)) + btn('jump:todo-title', '出发前') : ''}</aside>
  <main class="scroll grow" id="manu"><article class="manuscript">${paper(n, true)}</article></main>
  ${n.image !== undefined ? btn('art:' + n.id, `<small>随文图片</small>${art(n.image)}<span class="truncate">${n.id === 0 ? '灯塔与海岸.png' : '参考图.png'}</span>`, 'sidefile') : ''}
- <div class="foot row">${btn('search', I('list') + '最近笔记')}${bar}${btn('details', '笔记详情')}${gap}<span class="mode row">${I('eye')}专注写作</span>${gap}<span id="count">${[n.title, n.body, ...(n.id === 0 ? [line, extra, section] : [])].join('').length} 字</span>${bar}${receipt()}</div>`;
+ <div class="foot row">${btn('search', I('list') + '最近笔记')}${bar}${btn('details', '笔记详情')}${gap}<span class="mode row">${I('eye')}专注写作</span>${gap}<span id="count">${focused ? wordCount() : [n.title, n.body, ...(n.id === 0 ? [line, extra, section] : [])].join('').length} 字</span>${bar}${receipt()}</div>`;
     }
     function VariantE() {
       const nav = (a, i, name, n = '', c = '') =>
@@ -1793,15 +2100,17 @@
     }
     function render() {
       serial = 0;
-      app.className = v;
+      app.className = focused ? 'D' : v;
       app.innerHTML =
         { A: VariantA, B: VariantB, C: VariantC, D: VariantD, E: VariantE }[v]() +
         `<div id="overlay"></div><div role="status" id="toast"></div>`;
+      if (v === 'A' && !focused) noteResults();
       PrototypeSwitcher();
       size();
       if (layer) panel(layer);
     }
     function change(k) {
+      focused = false;
       v = k;
       layer = '';
       const url = new URL(location.href);
@@ -1819,13 +2128,14 @@
     }
     const menu = (action, icon, text, side = '') =>
       btn(action, I(icon) + text + gap + '<small>' + side + '</small>' + I('next'), 'menuBtn');
+    function matches(n, query) {
+      return (n.title + ' ' + n.body + ' ' + n.tag + (n.id === 0 ? extra + line + section : ''))
+        .toLowerCase()
+        .includes(query);
+    }
     function results() {
       const query = q.trim().toLowerCase();
-      const items = notes.filter((n) =>
-        (n.title + ' ' + n.body + ' ' + n.tag + (n.id === 0 ? extra + line + section : ''))
-          .toLowerCase()
-          .includes(query),
-      );
+      const items = notes.filter((n) => matches(n, query));
       return items.map(doc).join('') || '<p class="muted">没有匹配的笔记。</p>';
     }
     function panel(kind) {
@@ -1918,9 +2228,15 @@
       ($('#draft') || $('#query') || $('#overlay button'))?.focus({ preventScroll: true });
     }
     function showNote(id) {
+      if (Number(id) !== selected) {
+        lastCaret = undefined;
+        writingScroll = 0;
+      }
+      const top = $('.listA')?.scrollTop;
       selected = Number(id);
       layer = '';
       render();
+      if (top && $('.listA')) $('.listA').scrollTop = top;
       if (!['A', 'D'].includes(v)) panel('read');
     }
     function save() {
@@ -1942,6 +2258,10 @@
       attach = false;
       filter = '全部';
       selected = id;
+      pickedDay = 0;
+      noteQuery = '';
+      visibleMonth = sampleMonth;
+      sidebarScroll = writingScroll = 0;
       layer = '';
       render();
       if (v === 'E') panel('read');
@@ -1955,7 +2275,29 @@
         case 'cycle':
           return change('ABCDE'[('ABCDE'.indexOf(v) + 5 + Number(x)) % 5]);
         case 'focus':
+          if (v === 'A') return toggleWriting();
           return change('D');
+        case 'pick':
+          pickedDay = pickedDay === Number(x) ? 0 : Number(x);
+          return refreshSidebar(action);
+        case 'month':
+          visibleMonth += Number(x);
+          pickedDay = 0;
+          folded = false;
+          return refreshSidebar(action);
+        case 'thisMonth':
+          visibleMonth = sampleMonth;
+          pickedDay = 24;
+          folded = false;
+          return refreshSidebar(action);
+        case 'fold':
+          folded = !folded;
+          return refreshSidebar(action);
+        case 'resetNotes':
+          pickedDay = 0;
+          noteQuery = '';
+          $('#noteQuery').value = '';
+          return refreshSidebar();
         case 'close':
           layer = '';
           render();
@@ -2056,14 +2398,22 @@
         else if (f === 'section') section = t;
         else if (f === 'line') line = t;
         else note()[f] = t;
-        if (v === 'A') {
+        if (v === 'A' && !focused) {
+          $('#wordCount').textContent = wordCount() + ' 字';
+          if (noteQuery.trim()) noteResults();
           const row = $('.listA .selected');
           if (row) {
             row.querySelector('strong').textContent = note().title;
             row.querySelector('p').textContent = note().body;
           }
         }
-        if ($('#count')) $('#count').textContent = $('.manuscript').innerText.length + ' 字';
+        if ($('#count'))
+          $('#count').textContent = (focused ? wordCount() : $('.manuscript').innerText.length) + ' 字';
+      }
+      if (e.target.id === 'noteQuery') {
+        noteQuery = e.target.value;
+        noteResults();
+        $('.listA').scrollTop = 0;
       }
       if (e.target.id === 'query') {
         q = e.target.value;
@@ -2078,10 +2428,16 @@
         e.preventDefault();
         return run('close');
       }
+      if (e.key === 'Escape' && focused) {
+        e.preventDefault();
+        return toggleWriting();
+      }
+      if (e.key === 'Enter' && e.target.id === 'noteQuery') return $('.listA button')?.click();
       const key = e.key.toLowerCase(),
         cmd = e.metaKey || e.ctrlKey;
       if (cmd && ['n', 'k'].includes(key)) {
         e.preventDefault();
+        if (key === 'k' && !layer && $('#noteQuery')) return $('#noteQuery').select();
         return run(key === 'n' ? 'new' : 'search');
       }
       if (key === 'enter' && cmd && ['jot', 'draft', 'headline'].includes(e.target.id)) {
