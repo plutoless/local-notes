@@ -1,8 +1,8 @@
 <!doctype html>
-<!-- Throwaway desktop design. Compare five palettes with ?theme=A through E, keeping all workspace views and note data fixed. Use ?variant=home or open the page index. Sample data lives in memory. -->
+<!-- Throwaway desktop design. Selected direction: calendar-first workspace with palette A (Mist Blue) across all desktop views. Use ?variant=home or open the page index. Sample data lives in memory. -->
 <html lang="zh-CN">
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>拾记 · 配色对照</title>
+  <title>拾记 · 雾蓝桌面设计</title>
   <style>
     * {
       box-sizing: border-box;
@@ -1982,9 +1982,18 @@
       background: #f8d7a6;
       padding: 1px 2px;
     }
-
     /* Centralized surfaces keep calendar, task views, forms and overlays in the same palette. */
     :root {
+      --key: #2e5bb7;
+      --wash: #e0eaff;
+      --rail: #f0f4fb;
+      --paper: #ffffff;
+      --type: #192b48;
+      --subtle: #53647e;
+      --edge: #dbe3ef;
+      --canvas: #f8faff;
+      --glow: #9ec3ff;
+      --night: #1a2536;
       --button-ink: white;
       --outline: color-mix(in srgb, var(--key) 65%, var(--edge));
       --hover: color-mix(in srgb, var(--key) 8%, var(--rail));
@@ -1997,16 +2006,6 @@
       --destructive: #a32f31;
       --progress: var(--key);
       --selected: var(--paper);
-    }
-    :root[data-palette='E'] {
-      color-scheme: dark;
-      --button-ink: #0f2133;
-      --good-text: #a8e3ca;
-      --good-bg: #1f413b;
-      --attention-text: #fbd493;
-      --attention-bg: #493825;
-      --destructive: #ffacae;
-      --selected: #22364c;
     }
     body {
       background: color-mix(in srgb, var(--rail) 75%, var(--edge));
@@ -2194,82 +2193,11 @@
     #app .brand .mark path:nth-child(2) {
       stroke: var(--button-ink);
     }
-    #paletteBar {
-      display: flex;
-      gap: 3px;
-      padding-left: 9px;
-      margin-left: 4px;
-      border-left: 1px solid #ffffff35;
-    }
-    #paletteBar .swatch {
-      height: 34px;
-      padding: 0 10px;
-      gap: 6px;
-      font-size: 13px;
-      color: #ededf1;
-    }
-    #paletteBar i {
-      display: block;
-      height: 16px;
-      width: 16px;
-      border: 1px solid #ffffff74;
-      border-radius: 50%;
-    }
-    #paletteBar .swatch[aria-pressed='true'] {
-      background: white;
-      color: #1b1f26;
-      font-weight: 600;
-    }
-    #paletteBar .swatch[aria-pressed='true'] i {
-      border-color: #0002;
-    }
-    #paletteBar .swatch:focus-visible {
-      outline-color: #fff;
-    }
-    @media (max-width: 870px) {
-      #switcher {
-        flex-wrap: wrap;
-        justify-content: center;
-        width: min(96vw, 440px);
-        gap: 0;
-      }
-      #paletteBar {
-        width: 100%;
-        justify-content: space-evenly;
-        margin: 4px 0 0;
-        padding: 5px 0 0;
-        border: 0;
-        border-top: 1px solid #ffffff30;
-      }
-      #paletteBar .swatch {
-        flex: 1;
-        gap: 4px;
-        font-size: 12px;
-        padding: 0 4px;
-      }
-      #paletteBar i {
-        width: 12px;
-        height: 12px;
-      }
-      #frame {
-        min-height: 0;
-        padding-top: 3vh;
-      }
-      #hint {
-        color: var(--subtle);
-      }
-    }
-    @media (max-width: 350px) {
-      #paletteBar .swatch {
-        padding: 0 1px;
-        font-size: 11px;
-      }
-    }
   </style>
   <div id="frame">
     <div id="viewport"><div id="app"></div></div>
   </div>
-  <div id="hint">点底部色块切换配色，可双指放大或横屏查看</div>
+  <div id="hint">桌面原型 · 可双指放大，或横屏查看</div>
   <nav id="switcher" aria-label="页面导航"></nav>
   <script>
     const $ = (s) => document.querySelector(s),
@@ -2542,9 +2470,7 @@
     function size() {
       const scale = Math.min(
         (innerWidth - 14) / 1280,
-        innerWidth < 780 && innerWidth < innerHeight
-          ? 1
-          : Math.max(0.18, (innerHeight - (innerWidth <= 870 ? 123 : 84)) / 820),
+        innerWidth < 780 && innerWidth < innerHeight ? 1 : Math.max(0.21, (innerHeight - 84) / 820),
         1.4,
       );
       const box = $('#viewport');
@@ -3717,105 +3643,6 @@ ${navRow('home', 'book', '返回笔记')}${navRow('today', 'calendar', '今天',
       fieldDrafts = {},
       beforeLeave,
       wasReading = false;
-
-    // Palette changes are independent of the current page and its unsaved sample state.
-    const themes = {
-      A: [
-        '雾蓝',
-        '#2e5bb7',
-        '#e0eaff',
-        '#f0f4fb',
-        '#ffffff',
-        '#192b48',
-        '#53647e',
-        '#dbe3ef',
-        '#f8faff',
-        '#9ec3ff',
-        '#1a2536',
-      ],
-      B: [
-        '松青',
-        '#146657',
-        '#d7eee6',
-        '#eaf3ef',
-        '#fdfefc',
-        '#1c342f',
-        '#48665e',
-        '#d5e4dd',
-        '#f5faf7',
-        '#86d6bd',
-        '#172925',
-      ],
-      C: [
-        '石墨',
-        '#30333a',
-        '#e2e3e6',
-        '#f3f3f4',
-        '#ffffff',
-        '#202226',
-        '#595e67',
-        '#dedfe3',
-        '#f9f9f9',
-        '#dadde5',
-        '#202124',
-      ],
-      D: [
-        '雾紫',
-        '#6548a2',
-        '#eae2fa',
-        '#f3effa',
-        '#fffeff',
-        '#302640',
-        '#675d79',
-        '#e3dbef',
-        '#faf8ff',
-        '#c7b4fa',
-        '#251f33',
-      ],
-      E: [
-        '深海',
-        '#94c8fa',
-        '#263e55',
-        '#131d2a',
-        '#1b2736',
-        '#edf4fc',
-        '#a8bace',
-        '#324255',
-        '#182332',
-        '#9cd0ff',
-        '#131e2c',
-      ],
-    };
-    function applyTheme(key) {
-      if (!Object.hasOwn(themes, key)) key = 'A';
-      const root = document.documentElement;
-      root.dataset.palette = key;
-      const [name, ...values] = themes[key];
-      ['key', 'wash', 'rail', 'paper', 'type', 'subtle', 'edge', 'canvas', 'glow', 'night'].forEach((k, i) =>
-        root.style.setProperty('--' + k, values[i]),
-      );
-      for (const b of document.querySelectorAll('.swatch'))
-        b.setAttribute('aria-pressed', String(b.dataset.do === 'theme:' + key));
-      const url = new URL(location.href);
-      url.searchParams.set('theme', key);
-      try {
-        history.replaceState(null, '', url);
-      } catch {}
-    }
-    function paletteBar() {
-      return (
-        '<div id="paletteBar" role="group" aria-label="配色方案">' +
-        Object.entries(themes)
-          .map(
-            ([key, [name, color]]) =>
-              `<button class="swatch" data-do="theme:${key}" aria-pressed="${key === document.documentElement.dataset.palette}" aria-label="${key} ${name}"><i style="background:${color}"></i>${key} ${name}</button>`,
-          )
-          .join('') +
-        '</div>'
-      );
-    }
-    applyTheme(new URL(location.href).searchParams.get('theme'));
-
     function pageIndex() {
       const el = get('map');
       el.hidden = false;
@@ -3869,8 +3696,7 @@ ${navRow('home', 'book', '返回笔记')}${navRow('today', 'calendar', '今天',
         '　' +
         labels[view] +
         '</span>' +
-        ib('cycle:1', 'next', '下一页') +
-        paletteBar();
+        ib('cycle:1', 'next', '下一页');
       const url = new URL(location.href);
       url.searchParams.set('variant', view);
       try {
@@ -4073,7 +3899,6 @@ ${navRow('home', 'book', '返回笔记')}${navRow('today', 'calendar', '今天',
         i = Number(x),
         p = project(),
         n = note();
-      if (a === 'theme') return applyTheme(x);
       if (a === 'map') return pageIndex();
       if (a === 'hideMap') {
         get('map').hidden = true;
@@ -4427,16 +4252,6 @@ ${navRow('home', 'book', '返回笔记')}${navRow('today', 'calendar', '今天',
     });
     document.addEventListener('keydown', (e) => {
       if (e.isComposing) return;
-      if (
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        /^[a-e]$/i.test(e.key) &&
-        !e.target.closest('input,textarea,select,[contenteditable]')
-      ) {
-        applyTheme(e.key.toUpperCase());
-        return;
-      }
       if (!get('map').hidden) {
         if (e.key === 'Escape') run('hideMap');
         return;
